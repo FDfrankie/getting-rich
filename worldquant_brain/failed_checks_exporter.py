@@ -1,5 +1,7 @@
 """Export FAILED_CHECKS / FAILED_CORR root causes and triage stale PENDING alphas."""
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import json
 import math
@@ -151,8 +153,8 @@ def export_failed_checks_feedback(
             lf = float(limit)
             if math.isfinite(lf) and int(lf) > 0:
                 safe_limit = int(lf)
-        except (TypeError, ValueError, OverflowError):
-            pass
+        except (TypeError, ValueError, OverflowError) as _exc_l154:
+            _logger.debug("Suppressed %s at failed_checks_exporter.py:154: %s", type(_exc_l154).__name__, _exc_l154)
     limit = safe_limit
 
     safe_stale_hours = 48.0
@@ -161,8 +163,8 @@ def export_failed_checks_feedback(
             sf = float(stale_hours)
             if math.isfinite(sf) and sf > 0.0:
                 safe_stale_hours = sf
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc_l164:
+            _logger.debug("Suppressed %s at failed_checks_exporter.py:164: %s", type(_exc_l164).__name__, _exc_l164)
     stale_hours = safe_stale_hours
 
     result: dict[str, Any] = {

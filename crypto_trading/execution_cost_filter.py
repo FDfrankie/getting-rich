@@ -12,6 +12,8 @@ Implements three P0 execution safeguards:
      HTTP 418 IP-ban windows across all workers.
 """
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import math
 import threading
@@ -240,16 +242,16 @@ class CentralRateLimitBudget:
                 cand_t = float(now)
                 if math.isfinite(cand_t):
                     t = cand_t
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _exc_l243:
+                _logger.debug("Suppressed %s at execution_cost_filter.py:243: %s", type(_exc_l243).__name__, _exc_l243)
         w = 0
         if not isinstance(weight, bool):
             try:
                 wf = float(weight)
                 if math.isfinite(wf):
                     w = max(0, int(wf))
-            except (TypeError, ValueError, OverflowError):
-                pass
+            except (TypeError, ValueError, OverflowError) as _exc_l251:
+                _logger.debug("Suppressed %s at execution_cost_filter.py:251: %s", type(_exc_l251).__name__, _exc_l251)
         with self._lock:
             self._rollover_window_locked(t)
             if t < self.banned_until:
@@ -282,8 +284,8 @@ class CentralRateLimitBudget:
                 _cand_t = float(now)
                 if math.isfinite(_cand_t):
                     t = _cand_t
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _exc_l285:
+                _logger.debug("Suppressed %s at execution_cost_filter.py:285: %s", type(_exc_l285).__name__, _exc_l285)
         ra = _safe_finite_float(retry_after_seconds)
         parsed_weight: int | None = None
         if used_weight_header is not None and not isinstance(used_weight_header, bool):

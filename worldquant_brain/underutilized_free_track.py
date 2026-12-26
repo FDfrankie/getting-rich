@@ -46,8 +46,8 @@ _DEFAULT_NEUT_BY_REGION: dict[str, str] = {
 
 _ONE_SLOT_PRIORITY_REGIONS: tuple[str, ...] = ("USA", "EUR", "ASI", "CHN", "IND", "JPN", "USA", "EUR", "ASI", "GLB")
 _ONE_SLOT_PRIORITY_TARGETS: tuple[tuple[str, int], ...] = (
-    ("USA", 1), ("EUR", 1), ("USA", 0), ("ASI", 1), ("CHN", 1), ("IND", 1),
-    ("JPN", 1), ("USA", 1), ("USA", 0), ("EUR", 1), ("ASI", 1), ("GLB", 1),
+    ("USA", 0), ("USA", 1), ("EUR", 1), ("USA", 0), ("ASI", 1), ("CHN", 1),
+    ("USA", 0), ("IND", 1), ("JPN", 1), ("USA", 0), ("EUR", 1), ("GLB", 1),
 )
 _BANNED_FREE_REGION_DATASETS: frozenset[tuple[str, str]] = frozenset({
     ("IND", "pv70"),
@@ -58,6 +58,22 @@ _BANNED_FREE_FIELD_SUBSTRINGS: tuple[str, ...] = (
     "relationship_type",
     "letter_rating",
     "letter_grade",
+)
+
+_TEMPLATES_D0_MATRIX: tuple[tuple[str, int], ...] = (
+    ("group_rank(ts_zscore(ts_backfill({f}, 20), 10), subindustry)", 2),
+    ("group_rank(ts_rank(ts_backfill({f}, 20), 20), industry)", 3),
+    ("winsorize(group_zscore(ts_backfill({f}, 20), subindustry), std=3.0)", 2),
+    ("group_neutralize(ts_delta(ts_backfill({f}, 20), 5), industry)", 2),
+    ("hump(group_rank(ts_backfill({f}, 20), subindustry), hump=0.005)", 2),
+    ("group_rank(-ts_zscore(ts_backfill({f}, 20), 10), subindustry)", 2),
+    ("group_neutralize(winsorize(ts_zscore(ts_backfill({f}, 20), 15), std=3.0), subindustry)", 3),
+    ("group_rank(ts_delta(ts_backfill({f}, 20), 3), industry)", 2),
+)
+
+_TEMPLATES_D0_PAIR: tuple[tuple[str, int], ...] = (
+    ("group_rank(ts_zscore(ts_backfill({f1}, 20), 10) + ts_zscore(ts_backfill({f2}, 20), 10), subindustry)", 2),
+    ("group_rank(ts_rank(ts_backfill({f1}, 20), 20) - ts_rank(ts_backfill({f2}, 20), 20), industry)", 3),
 )
 
 _TEMPLATES_MATRIX: tuple[tuple[str, int], ...] = (
@@ -275,15 +291,24 @@ class UnderutilizedFreeTrackProducer:
                 pd_i = int(preferred_delay)
                 head = [(r, d) for (r, d) in avail_targets if r == pr_u and d == pd_i]
             else:
-                head_d1 = [(r, d) for (r, d) in avail_targets if r == pr_u and d == 1]
                 head_d0 = [(r, d) for (r, d) in avail_targets if r == pr_u and d == 0]
-                head = head_d1 + head_d0
-            rest = [t for t in avail_targets if t not in head]
-            target_order = head + rest
+                head_d1 = [(r, d) for (r, d) in avail_targets if r == pr_u and d == 1]
+                head = head_d0 + head_d1
+            rest_d0 = [t for t in avail_targets if t not in head and t[1] == 0]
+            rest_d1 = [t for t in avail_targets if t not in head and t[1] != 0]
+            target_order = head + rest_d0 + rest_d1
         else:
-            start = self._rr_idx % len(avail_targets)
-            self._rr_idx += 1
-            target_order = avail_targets[start:] + avail_targets[:start]
+            d0_targets = [t for t in avail_targets if t[1] == 0]
+            d1_targets = [t for t in avail_targets if t[1] != 0]
+            if d0_targets and d1_targets:
+                d0_start = self._rr_idx % len(d0_targets)
+                d1_start = self._rr_idx % len(d1_targets)
+                self._rr_idx += 1
+                target_order = d0_targets[d0_start:] + d0_targets[:d0_start] + d1_targets[d1_start:] + d1_targets[:d1_start]
+            else:
+                start = self._rr_idx % len(avail_targets)
+                self._rr_idx += 1
+                target_order = avail_targets[start:] + avail_targets[:start]
 
         target_n = max(1, min(10, int(batch_size or 10)))
         for reg, dly in dict.fromkeys(target_order):
@@ -325,26 +350,28 @@ class UnderutilizedFreeTrackProducer:
                 f_cur_key = f"{reg}|D{dly}|{did}"
                 f_cur = self._field_cursor.get(f_cur_key, 0)
                 t_cur = self._tmpl_cursor.get(f_cur_key, 0)
+                t_mat = _TEMPLATES_D0_MATRIX if dly == 0 else _TEMPLATES_MATRIX
+                t_pair = _TEMPLATES_D0_PAIR if dly == 0 else _TEMPLATES_PAIR
                 local_seen: set[str] = set()
                 attempts = 0
-                max_attempts = max(len(raw_fields) * (len(_TEMPLATES_MATRIX) + len(_TEMPLATES_PAIR)), 20)
+                max_attempts = max(len(raw_fields) * (len(t_mat) + len(t_pair)), 20)
                 while len(batch) < target_n and attempts < max_attempts:
                     f_idx = (f_cur + attempts) % len(raw_fields)
-                    t_idx = (t_cur + (attempts // max(1, len(raw_fields)))) % (len(_TEMPLATES_MATRIX) + len(_TEMPLATES_PAIR))
+                    t_idx = (t_cur + (attempts // max(1, len(raw_fields)))) % (len(t_mat) + len(t_pair))
                     attempts += 1
                     fm1 = raw_fields[f_idx]
                     fid1 = str(fm1["id"]).strip().lower()
                     ft1 = str(fm1.get("type") or "MATRIX").upper()
                     f1_expr = f"vec_avg({fid1})" if ft1 == "VECTOR" else fid1
-                    if t_idx < len(_TEMPLATES_MATRIX):
-                        tmpl, decay = _TEMPLATES_MATRIX[t_idx]
+                    if t_idx < len(t_mat):
+                        tmpl, decay = t_mat[t_idx]
                         expr = tmpl.format(f=f1_expr)
                     elif len(raw_fields) >= 2:
                         fm2 = raw_fields[(f_idx + 1) % len(raw_fields)]
                         fid2 = str(fm2["id"]).strip().lower()
                         ft2 = str(fm2.get("type") or "MATRIX").upper()
                         f2_expr = f"vec_avg({fid2})" if ft2 == "VECTOR" else fid2
-                        tmpl, decay = _TEMPLATES_PAIR[t_idx - len(_TEMPLATES_MATRIX)]
+                        tmpl, decay = t_pair[t_idx - len(t_mat)]
                         expr = tmpl.format(f1=f1_expr, f2=f2_expr)
                     else:
                         continue
@@ -389,10 +416,11 @@ class UnderutilizedFreeTrackProducer:
                         "candidate_hash": hashlib.sha1(sk.encode("utf-8")).hexdigest()[:16],
                     })
                 self._field_cursor[f_cur_key] = (f_cur + attempts) % max(1, len(raw_fields))
-                self._tmpl_cursor[f_cur_key] = (t_cur + 1) % (len(_TEMPLATES_MATRIX) + len(_TEMPLATES_PAIR))
+                self._tmpl_cursor[f_cur_key] = (t_cur + 1) % (len(t_mat) + len(t_pair))
                 if len(batch) >= target_n:
                     self._ds_cursor[cur_rk] = (ds_start + d_off + 1) % len(ds_ids)
                     return batch
             if batch:
+                self._ds_cursor[cur_rk] = (ds_start + 1) % len(ds_ids)
                 return batch
         return []

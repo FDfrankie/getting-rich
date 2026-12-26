@@ -90,6 +90,7 @@ Rationale for operators used: <functional purpose of each operator in the expres
    - Every open position enforces a strict `1.5%` initial hard stop-loss ceiling (`max_stop_loss_pct`), ATR/trendline ratcheting, and emergency deleveraging (`EMERGENCY_DELEV`).
    - `load_crypto_kb_runtime_rules()` (`data_persistence/crypto_kb_runtime_rules.json` combining `v67` + `survey_consolidated_latest.json.gz`) feeds `execution_thresholds` (`maker_fee_bps=2.0`, `taker_fee_bps=5.0`, `default_slippage_bps=1.5`, `min_edge_cost_mult=1.5`, `max_crowding_funding_rate=0.0005`, `target_ann_vol=0.32`, `max_single_leg_notional_pct=0.10`) directly into `RiskManager` and `CrossSectionalCryptoAlpha`.
    - Maintain `BINANCE_TESTNET` and `live_order_entry_approved=false` unless explicitly authorized by the owner.
+   - **P578–P579 Upgrades**: `maker_execution_engine.py` (Maker-First GTX, `14/0` Maker/Taker post-P557, `2.8*ATR` soft unwind), `BLEND_BC_market_neutral_1d` Sleeve C (`C_ac_r`, `Sh_2x=0.8951`, `PBO=0.0857`, `corr=0.2117`) live-netted via `CRYPTO_MULTI_SLEEVE_NETTING_ENABLED` (blocked on `BITUNIX_LIVE`), `observability/pnl_attribution.py` (5-factor additive attribution), post-Persona cooldown reset (`line_bot_handler.py` + `auth_session.py`), and miner SQLite lock flush retry (`miner_service.py`).
 
 <!-- KB_HOT_INDEX_START -->
 ## Unified KB Hot Index (`worldquant_brain_official_kb_v783_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)

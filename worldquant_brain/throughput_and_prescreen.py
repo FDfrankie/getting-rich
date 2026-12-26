@@ -13,6 +13,8 @@ Provides three lightweight, zero-dependency runtime components:
    NEVER throttling high-conviction `AI_TUNED_RESCUE` or `STAGE2_FULL_PROMOTE` batches.
 """
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import json
 import math
@@ -377,8 +379,8 @@ class DailySimBudgetPacer:
             f = float(val)
             if math.isfinite(f):
                 return max(minimum, int(f))
-        except (TypeError, ValueError, OverflowError):
-            pass
+        except (TypeError, ValueError, OverflowError) as _exc_l380:
+            _logger.debug("Suppressed %s at throughput_and_prescreen.py:380: %s", type(_exc_l380).__name__, _exc_l380)
         return max(minimum, default)
 
     def __init__(
@@ -411,8 +413,8 @@ class DailySimBudgetPacer:
                 val = float(now_mono)
                 if math.isfinite(val):
                     return val
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _exc_l414:
+                _logger.debug("Suppressed %s at throughput_and_prescreen.py:414: %s", type(_exc_l414).__name__, _exc_l414)
         return time.monotonic()
 
     @staticmethod
@@ -423,8 +425,8 @@ class DailySimBudgetPacer:
             f = float(val)
             if math.isfinite(f):
                 return max(0, int(f))
-        except (TypeError, ValueError, OverflowError):
-            pass
+        except (TypeError, ValueError, OverflowError) as _exc_l426:
+            _logger.debug("Suppressed %s at throughput_and_prescreen.py:426: %s", type(_exc_l426).__name__, _exc_l426)
         return 0
 
     def reset_for_day(self, est_date: str, current_daily_sims: int = 0, *, now_mono: float | None = None) -> None:

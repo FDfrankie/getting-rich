@@ -1,3 +1,5 @@
+import logging
+_logger = logging.getLogger(__name__)
 import math
 import os
 import re
@@ -112,8 +114,8 @@ class DatabaseMigrationManager:
                     if os.path.exists(tmp_file):
                         try:
                             os.unlink(tmp_file)
-                        except OSError:
-                            pass
+                        except OSError as _exc_l115:
+                            _logger.debug("Suppressed %s at database_migration.py:115: %s", type(_exc_l115).__name__, _exc_l115)
             else:
                 return ""
         return backup_file

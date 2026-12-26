@@ -11,7 +11,8 @@ def test_p570_policy_defaults_enable_local_free_only_and_fresh_ai_drain() -> Non
     pol = resolve_p570_dispatch_policy(datasets_override=False, env={})
     assert pol["local_free_only"] is True
     assert pol["allow_paid_local_stage1"] is False
-    assert pol["free_track_cadence_mod"] == 2
+    assert pol["free_track_cadence_mod"] == 3
+    assert pol["free_track_turn_rem"] == 2
     assert pol["prefer_ai_on_even_turn"] is True
     assert pol["drain_oldest_ai"] is False
 
@@ -41,7 +42,7 @@ def test_p570_policy_respects_datasets_override_and_env_opt_out() -> None:
 def test_p570_miner_service_gates_paid_local_stage1_and_keeps_free_fallback() -> None:
     src = (Path(__file__).resolve().parents[1] / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
     assert "_p570_pol = resolve_p570_dispatch_policy(datasets_override=(datasets is not None))" in src
-    assert "_uf_turn_active = (_daily_sim_guard[\"conserve_mode\"] or (_dispatched_turn % 2 == 1)) if _p570_local_free_only" in src
+    assert "_uf_turn_active = (_daily_sim_guard[\"conserve_mode\"] or (_dispatched_turn % 3 == 2)) if _p570_local_free_only" in src
     assert "if not batch and (not _p570_local_free_only) and (not _daily_sim_guard[\"conserve_mode\"]) and (_dispatched_turn % 3 != 2):" in src
     assert "if not batch and (not _p570_local_free_only) and not _daily_sim_guard[\"conserve_mode\"] and _afv2_holder.get(\"engine\") is not None:" in src
     assert "if not batch and (not _p570_local_free_only) and not _daily_sim_guard[\"conserve_mode\"]:" in src
@@ -78,3 +79,10 @@ def test_p570_line_report_surfaces_quota_free_sims(tmp_path: Path) -> None:
     assert "可送菁英 1 / 舊庫存 1" in rep
     glossary = lbh._build_report_glossary()
     assert "Power Pool／低階候選" in glossary
+
+
+def test_p572_ai_probe_turn_not_deadlocked_by_odd_modulo() -> None:
+    src = (Path(__file__).resolve().parents[1] / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
+    assert "_ai_probe_turn = _p443_ai_priority_only or _p570_local_free_only or (not _ai_glob_cold) or (_dispatched_turn % 12 == 10)" in src
+    assert "_dispatched_turn % 12 == 11" not in src
+

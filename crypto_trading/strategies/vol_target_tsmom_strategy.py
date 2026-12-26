@@ -35,6 +35,16 @@ class VolTargetTSMOMStrategy(BaseStrategy):
         rebalance_deadband: float = 0.05,
         max_stop_loss_pct: float = 0.015,
         vol_estimator: str | None = None,
+        fast_lookback_bars: int | None = None,
+        counter_trend_threshold: float | None = None,
+        hard_reversal_threshold: float | None = None,
+        counter_trend_scale: float | None = None,
+        counter_trend_vol_mult: float | None = None,
+        hard_reversal_vol_mult: float | None = None,
+        decouple_vol_sizing: bool = False,
+        multi_horizon: bool = False,
+        horizon_ratios: tuple[float, ...] = (0.20, 0.50, 1.0),
+        horizon_weights: tuple[float, ...] = (0.20, 0.35, 0.45),
     ) -> None:
         import os as _os
         self.timeframe = str(timeframe or "4h").strip().lower()
@@ -47,8 +57,26 @@ class VolTargetTSMOMStrategy(BaseStrategy):
         self.min_momentum_abs = max(0.0, float(min_momentum_abs))
         self.rebalance_deadband = max(0.0, min(0.5, float(rebalance_deadband)))
         self.max_stop_loss_pct = max(0.008, min(0.015, float(max_stop_loss_pct)))
-        _ve_raw = str(vol_estimator if vol_estimator is not None else _os.getenv("CRYPTO_VT_VOL_ESTIMATOR", "c2c")).strip().lower()
-        self.vol_estimator = _ve_raw if _ve_raw in ("c2c", "gk", "yz") else "c2c"
+        _ve_raw = str(vol_estimator if vol_estimator is not None else _os.getenv("CRYPTO_VT_VOL_ESTIMATOR", "yz")).strip().lower()
+        self.vol_estimator = _ve_raw if _ve_raw in ("c2c", "gk", "yz") else "yz"
+        _fl_raw = fast_lookback_bars if fast_lookback_bars is not None else int(_os.getenv("CRYPTO_VT_FAST_LOOKBACK_BARS", "24") or 24)
+        self.fast_lookback_bars = max(4, min(self.lookback_bars, int(_fl_raw)))
+        _ct_th = counter_trend_threshold if counter_trend_threshold is not None else float(_os.getenv("CRYPTO_VT_COUNTER_TREND_THRESHOLD", "0.015") or 0.015)
+        self.counter_trend_threshold = max(0.002, min(0.20, float(_ct_th)))
+        _hr_th = hard_reversal_threshold if hard_reversal_threshold is not None else float(_os.getenv("CRYPTO_VT_HARD_REVERSAL_THRESHOLD", "0.040") or 0.040)
+        self.hard_reversal_threshold = max(self.counter_trend_threshold, min(0.30, float(_hr_th)))
+        _ct_sc = counter_trend_scale if counter_trend_scale is not None else float(_os.getenv("CRYPTO_VT_COUNTER_TREND_SCALE", "0.35") or 0.35)
+        self.counter_trend_scale = max(0.0, min(1.0, float(_ct_sc)))
+        _ct_vm = counter_trend_vol_mult if counter_trend_vol_mult is not None else float(_os.getenv("CRYPTO_VT_COUNTER_TREND_VOL_MULT", "0.95") or 0.95)
+        self.counter_trend_vol_mult = max(0.25, min(5.0, float(_ct_vm)))
+        _hr_vm = hard_reversal_vol_mult if hard_reversal_vol_mult is not None else float(_os.getenv("CRYPTO_VT_HARD_REVERSAL_VOL_MULT", "1.85") or 1.85)
+        self.hard_reversal_vol_mult = max(self.counter_trend_vol_mult, min(8.0, float(_hr_vm)))
+        self.decouple_vol_sizing = bool(decouple_vol_sizing)
+        self.multi_horizon = bool(multi_horizon)
+        self.horizon_ratios = tuple(max(0.05, min(2.0, float(r))) for r in horizon_ratios) if horizon_ratios else (0.20, 0.50, 1.0)
+        _hw = tuple(max(0.0, float(w)) for w in horizon_weights) if horizon_weights else (0.20, 0.35, 0.45)
+        _hw_sum = sum(_hw)
+        self.horizon_weights = tuple(w / _hw_sum for w in _hw) if _hw_sum > 1e-12 else (1.0 / len(self.horizon_ratios),) * len(self.horizon_ratios)
         self.enable_pyramiding = False
 
     def generate_signals(
@@ -61,6 +89,7 @@ class VolTargetTSMOMStrategy(BaseStrategy):
         out = df.copy()
         if out.empty:
             out["signal"] = 0.0
+            out["raw_signal"] = 0.0
             out["signal_dir"] = 0
             out["target_weight"] = 0.0
             out["ann_vol"] = 0.0
@@ -70,6 +99,7 @@ class VolTargetTSMOMStrategy(BaseStrategy):
         close_col = "Close" if "Close" in out.columns else ("close" if "close" in out.columns else "")
         if not close_col:
             out["signal"] = 0.0
+            out["raw_signal"] = 0.0
             out["signal_dir"] = 0
             out["target_weight"] = 0.0
             out["ann_vol"] = 0.0
@@ -117,25 +147,44 @@ class VolTargetTSMOMStrategy(BaseStrategy):
         )
         direction = np.where(np.isfinite(mom_ret.to_numpy(dtype=float)), direction, 0.0)
 
-        scale = (self.target_ann_vol / ann_vol.replace(0.0, np.nan)).clip(0.0, self.max_leverage_scale).fillna(0.0)
-        raw_w = direction * scale.to_numpy(dtype=float)
+        ann_vol_arr = ann_vol.to_numpy(dtype=float)
+        sigma_bar = np.where(
+            np.isfinite(ann_vol_arr) & (ann_vol_arr > 0.0),
+            ann_vol_arr / math.sqrt(max(1.0, ann_bars)),
+            0.01,
+        )
+        sigma_bar = np.maximum(sigma_bar, 1e-4)
+        multi_horizon_score = np.zeros(len(out), dtype=float)
+        if self.multi_horizon and len(self.horizon_ratios) >= 2:
+            w_sum = 0.0
+            for _hr, _hw in zip(self.horizon_ratios, self.horizon_weights):
+                _h = max(4, int(round(float(self.lookback_bars) * float(_hr))))
+                _mh_ret = close.pct_change(_h).replace([np.inf, -np.inf], np.nan).to_numpy(dtype=float)
+                _z_h = _mh_ret / np.maximum(sigma_bar * math.sqrt(float(_h)), 1e-4)
+                _sq_h = np.where(np.isfinite(_z_h), np.tanh(0.8 * _z_h), 0.0)
+                multi_horizon_score += float(_hw) * _sq_h
+                w_sum += float(_hw)
+            if w_sum > 1e-12:
+                multi_horizon_score /= w_sum
+            _ens_thr = max(0.05, min(0.30, self.min_momentum_abs * 8.0))
+            direction = np.where(
+                multi_horizon_score > _ens_thr,
+                1.0,
+                np.where(multi_horizon_score < -_ens_thr, -1.0, 0.0),
+            )
+            direction = np.where(
+                np.isfinite(ann_vol_arr) & (ann_vol_arr > 0.0) & np.isfinite(mom_ret.to_numpy(dtype=float)),
+                direction,
+                0.0,
+            )
 
-        n = len(raw_w)
-        smoothed = np.zeros(n, dtype=float)
-        prev = 0.0
-        for i in range(n):
-            val = float(raw_w[i])
-            if not math.isfinite(val):
-                val = 0.0
-            val = max(-self.max_leverage_scale, min(self.max_leverage_scale, val))
-            if (val == 0.0) or (val * prev < 0.0) or (abs(val - prev) >= self.rebalance_deadband):
-                prev = val
-            smoothed[i] = prev
-
-        out["momentum_ret"] = mom_ret.fillna(0.0).to_numpy(dtype=float)
-        out["ann_vol"] = ann_vol.fillna(0.0).to_numpy(dtype=float)
+        fast_mom = close.pct_change(self.fast_lookback_bars).replace([np.inf, -np.inf], np.nan)
+        fm_arr = fast_mom.to_numpy(dtype=float)
+        fm_valid = np.isfinite(fm_arr)
         high_col = "High" if "High" in out.columns else ("high" if "high" in out.columns else "")
         low_col = "Low" if "Low" in out.columns else ("low" if "low" in out.columns else "")
+        atr_s = None
+        atr_pct_s = None
         if high_col and low_col:
             high_s = pd.to_numeric(out[high_col], errors="coerce").replace([np.inf, -np.inf], np.nan)
             low_s = pd.to_numeric(out[low_col], errors="coerce").replace([np.inf, -np.inf], np.nan)
@@ -146,9 +195,70 @@ class VolTargetTSMOMStrategy(BaseStrategy):
             ).max(axis=1)
             atr_s = tr.ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean().replace([np.inf, -np.inf], np.nan)
             atr_pct_s = (atr_s / close.replace(0.0, np.nan)).replace([np.inf, -np.inf], np.nan)
+        fast_horizon_scale = math.sqrt(max(1.0, float(self.fast_lookback_bars)) / max(1.0, ann_bars))
+        sigma_fast = ann_vol_arr * fast_horizon_scale
+        if atr_pct_s is not None:
+            atr_fast = atr_pct_s.to_numpy(dtype=float) * math.sqrt(max(1.0, float(self.fast_lookback_bars)))
+            sigma_fast = np.where(np.isfinite(sigma_fast) & (sigma_fast > 1e-6), sigma_fast, atr_fast)
+        sigma_fast = np.where(np.isfinite(sigma_fast) & (sigma_fast > 0.0), np.maximum(0.005, sigma_fast), 0.005)
+        soft_thr = np.maximum(self.counter_trend_threshold, self.counter_trend_vol_mult * sigma_fast)
+        hard_thr = np.maximum(self.hard_reversal_threshold, np.maximum(soft_thr, self.hard_reversal_vol_mult * sigma_fast))
+        contra_mag = np.where(fm_valid, np.maximum(0.0, -direction * fm_arr), 0.0)
+        span_thr = np.maximum(hard_thr - soft_thr, 1e-6)
+        agree_scale = np.where(
+            direction == 0.0,
+            0.0,
+            np.clip((hard_thr - contra_mag) / span_thr, 0.0, 1.0),
+        )
+        slow_horizon_scale = math.sqrt(max(1.0, float(self.lookback_bars)) / max(1.0, ann_bars))
+        sigma_slow = np.where(np.isfinite(ann_vol_arr) & (ann_vol_arr > 0.0), np.maximum(0.015, ann_vol_arr * slow_horizon_scale), 0.05)
+        mom_arr = mom_ret.fillna(0.0).to_numpy(dtype=float)
+        if self.multi_horizon and len(self.horizon_ratios) >= 2:
+            raw_conviction = np.clip(multi_horizon_score * agree_scale, -1.0, 1.0)
+            ens_mag = np.clip(np.abs(multi_horizon_score), 0.25, 1.0)
+        else:
+            mom_strength = np.tanh(np.abs(mom_arr) / sigma_slow)
+            raw_conviction = np.clip(direction * agree_scale * np.maximum(0.25, mom_strength), -1.0, 1.0)
+            ens_mag = np.ones(len(out), dtype=float)
+        raw_conviction = np.where(direction == 0.0, 0.0, raw_conviction)
+        scale = (self.target_ann_vol / ann_vol.replace(0.0, np.nan)).clip(0.0, self.max_leverage_scale).fillna(0.0)
+        raw_w = direction * agree_scale * ens_mag * scale.to_numpy(dtype=float)
+
+        n = len(raw_w)
+        smoothed = np.zeros(n, dtype=float)
+        smoothed_raw = np.zeros(n, dtype=float)
+        prev = 0.0
+        prev_raw = 0.0
+        for i in range(n):
+            val = float(raw_w[i])
+            rval = float(raw_conviction[i])
+            if not math.isfinite(val):
+                val = 0.0
+            if not math.isfinite(rval):
+                rval = 0.0
+            val = max(-self.max_leverage_scale, min(self.max_leverage_scale, val))
+            rval = max(-1.0, min(1.0, rval))
+            if (val == 0.0) or (val * prev < 0.0) or (abs(val - prev) >= self.rebalance_deadband):
+                prev = val
+            if (rval == 0.0) or (rval * prev_raw < 0.0) or (abs(rval - prev_raw) >= self.rebalance_deadband):
+                prev_raw = rval
+            smoothed[i] = prev
+            smoothed_raw[i] = prev_raw
+
+        out["momentum_ret"] = mom_arr
+        out["multi_horizon_score"] = multi_horizon_score
+        out["fast_momentum_ret"] = fast_mom.fillna(0.0).to_numpy(dtype=float)
+        out["fast_sigma"] = sigma_fast
+        out["soft_brake_threshold"] = soft_thr
+        out["hard_brake_threshold"] = hard_thr
+        out["trend_agreement_scale"] = agree_scale.astype(float)
+        out["ann_vol"] = ann_vol.fillna(0.0).to_numpy(dtype=float)
+        if atr_s is not None and atr_pct_s is not None:
             out["ATR"] = atr_s.fillna(0.0).to_numpy(dtype=float)
             out["ATR_PCT"] = atr_pct_s.fillna(0.0).to_numpy(dtype=float)
-        out["target_weight"] = smoothed
-        out["signal"] = smoothed
-        out["signal_dir"] = np.where(smoothed > 0.0, 1, np.where(smoothed < 0.0, -1, 0)).astype(int)
+        out["raw_signal"] = smoothed_raw
+        eff_sig = smoothed_raw if self.decouple_vol_sizing else smoothed
+        out["target_weight"] = eff_sig
+        out["signal"] = eff_sig
+        out["signal_dir"] = np.where(eff_sig > 0.0, 1, np.where(eff_sig < 0.0, -1, 0)).astype(int)
         return out

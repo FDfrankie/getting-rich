@@ -1,0 +1,829 @@
+{
+  "ok": true,
+  "schema_version": 2,
+  "shadow_only": false,
+  "live_order_entry_approved": false,
+  "updated_at_utc": "2026-12-26T09:14:58.640020+00:00",
+  "latest_1d_bar_utc": "2026-12-25T00:00:00+00:00",
+  "data_stale_days": 1.39,
+  "stale_warning": false,
+  "cache_refresh": {
+    "skipped": 0,
+    "appended": 0,
+    "errors": 0
+  },
+  "funding_panel_loaded": true,
+  "symbols_loaded": [
+    "ETHUSDT",
+    "XRPUSDT",
+    "LINKUSDT",
+    "SUIUSDT",
+    "BTCUSDT",
+    "BNBUSDT",
+    "SOLUSDT",
+    "AVAXUSDT",
+    "DOGEUSDT",
+    "NEARUSDT",
+    "LTCUSDT",
+    "UNIUSDT"
+  ],
+  "days_loaded": 1502,
+  "promotion_gate": {
+    "passed": true,
+    "recommended_mode": "BINANCE_TESTNET_PAPER_ONLY",
+    "live_order_entry_approved": false,
+    "sharpe_2x": 0.8951,
+    "dsr_2x": 0.5606,
+    "cscv_pbo": 0.0857,
+    "corr_vs_trend": 0.2117,
+    "folds_positive_2x": "3/4",
+    "fee_1x": {
+      "days": 1502,
+      "final_nav": 2.13263,
+      "net_return_pct": 113.263,
+      "cagr_pct": 20.207,
+      "sharpe": 1.0038,
+      "sortino": 1.5912,
+      "max_dd_pct": 16.748,
+      "avg_daily_turnover": 0.2423,
+      "fee_drag_sum_pct": 9.097,
+      "funding_carry_sum_pct": 1.742,
+      "dsr": 0.6468
+    },
+    "fee_2x": {
+      "days": 1502,
+      "final_nav": 1.947114,
+      "net_return_pct": 94.711,
+      "cagr_pct": 17.578,
+      "sharpe": 0.8951,
+      "sortino": 1.4188,
+      "max_dd_pct": 17.599,
+      "avg_daily_turnover": 0.2423,
+      "fee_drag_sum_pct": 18.194,
+      "funding_carry_sum_pct": 1.742,
+      "dsr": 0.5606
+    },
+    "fee_3x": {
+      "days": 1502,
+      "final_nav": 1.777703,
+      "net_return_pct": 77.77,
+      "cagr_pct": 15.005,
+      "sharpe": 0.7863,
+      "sortino": 1.2467,
+      "max_dd_pct": 18.442,
+      "avg_daily_turnover": 0.2423,
+      "fee_drag_sum_pct": 27.291,
+      "funding_carry_sum_pct": 1.742,
+      "dsr": 0.4717
+    },
+    "thresholds": {
+      "sharpe_2x_gt": 0.6,
+      "cscv_pbo_lt": 0.25,
+      "abs_corr_lt": 0.25,
+      "dsr_gt": 0.5
+    }
+  },
+  "strategies": {
+    "B_cs_momentum_reversal_1d_c0": {
+      "params": {
+        "lookback": 10,
+        "vol_win": 20,
+        "k": 3,
+        "direction": 1,
+        "rebal": 3,
+        "deadband": 0.04,
+        "use_sharpe": false,
+        "skip": 0
+      },
+      "latest_bar_utc": "2026-12-25T00:00:00+00:00",
+      "latest_target_weights": {
+        "ETHUSDT": 0.1538,
+        "LINKUSDT": 0.1846,
+        "SUIUSDT": -0.1609,
+        "BNBUSDT": -0.197,
+        "NEARUSDT": -0.1421,
+        "UNIUSDT": 0.1616
+      },
+      "gross_exposure": 1.0,
+      "net_exposure": -0.0,
+      "maker_4bps_rt": {
+        "days": 1502,
+        "final_nav": 1.811264,
+        "net_return_pct": 81.126,
+        "cagr_pct": 15.529,
+        "sharpe": 0.7073,
+        "sortino": 1.1134,
+        "max_dd_pct": 24.659,
+        "avg_daily_turnover": 0.3104,
+        "fee_drag_sum_pct": 11.656,
+        "funding_carry_sum_pct": 0.614,
+        "dsr": 0.4081
+      },
+      "taker_10bps_rt": {
+        "days": 1502,
+        "final_nav": 1.538301,
+        "net_return_pct": 53.83,
+        "cagr_pct": 11.033,
+        "sharpe": 0.5464,
+        "sortino": 0.8595,
+        "max_dd_pct": 26.139,
+        "avg_daily_turnover": 0.3104,
+        "fee_drag_sum_pct": 27.975,
+        "funding_carry_sum_pct": 0.614,
+        "dsr": 0.2874
+      },
+      "rolling_correlations": {
+        "ETH_VT_TSMOM": {
+          "full": 0.1627,
+          "rolling_90d": 0.1268,
+          "rolling_30d": 0.0086
+        },
+        "TREND_SLEEVE_EW": {
+          "full": 0.2798,
+          "rolling_90d": 0.0734,
+          "rolling_30d": 0.0458
+        },
+        "XRP_SPOT_DAILY": {
+          "full": -0.087,
+          "rolling_90d": -0.2683,
+          "rolling_30d": -0.2803
+        }
+      },
+      "recent_30d_history": [
+        {
+          "date": "2026-11-26",
+          "nav_m4": 1.970221,
+          "nav_t10": 1.679001,
+          "ret_m4_pct": 0.2419
+        },
+        {
+          "date": "2026-11-27",
+          "nav_m4": 1.962132,
+          "nav_t10": 1.671496,
+          "ret_m4_pct": -0.4106
+        },
+        {
+          "date": "2026-11-28",
+          "nav_m4": 1.95978,
+          "nav_t10": 1.669493,
+          "ret_m4_pct": -0.1199
+        },
+        {
+          "date": "2026-11-29",
+          "nav_m4": 1.969434,
+          "nav_t10": 1.677717,
+          "ret_m4_pct": 0.4926
+        },
+        {
+          "date": "2026-11-30",
+          "nav_m4": 1.931569,
+          "nav_t10": 1.644624,
+          "ret_m4_pct": -1.9226
+        },
+        {
+          "date": "2026-12-01",
+          "nav_m4": 1.91562,
+          "nav_t10": 1.631044,
+          "ret_m4_pct": -0.8257
+        },
+        {
+          "date": "2026-12-02",
+          "nav_m4": 1.91266,
+          "nav_t10": 1.628524,
+          "ret_m4_pct": -0.1545
+        },
+        {
+          "date": "2026-12-03",
+          "nav_m4": 1.98579,
+          "nav_t10": 1.690568,
+          "ret_m4_pct": 3.8234
+        },
+        {
+          "date": "2026-12-04",
+          "nav_m4": 1.95873,
+          "nav_t10": 1.667532,
+          "ret_m4_pct": -1.3626
+        },
+        {
+          "date": "2026-12-05",
+          "nav_m4": 1.937055,
+          "nav_t10": 1.649079,
+          "ret_m4_pct": -1.1066
+        },
+        {
+          "date": "2026-12-06",
+          "nav_m4": 1.947512,
+          "nav_t10": 1.657335,
+          "ret_m4_pct": 0.5398
+        },
+        {
+          "date": "2026-12-07",
+          "nav_m4": 1.947077,
+          "nav_t10": 1.656965,
+          "ret_m4_pct": -0.0223
+        },
+        {
+          "date": "2026-12-08",
+          "nav_m4": 1.958155,
+          "nav_t10": 1.666392,
+          "ret_m4_pct": 0.5689
+        },
+        {
+          "date": "2026-12-09",
+          "nav_m4": 1.913893,
+          "nav_t10": 1.628334,
+          "ret_m4_pct": -2.2604
+        },
+        {
+          "date": "2026-12-10",
+          "nav_m4": 1.894244,
+          "nav_t10": 1.611616,
+          "ret_m4_pct": -1.0267
+        },
+        {
+          "date": "2026-12-11",
+          "nav_m4": 1.865428,
+          "nav_t10": 1.587099,
+          "ret_m4_pct": -1.5213
+        },
+        {
+          "date": "2026-12-12",
+          "nav_m4": 1.85282,
+          "nav_t10": 1.575623,
+          "ret_m4_pct": -0.6758
+        },
+        {
+          "date": "2026-12-13",
+          "nav_m4": 1.841106,
+          "nav_t10": 1.565661,
+          "ret_m4_pct": -0.6322
+        },
+        {
+          "date": "2026-12-14",
+          "nav_m4": 1.856006,
+          "nav_t10": 1.578332,
+          "ret_m4_pct": 0.8093
+        },
+        {
+          "date": "2026-12-15",
+          "nav_m4": 1.855535,
+          "nav_t10": 1.577312,
+          "ret_m4_pct": -0.0254
+        },
+        {
+          "date": "2026-12-16",
+          "nav_m4": 1.854151,
+          "nav_t10": 1.576135,
+          "ret_m4_pct": -0.0746
+        },
+        {
+          "date": "2026-12-17",
+          "nav_m4": 1.842291,
+          "nav_t10": 1.566054,
+          "ret_m4_pct": -0.6396
+        },
+        {
+          "date": "2026-12-18",
+          "nav_m4": 1.821636,
+          "nav_t10": 1.547714,
+          "ret_m4_pct": -1.1211
+        },
+        {
+          "date": "2026-12-19",
+          "nav_m4": 1.819143,
+          "nav_t10": 1.545596,
+          "ret_m4_pct": -0.1369
+        },
+        {
+          "date": "2026-12-20",
+          "nav_m4": 1.825989,
+          "nav_t10": 1.551412,
+          "ret_m4_pct": 0.3763
+        },
+        {
+          "date": "2026-12-21",
+          "nav_m4": 1.834169,
+          "nav_t10": 1.558157,
+          "ret_m4_pct": 0.448
+        },
+        {
+          "date": "2026-12-22",
+          "nav_m4": 1.814526,
+          "nav_t10": 1.54147,
+          "ret_m4_pct": -1.071
+        },
+        {
+          "date": "2026-12-23",
+          "nav_m4": 1.816223,
+          "nav_t10": 1.542912,
+          "ret_m4_pct": 0.0935
+        },
+        {
+          "date": "2026-12-24",
+          "nav_m4": 1.809962,
+          "nav_t10": 1.537195,
+          "ret_m4_pct": -0.3447
+        },
+        {
+          "date": "2026-12-25",
+          "nav_m4": 1.811264,
+          "nav_t10": 1.538301,
+          "ret_m4_pct": 0.0719
+        }
+      ]
+    },
+    "C_btc_resid_momentum_1d_c1": {
+      "params": {
+        "beta_win": 60,
+        "mom_win": 20,
+        "vol_win": 30,
+        "k": 3,
+        "direction": 1,
+        "beta_hedge": true,
+        "rebal": 3,
+        "deadband": 0.04
+      },
+      "latest_bar_utc": "2026-12-25T00:00:00+00:00",
+      "latest_target_weights": {
+        "ETHUSDT": 0.212,
+        "LINKUSDT": -0.2222,
+        "SUIUSDT": -0.1823,
+        "BTCUSDT": -0.0548,
+        "NEARUSDT": -0.0955,
+        "LTCUSDT": 0.1683,
+        "UNIUSDT": 0.1197
+      },
+      "gross_exposure": 1.0548,
+      "net_exposure": -0.0548,
+      "maker_4bps_rt": {
+        "days": 1502,
+        "final_nav": 1.730332,
+        "net_return_pct": 73.033,
+        "cagr_pct": 14.253,
+        "sharpe": 0.709,
+        "sortino": 1.0025,
+        "max_dd_pct": 25.156,
+        "avg_daily_turnover": 0.2604,
+        "fee_drag_sum_pct": 9.78,
+        "funding_carry_sum_pct": 3.338,
+        "dsr": 0.4105
+      },
+      "taker_10bps_rt": {
+        "days": 1502,
+        "final_nav": 1.508669,
+        "net_return_pct": 50.867,
+        "cagr_pct": 10.51,
+        "sharpe": 0.5593,
+        "sortino": 0.7914,
+        "max_dd_pct": 25.834,
+        "avg_daily_turnover": 0.2604,
+        "fee_drag_sum_pct": 23.471,
+        "funding_carry_sum_pct": 3.338,
+        "dsr": 0.2983
+      },
+      "rolling_correlations": {
+        "ETH_VT_TSMOM": {
+          "full": 0.0271,
+          "rolling_90d": 0.0671,
+          "rolling_30d": 0.2489
+        },
+        "TREND_SLEEVE_EW": {
+          "full": 0.1253,
+          "rolling_90d": 0.1015,
+          "rolling_30d": 0.1853
+        },
+        "XRP_SPOT_DAILY": {
+          "full": 0.0671,
+          "rolling_90d": 0.0943,
+          "rolling_30d": -0.2191
+        }
+      },
+      "recent_30d_history": [
+        {
+          "date": "2026-11-26",
+          "nav_m4": 1.780391,
+          "nav_t10": 1.556492,
+          "ret_m4_pct": -0.1034
+        },
+        {
+          "date": "2026-11-27",
+          "nav_m4": 1.791808,
+          "nav_t10": 1.566112,
+          "ret_m4_pct": 0.6412
+        },
+        {
+          "date": "2026-11-28",
+          "nav_m4": 1.778913,
+          "nav_t10": 1.554841,
+          "ret_m4_pct": -0.7197
+        },
+        {
+          "date": "2026-11-29",
+          "nav_m4": 1.783535,
+          "nav_t10": 1.55888,
+          "ret_m4_pct": 0.2599
+        },
+        {
+          "date": "2026-11-30",
+          "nav_m4": 1.79539,
+          "nav_t10": 1.56877,
+          "ret_m4_pct": 0.6647
+        },
+        {
+          "date": "2026-12-01",
+          "nav_m4": 1.775675,
+          "nav_t10": 1.551543,
+          "ret_m4_pct": -1.0981
+        },
+        {
+          "date": "2026-12-02",
+          "nav_m4": 1.775072,
+          "nav_t10": 1.551015,
+          "ret_m4_pct": -0.034
+        },
+        {
+          "date": "2026-12-03",
+          "nav_m4": 1.78088,
+          "nav_t10": 1.55572,
+          "ret_m4_pct": 0.3272
+        },
+        {
+          "date": "2026-12-04",
+          "nav_m4": 1.795873,
+          "nav_t10": 1.568801,
+          "ret_m4_pct": 0.8419
+        },
+        {
+          "date": "2026-12-05",
+          "nav_m4": 1.797277,
+          "nav_t10": 1.57002,
+          "ret_m4_pct": 0.0782
+        },
+        {
+          "date": "2026-12-06",
+          "nav_m4": 1.796081,
+          "nav_t10": 1.568792,
+          "ret_m4_pct": -0.0665
+        },
+        {
+          "date": "2026-12-07",
+          "nav_m4": 1.79439,
+          "nav_t10": 1.567312,
+          "ret_m4_pct": -0.0941
+        },
+        {
+          "date": "2026-12-08",
+          "nav_m4": 1.804063,
+          "nav_t10": 1.575761,
+          "ret_m4_pct": 0.5391
+        },
+        {
+          "date": "2026-12-09",
+          "nav_m4": 1.801258,
+          "nav_t10": 1.57279,
+          "ret_m4_pct": -0.1555
+        },
+        {
+          "date": "2026-12-10",
+          "nav_m4": 1.782534,
+          "nav_t10": 1.556436,
+          "ret_m4_pct": -1.0395
+        },
+        {
+          "date": "2026-12-11",
+          "nav_m4": 1.753764,
+          "nav_t10": 1.53131,
+          "ret_m4_pct": -1.614
+        },
+        {
+          "date": "2026-12-12",
+          "nav_m4": 1.744592,
+          "nav_t10": 1.522778,
+          "ret_m4_pct": -0.523
+        },
+        {
+          "date": "2026-12-13",
+          "nav_m4": 1.745421,
+          "nav_t10": 1.5235,
+          "ret_m4_pct": 0.0475
+        },
+        {
+          "date": "2026-12-14",
+          "nav_m4": 1.742274,
+          "nav_t10": 1.520753,
+          "ret_m4_pct": -0.1803
+        },
+        {
+          "date": "2026-12-15",
+          "nav_m4": 1.743168,
+          "nav_t10": 1.52098,
+          "ret_m4_pct": 0.0513
+        },
+        {
+          "date": "2026-12-16",
+          "nav_m4": 1.757879,
+          "nav_t10": 1.533815,
+          "ret_m4_pct": 0.8439
+        },
+        {
+          "date": "2026-12-17",
+          "nav_m4": 1.75858,
+          "nav_t10": 1.534427,
+          "ret_m4_pct": 0.0399
+        },
+        {
+          "date": "2026-12-18",
+          "nav_m4": 1.762509,
+          "nav_t10": 1.537427,
+          "ret_m4_pct": 0.2234
+        },
+        {
+          "date": "2026-12-19",
+          "nav_m4": 1.757843,
+          "nav_t10": 1.533354,
+          "ret_m4_pct": -0.2647
+        },
+        {
+          "date": "2026-12-20",
+          "nav_m4": 1.751371,
+          "nav_t10": 1.527707,
+          "ret_m4_pct": -0.3682
+        },
+        {
+          "date": "2026-12-21",
+          "nav_m4": 1.745925,
+          "nav_t10": 1.52276,
+          "ret_m4_pct": -0.3109
+        },
+        {
+          "date": "2026-12-22",
+          "nav_m4": 1.731421,
+          "nav_t10": 1.510109,
+          "ret_m4_pct": -0.8308
+        },
+        {
+          "date": "2026-12-23",
+          "nav_m4": 1.739406,
+          "nav_t10": 1.517068,
+          "ret_m4_pct": 0.4612
+        },
+        {
+          "date": "2026-12-24",
+          "nav_m4": 1.730882,
+          "nav_t10": 1.509151,
+          "ret_m4_pct": -0.49
+        },
+        {
+          "date": "2026-12-25",
+          "nav_m4": 1.730332,
+          "nav_t10": 1.508669,
+          "ret_m4_pct": -0.0318
+        }
+      ]
+    },
+    "BLEND_BC_market_neutral_1d": {
+      "params": {
+        "b_weight": 0.5,
+        "c_weight": 0.5
+      },
+      "latest_bar_utc": "2026-12-25T00:00:00+00:00",
+      "latest_target_weights": {
+        "ETHUSDT": 0.1863,
+        "LINKUSDT": -0.0154,
+        "SUIUSDT": -0.1681,
+        "BTCUSDT": -0.024,
+        "BNBUSDT": -0.0951,
+        "NEARUSDT": -0.1154,
+        "LTCUSDT": 0.0876,
+        "UNIUSDT": 0.1441
+      },
+      "gross_exposure": 0.836,
+      "net_exposure": -0.0,
+      "maker_4bps_rt": {
+        "days": 1502,
+        "final_nav": 2.13263,
+        "net_return_pct": 113.263,
+        "cagr_pct": 20.207,
+        "sharpe": 1.0038,
+        "sortino": 1.5912,
+        "max_dd_pct": 16.748,
+        "avg_daily_turnover": 0.2423,
+        "fee_drag_sum_pct": 9.097,
+        "funding_carry_sum_pct": 1.742,
+        "dsr": 0.6468
+      },
+      "taker_10bps_rt": {
+        "days": 1502,
+        "final_nav": 1.877497,
+        "net_return_pct": 87.75,
+        "cagr_pct": 16.542,
+        "sharpe": 0.8516,
+        "sortino": 1.35,
+        "max_dd_pct": 17.937,
+        "avg_daily_turnover": 0.2423,
+        "fee_drag_sum_pct": 21.832,
+        "funding_carry_sum_pct": 1.742,
+        "dsr": 0.5251
+      },
+      "rolling_correlations": {
+        "ETH_VT_TSMOM": {
+          "full": 0.0809,
+          "rolling_90d": -0.0042,
+          "rolling_30d": 0.054
+        },
+        "TREND_SLEEVE_EW": {
+          "full": 0.2116,
+          "rolling_90d": -0.0205,
+          "rolling_30d": 0.0501
+        },
+        "XRP_SPOT_DAILY": {
+          "full": -0.0218,
+          "rolling_90d": -0.0591,
+          "rolling_30d": -0.2687
+        }
+      },
+      "recent_30d_history": [
+        {
+          "date": "2026-11-26",
+          "nav_m4": 2.254474,
+          "nav_t10": 1.989829,
+          "ret_m4_pct": 0.115
+        },
+        {
+          "date": "2026-11-27",
+          "nav_m4": 2.257968,
+          "nav_t10": 1.992322,
+          "ret_m4_pct": 0.155
+        },
+        {
+          "date": "2026-11-28",
+          "nav_m4": 2.248087,
+          "nav_t10": 1.983604,
+          "ret_m4_pct": -0.4376
+        },
+        {
+          "date": "2026-11-29",
+          "nav_m4": 2.256507,
+          "nav_t10": 1.991031,
+          "ret_m4_pct": 0.3745
+        },
+        {
+          "date": "2026-11-30",
+          "nav_m4": 2.243221,
+          "nav_t10": 1.978751,
+          "ret_m4_pct": -0.5888
+        },
+        {
+          "date": "2026-12-01",
+          "nav_m4": 2.221774,
+          "nav_t10": 1.959832,
+          "ret_m4_pct": -0.9561
+        },
+        {
+          "date": "2026-12-02",
+          "nav_m4": 2.219972,
+          "nav_t10": 1.95824,
+          "ret_m4_pct": -0.0811
+        },
+        {
+          "date": "2026-12-03",
+          "nav_m4": 2.266829,
+          "nav_t10": 1.999256,
+          "ret_m4_pct": 2.1107
+        },
+        {
+          "date": "2026-12-04",
+          "nav_m4": 2.254554,
+          "nav_t10": 1.988411,
+          "ret_m4_pct": -0.5415
+        },
+        {
+          "date": "2026-12-05",
+          "nav_m4": 2.242736,
+          "nav_t10": 1.977981,
+          "ret_m4_pct": -0.5242
+        },
+        {
+          "date": "2026-12-06",
+          "nav_m4": 2.24758,
+          "nav_t10": 1.981762,
+          "ret_m4_pct": 0.216
+        },
+        {
+          "date": "2026-12-07",
+          "nav_m4": 2.246271,
+          "nav_t10": 1.980605,
+          "ret_m4_pct": -0.0583
+        },
+        {
+          "date": "2026-12-08",
+          "nav_m4": 2.258728,
+          "nav_t10": 1.991588,
+          "ret_m4_pct": 0.5546
+        },
+        {
+          "date": "2026-12-09",
+          "nav_m4": 2.231289,
+          "nav_t10": 1.966843,
+          "ret_m4_pct": -1.2148
+        },
+        {
+          "date": "2026-12-10",
+          "nav_m4": 2.209269,
+          "nav_t10": 1.947427,
+          "ret_m4_pct": -0.9869
+        },
+        {
+          "date": "2026-12-11",
+          "nav_m4": 2.174667,
+          "nav_t10": 1.916919,
+          "ret_m4_pct": -1.5662
+        },
+        {
+          "date": "2026-12-12",
+          "nav_m4": 2.161742,
+          "nav_t10": 1.904871,
+          "ret_m4_pct": -0.5943
+        },
+        {
+          "date": "2026-12-13",
+          "nav_m4": 2.155341,
+          "nav_t10": 1.899229,
+          "ret_m4_pct": -0.2961
+        },
+        {
+          "date": "2026-12-14",
+          "nav_m4": 2.1625,
+          "nav_t10": 1.905537,
+          "ret_m4_pct": 0.3321
+        },
+        {
+          "date": "2026-12-15",
+          "nav_m4": 2.162996,
+          "nav_t10": 1.905446,
+          "ret_m4_pct": 0.0229
+        },
+        {
+          "date": "2026-12-16",
+          "nav_m4": 2.171257,
+          "nav_t10": 1.912723,
+          "ret_m4_pct": 0.3819
+        },
+        {
+          "date": "2026-12-17",
+          "nav_m4": 2.16557,
+          "nav_t10": 1.907712,
+          "ret_m4_pct": -0.2619
+        },
+        {
+          "date": "2026-12-18",
+          "nav_m4": 2.157061,
+          "nav_t10": 1.899625,
+          "ret_m4_pct": -0.3929
+        },
+        {
+          "date": "2026-12-19",
+          "nav_m4": 2.153254,
+          "nav_t10": 1.896269,
+          "ret_m4_pct": -0.1765
+        },
+        {
+          "date": "2026-12-20",
+          "nav_m4": 2.152923,
+          "nav_t10": 1.895977,
+          "ret_m4_pct": -0.0153
+        },
+        {
+          "date": "2026-12-21",
+          "nav_m4": 2.153739,
+          "nav_t10": 1.896456,
+          "ret_m4_pct": 0.0379
+        },
+        {
+          "date": "2026-12-22",
+          "nav_m4": 2.1346,
+          "nav_t10": 1.879602,
+          "ret_m4_pct": -0.8887
+        },
+        {
+          "date": "2026-12-23",
+          "nav_m4": 2.140055,
+          "nav_t10": 1.884401,
+          "ret_m4_pct": 0.2556
+        },
+        {
+          "date": "2026-12-24",
+          "nav_m4": 2.131801,
+          "nav_t10": 1.876769,
+          "ret_m4_pct": -0.3857
+        },
+        {
+          "date": "2026-12-25",
+          "nav_m4": 2.13263,
+          "nav_t10": 1.877497,
+          "ret_m4_pct": 0.0389
+        }
+      ]
+    }
+  }
+}

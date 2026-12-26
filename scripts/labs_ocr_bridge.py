@@ -615,8 +615,8 @@ def _atomic_write_lines(path: Path, lines: list[str]) -> None:
     if not lines:
         try:
             path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as _exc_l618:
+            _logger.debug("Suppressed %s at labs_ocr_bridge.py:618: %s", type(_exc_l618).__name__, _exc_l618)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -630,8 +630,8 @@ def _atomic_write_lines(path: Path, lines: list[str]) -> None:
     except Exception:
         try:
             tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as _exc_l633:
+            _logger.debug("Suppressed %s at labs_ocr_bridge.py:633: %s", type(_exc_l633).__name__, _exc_l633)
         raise
 
 
@@ -858,8 +858,8 @@ def run_ocr_cycle(
         finally:
             try:
                 tmp_png.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as _exc_l861:
+                _logger.debug("Suppressed %s at labs_ocr_bridge.py:861: %s", type(_exc_l861).__name__, _exc_l861)
 
     if not recipes:
         return {

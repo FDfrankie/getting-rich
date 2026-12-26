@@ -25,7 +25,8 @@ All scattered per-wave `vXXX` KB files and timestamped Alpha batch files are per
 - **Local Primary Engine (Cloud VM):** `brain_quant_kb_master.sqlite` (SQLite + FTS5 BM25 full-text search, O(1) dedup on `url_norm`, `doi_norm`, `title_norm`).
 
 ### Alpha Factory (`ai_tuned_alphas`)
-- `ai_tuned_batch_master.json` — Single consolidated master batch updated in-place with full-history hard deduplication (no `ai_tuned_batch_YYYYMMDD_HHMM.json` scatter files).
+- `ai_tuned_batch_master.json` — Single consolidated master batch updated in-place with full-history hard deduplication (no `ai_tuned_batch_YYYYMMDD_HHMM.json` scatter files; **Zero Pruning** — never delete unique candidates).
+- **Survey / KB P579 Audit**: `survey_consolidated_latest.json.gz` (`55,900` entries) + `crypto_quant_kb_v67.json.gz` (`10,589` papers) + `brain_quant_kb_ai_digest.json` (`3,605` items) audited in `data_persistence/survey_full_audit_p579.json` (`70,094` total records).
 
 ## 4. Standing Hygiene & Sync Cadence
 - **Strict Content Hygiene**: Zero preprints (`arXiv`, `SSRN`, `bioRxiv`, `medRxiv`), zero ESG/climate/carbon, zero crypto/blockchain/CBDC noise, and zero duplicates.

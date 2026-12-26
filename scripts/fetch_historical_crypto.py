@@ -9,6 +9,8 @@ Usage:
 """
 
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import argparse
 import os
@@ -130,8 +132,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             try:
                 os.unlink(tmp_name)
-            except OSError:
-                pass
+            except OSError as _exc_l133:
+                _logger.debug("Suppressed %s at fetch_historical_crypto.py:133: %s", type(_exc_l133).__name__, _exc_l133)
             raise
         expected_rows = int(days * 86400 / _TF_SECONDS[tf])
         manifest = build_dataset_manifest(

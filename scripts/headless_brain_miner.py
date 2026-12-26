@@ -8,6 +8,8 @@ import os
 import sys
 from pathlib import Path
 
+_logger = logging.getLogger(__name__)
+
 os.environ.setdefault("PYTHONUNBUFFERED", "1")
 try:
     if hasattr(sys.stdout, "reconfigure"):
@@ -24,8 +26,8 @@ class _FlushingRotatingFileHandler(logging.handlers.RotatingFileHandler):
         if getattr(self, "stream", None) is not None and not getattr(self.stream, "closed", False):
             try:
                 self.flush()
-            except OSError:
-                pass
+            except OSError as _exc_l27:
+                _logger.debug("Suppressed %s at headless_brain_miner.py:27: %s", type(_exc_l27).__name__, _exc_l27)
 
 
 def configure_brain_miner_runtime_log() -> Path:
@@ -87,8 +89,57 @@ from worldquant_brain.miner_service import (
     wait_in_auth_standby,
 )
 
+def _acquire_miner_single_instance_lock() -> object | None:
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return None
+    state_dir = Path((os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip() or (r"C:\quant_envs\state" if os.name == "nt" else str(Path.home() / ".antigravity_quant_state")))
+    state_dir.mkdir(parents=True, exist_ok=True)
+    lp = state_dir / "brain_miner.lock"
+    fh = open(lp, "a+b")
+    try:
+        fh.seek(0)
+        if fh.read(1) == b"":
+            fh.write(b"0")
+            fh.flush()
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        try:
+            fh.close()
+        except OSError as _exc_l112:
+            _logger.debug("Suppressed %s at headless_brain_miner.py:112: %s", type(_exc_l112).__name__, _exc_l112)
+        raise RuntimeError(f"Another HeadlessBrainMiner instance holds lock {lp}: {exc}") from exc
+    return fh
+
+
+def _release_miner_single_instance_lock(lock_fh: object | None) -> None:
+    if lock_fh is None:
+        return
+    try:
+        lock_fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock_fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Miner lock release warning: %s", exc)
+    finally:
+        try:
+            lock_fh.close()
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Miner lock close warning: %s", exc)
+
+
 if __name__ == "__main__":
     configure_brain_miner_runtime_log()
+    _miner_lock_fh = _acquire_miner_single_instance_lock()
     try:
         main()
     except Exception as _miner_exc:
@@ -99,3 +150,5 @@ if __name__ == "__main__":
         except Exception as _cg_exc:
             logging.getLogger(__name__).error("Crash guard record failed: %s", _cg_exc)
         raise
+    finally:
+        _release_miner_single_instance_lock(_miner_lock_fh)

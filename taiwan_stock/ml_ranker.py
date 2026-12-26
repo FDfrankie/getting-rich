@@ -1,6 +1,8 @@
 """台股多因子 ML 排序器，採全域日期排序與 5 交易日 embargo。"""
 
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import os
 from collections.abc import Mapping
@@ -390,8 +392,8 @@ class TaiwanStockMLRanker:
         try:
             from model_governance.governance import validate_model_manifest
             validate_model_manifest(path, require_inference_approval=False)
-        except ImportError:
-            pass
+        except ImportError as _exc_l393:
+            _logger.debug("Suppressed %s at ml_ranker.py:393: %s", type(_exc_l393).__name__, _exc_l393)
         payload = joblib.load(path)
         obj = cls(payload.get("model_type", "lightgbm"))
         obj.model = payload["model"]

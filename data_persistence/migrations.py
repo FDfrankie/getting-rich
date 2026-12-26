@@ -1,5 +1,7 @@
 """Versioned schema migration framework for all 20 required Antigravity Quant tables (SQLite & PostgreSQL)."""
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import re
 import sqlite3
@@ -581,8 +583,8 @@ def apply_sqlite_migrations(conn: sqlite3.Connection) -> dict[str, Any]:
                     "table_count": len(tables_pre),
                     "skipped_already_applied": True,
                 }
-    except sqlite3.Error:
-        pass
+    except sqlite3.Error as _exc_l584:
+        _logger.debug("Suppressed %s at migrations.py:584: %s", type(_exc_l584).__name__, _exc_l584)
     _ensure_schema_migrations_text_pk(conn)
     conn.executescript(SQLITE_DDL)
     with conn:

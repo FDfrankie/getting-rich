@@ -165,8 +165,8 @@ def run_rich_menu() -> int:
     finally:
         try:
             png_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as _exc_l168:
+            _logger.debug("Suppressed %s at line_ops_cli.py:168: %s", type(_exc_l168).__name__, _exc_l168)
     try:
         existing = _rich_menu_api("https://api.line.me/v2/bot/richmenu/list", token, method="GET").get("richmenus") or []
         for old_rm in existing:

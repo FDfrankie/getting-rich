@@ -18,7 +18,7 @@ Produce high-pass-rate, Gold-Consultant-compliant WorldQuant BRAIN Alpha batches
    - Read `docs/AI_DELTA.md` (last 10 code/rule changes), `data_persistence/failed_checks_feedback.json`, `data_persistence/brain_pending_status.json`, and `worldquant_brain/ai_tuned_pool_loader.py`.
    - When researching unfamiliar datasets, fields, or operators, query the local KB index (`python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8`) or check the latest official knowledge base in `BRAIN_官方知識庫與研究紀錄/` before assuming field availability.
    - Identify the exact failure modes blocking submissions (such as `PROD_CORRELATION >= 0.70`, `IS_LADDER_SHARPE`, `LOW_SUB_UNIVERSE_SHARPE`, `HIGH_TURNOVER`, or `CONCENTRATED_WEIGHT`).
-   - Current priority: 10 unlocked regions (`USA/EUR/GBR/GLB/IND/DEU/ASI/JPN/CHN/AMR`; only `HKG/KOR/TWN` locked); prioritize `USA delay=0` (`pv`, `fundamental`) for Expert promotion gaps alongside low-crowding regions (`EUR/IND/GLB/GBR/AMR`).
+   - Current priority: 10 unlocked regions (`USA/EUR/GBR/GLB/IND/DEU/ASI/JPN/CHN/AMR`; only `HKG/KOR/TWN` locked); prioritize `USA delay=0` (`pv`, `fundamental`, `60` verified templates in `d0_and_ast_engine.py`) for Expert promotion gaps alongside `underutilized_free_track.py` (`2,757` clean fields) and low-crowding regions (`EUR/IND/GLB/GBR/AMR`).
 
 2. Construct compliant, orthogonalized alpha candidates.
    - Use homogeneous `region` / `universe` / `delay` settings verified against live platform universes (for example `USA/TOP3000/D1`, `EUR/TOP2500/D1`, `GLB/TOP3000/D1`).
@@ -44,4 +44,4 @@ Produce high-pass-rate, Gold-Consultant-compliant WorldQuant BRAIN Alpha batches
 
 - `Quant_BrainMiner` batches candidates by matching settings; mixing many incompatible regions or delays in a tiny batch slows down multi-simulation throughput. Prefer clean homogeneous groups.
 - BRAIN Labs `brain.simulate()` creates anonymous non-submittable alphas; always transpile Labs winners into Gold-safe FASTEXPR JSON batches for `ai_tuned_alphas/` so `Quant_BrainMiner` simulates and submits them on the real Consultant account.
-- Never alter `BRAIN_AUTO_SUBMIT_ENABLED` or delete existing pending/reserve databases when uploading new batches.
+- Never alter `BRAIN_AUTO_SUBMIT_ENABLED`, delete/prune unique candidates in `ai_tuned_alphas/` (Zero Pruning), or delete existing pending/reserve databases when uploading new batches. Validate against `FE01`–`FE23` (`consultant_mode=True`).

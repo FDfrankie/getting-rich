@@ -522,8 +522,9 @@ def evaluate_consultant_alpha_quality(
             reasons.append(f"SHARPE_BELOW_CONSULTANT_FLOOR:{sharpe:.2f}<={min_sharpe:.2f}")
         if fitness <= min_fitness:
             reasons.append(f"FITNESS_BELOW_FLOOR:{fitness:.2f}<={min_fitness:.2f}")
-    if not (CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_turnover"] <= turnover <= prof.max_turnover):
-        reasons.append(f"TURNOVER_OUT_OF_VALUE_FACTOR_RANGE:{turnover:.4f}>{prof.max_turnover:.2f}")
+    _eff_max_to = 0.70 if (reg == "USA" and int(delay) == 0) else prof.max_turnover
+    if not (CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_turnover"] <= turnover <= _eff_max_to):
+        reasons.append(f"TURNOVER_OUT_OF_VALUE_FACTOR_RANGE:{turnover:.4f}>{_eff_max_to:.2f}")
     if margin_bps < CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_margin_bps"]:
         reasons.append(f"MARGIN_BELOW_VALUE_FACTOR_FLOOR:{margin_bps:.2f}bps<5.0bps")
     if sub_sharpe is not None and sharpe > 0:
@@ -544,7 +545,7 @@ def evaluate_consultant_alpha_quality(
         "genius_simplicity_tier": genius_tier,
         "margin_bps": round(margin_bps, 3),
         "turnover": round(turnover, 6),
-        "max_turnover_allowed": prof.max_turnover,
+        "max_turnover_allowed": _eff_max_to,
         "required_sub_checks": prof.required_sub_checks,
     }
 
@@ -702,6 +703,7 @@ def order_candidates_cluster_ladder(
         _has_d0 = 0
         _has_cac_chn = 0
         _has_tel_gap = 0
+        _has_usa_d0_gap = 0
         _peak_vf = 0
         _peak_ev = 0.0
         _min_fields = 999
@@ -756,6 +758,9 @@ def order_candidates_cluster_ladder(
                     _has_tel_gap = 1
                     _ev *= 1.35
                     _lr["p512_pyramid_gap_hit"] = True
+                    if _reg == "USA" and _dly == 0 and _cat in ("pv", "fundamental"):
+                        _has_usa_d0_gap = 1
+                        _ev *= 1.25
                 elif _tel_bonus.get("osmosis_gap_hit"):
                     _ev *= 1.15
                 _ev += float(_tel_bonus.get("shortlist_bonus", 0.0) or 0.0)
@@ -764,6 +769,7 @@ def order_candidates_cluster_ladder(
             _f_cnt = len(set(re.findall(r"\b[a-z][a-z0-9_]{2,}\b", _expr.lower()))) if _expr else 999
             _min_fields = min(_min_fields, _f_cnt)
         _sort_key = (
+            _has_usa_d0_gap if _tel_dict else 0,
             _has_tel_gap if _tel_dict else 0,
             _has_cac_chn if is_cac_2026_active() else 0,
             _has_d0 if _use_ev_rank else 0,
@@ -937,6 +943,14 @@ def _infer_pyramid_category(alpha: Mapping[str, Any]) -> str:
         or alpha.get("dataset_id")
         or ""
     ).strip().lower()
+    if any(tok in cat_raw for tok in ("ai_equity_alpha", "model207", "model307", "model37")):
+        return "model"
+    if any(tok in cat_raw for tok in ("china_funda_data", "china_stock_funda")):
+        return "fundamental"
+    if "price_signal" in cat_raw:
+        return "pv"
+    if "insider" in cat_raw:
+        return "other"
     for k in ("fundamental", "analyst", "model", "option", "risk", "macro", "pv", "news", "social"):
         if k in cat_raw:
             if k == "social":
@@ -944,6 +958,7 @@ def _infer_pyramid_category(alpha: Mapping[str, Any]) -> str:
             return k
     for prefix, mapped in (
         ("fnd", "fundamental"),
+        ("fund", "fundamental"),
         ("anl", "analyst"),
         ("mdl", "model"),
         ("opt", "option"),
@@ -1419,15 +1434,31 @@ def compute_dynamic_slot_allocation(
     ]
     non_usa_div = [t for t in _diversified if str(t.get("region") or "").upper() != "USA"]
     selected_regions: set[str] = set()
+    _d0_reserve = 0
+    if usa_d0_gap and explore_cnt > 0:
+        _d0_reserve = min(3 if explore_cnt >= 5 else 2, explore_cnt)
+        _d0_sorted = sorted(
+            usa_d0_gap,
+            key=lambda x: (0 if str(x.get("category") or "").lower() == "pv" else 1),
+        )
+        for _di in range(_d0_reserve):
+            _d0_pick = dict(_d0_sorted[_di % len(_d0_sorted)])
+            _d0_pick["slot_index"] = len(exploration_slots) + 1
+            exploration_slots.append(_d0_pick)
+        selected_regions.add("USA")
     if is_cac_2026_active() and "CHN" in allowed and "CHN" in CONSULTANT_REGION_PROFILES:
         _chn_prof = CONSULTANT_REGION_PROFILES["CHN"]
-        _chn_target_slots = min(explore_cnt, 3 if explore_cnt <= 5 else 4)
+        _chn_target_slots = (
+            min(max(0, explore_cnt - _d0_reserve), 1 if explore_cnt <= 5 else 2)
+            if usa_d0_gap
+            else min(explore_cnt, 3 if explore_cnt <= 5 else 4)
+        )
         _chn_lo, _chn_hi = _chn_prof.recommended_decay_range
         for _ci in range(_chn_target_slots):
             _c_ds = _chn_prof.priority_datasets[_ci % len(_chn_prof.priority_datasets)] if _chn_prof.priority_datasets else "pv1"
             exploration_slots.append({
                 "region": "CHN",
-                "category": "fundamental" if "fnd" in _c_ds.lower() or "fund" in _c_ds.lower() else "pv",
+                "category": _infer_pyramid_category({"dataset_id": _c_ds}),
                 "delay": 1,
                 "universe": _chn_prof.default_universe,
                 "neutralization": _chn_prof.preferred_neutralizations[_ci % len(_chn_prof.preferred_neutralizations)],
@@ -1439,7 +1470,8 @@ def compute_dynamic_slot_allocation(
                 "mode": "STAGE1_QUICK",
                 "slot_index": len(exploration_slots) + 1,
             })
-        selected_regions.add("CHN")
+        if _chn_target_slots > 0:
+            selected_regions.add("CHN")
     for cand in non_usa_div:
         if len(exploration_slots) >= explore_cnt:
             break
@@ -1450,15 +1482,6 @@ def compute_dynamic_slot_allocation(
         base_t = dict(cand)
         base_t["slot_index"] = len(exploration_slots) + 1
         exploration_slots.append(base_t)
-    if explore_cnt >= 3 and usa_d0_gap and "USA" not in selected_regions:
-        d0_pick = dict(usa_d0_gap[0])
-        if len(exploration_slots) >= explore_cnt:
-            d0_pick["slot_index"] = explore_cnt
-            exploration_slots[-1] = d0_pick
-        else:
-            d0_pick["slot_index"] = len(exploration_slots) + 1
-            exploration_slots.append(d0_pick)
-        selected_regions.add("USA")
     fill_i = 0
     while len(exploration_slots) < explore_cnt and _diversified:
         cand = _diversified[fill_i % len(_diversified)]
@@ -2340,7 +2363,9 @@ def generate_alpha_description_with_gemini_fallback(
     return fallback
 P120_MAX_TRADE_MANDATORY_REGIONS: frozenset[str] = frozenset({"ASI", "JPN", "CHN", "HKG", "KOR", "TWN"})
 P120_NO_NAIVE_SIGN_FLIP_REGIONS: frozenset[str] = frozenset({"KOR", "TWN"})
-P120_OFFICIAL_D0_MIN_SHARPE: float = 2.69
+from worldquant_brain.shared_constants import CHN_D0_MIN_SHARPE as _SC_CHN_D0_MIN_SHARPE, OFFICIAL_D0_MIN_SHARPE as _SC_OFFICIAL_D0_MIN_SHARPE
+P120_OFFICIAL_D0_MIN_SHARPE: float = _SC_OFFICIAL_D0_MIN_SHARPE
+P574_CHN_D0_MIN_SHARPE: float = _SC_CHN_D0_MIN_SHARPE
 P120_OFFICIAL_D0_MIN_FITNESS: float = 1.50
 P120_TWN_MIN_MARGIN: float = 0.0010
 P120_CAMPAIGN_DATASETS_BY_REGION: dict[str, tuple[str, ...]] = {
@@ -2591,7 +2616,7 @@ def score_cac_2026_ac_priority(rec: dict[str, Any]) -> float:
     margin_bps = float(rec.get("margin_bps") if rec.get("margin_bps") is not None else (float(rec.get("margin") or 0.0) * 10000.0))
     op_count = int(rec.get("op_count") or 6)
 
-    if delay == 0 and (sharpe < 3.49 or fitness < 1.50):
+    if delay == 0 and (sharpe < _SC_CHN_D0_MIN_SHARPE or fitness < 1.50):
         return 0.0
     if delay == 1 and (sharpe < 1.58 or fitness < 1.00):
         return 0.0
@@ -2602,7 +2627,7 @@ def score_cac_2026_ac_priority(rec: dict[str, Any]) -> float:
     return round(sharpe * max(0.5, fitness) * to_mult * margin_mult * simplicity_mult, 4)
 
 P127_V205_V213_RULES = {
-    'CHN_D0_MIN_SHARPE': 3.49,
+    'CHN_D0_MIN_SHARPE': _SC_CHN_D0_MIN_SHARPE,
     'CHN_D0_MIN_FITNESS': 1.50,
     'CHN_D0_MIN_RETURNS': 0.12,
     'EUR_D1_SUBUNIVERSE_SHARPE_RATIO': 0.52,

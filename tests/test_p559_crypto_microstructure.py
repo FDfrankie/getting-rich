@@ -305,7 +305,7 @@ def test_export_crypto_pnl_telemetry_fields(tmp_path: Path):
     assert sq["rolling_maker_fills"] == 2
     assert sq["rolling_taker_fills"] == 1
     assert sq["rolling_maker_ratio_pct"] == pytest.approx(66.67)
-    assert sq["rolling_fill_source"] == "sqlite_orders_order_type_proxy"
+    assert sq["rolling_fill_source"] == "sqlite_orders_fee_bps_inferred"
 
     out_json = tmp_path / "out.json"
     out_md = tmp_path / "out.md"
@@ -327,7 +327,7 @@ def test_export_crypto_pnl_telemetry_fields(tmp_path: Path):
     assert payload["telemetry"]["rolling_maker_fills"] == 2
     assert payload["telemetry"]["rolling_taker_fills"] == 1
     assert payload["telemetry"]["rolling_maker_ratio_pct"] == pytest.approx(66.67)
-    assert payload["telemetry"]["rolling_fill_source"] == "sqlite_orders_order_type_proxy"
+    assert payload["telemetry"]["rolling_fill_source"] == "sqlite_orders_fee_bps_inferred"
     written = json.loads(out_json.read_text(encoding="utf-8"))
     assert written["telemetry"]["idle_below_035x"] is True
     assert written["telemetry"]["free_balance_ratio_pct"] == 0.0

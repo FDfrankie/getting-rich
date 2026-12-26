@@ -1,3 +1,5 @@
+import logging
+_logger = logging.getLogger(__name__)
 import json
 import os
 import sqlite3
@@ -171,8 +173,8 @@ class RiskManager:
                 val = float(pnl_usdt)
                 if math.isfinite(val):
                     self.daily_pnl += val
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _exc_l174:
+                _logger.debug("Suppressed %s at risk_manager.py:174: %s", type(_exc_l174).__name__, _exc_l174)
         return self.daily_pnl
 
     def record_daily_pnl(self, pnl_usdt: float, *, now: datetime | None = None) -> float:

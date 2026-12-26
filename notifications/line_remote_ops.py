@@ -731,29 +731,38 @@ def handle_remote_ops_command(
 
         reply_state: dict[str, Any] = {"used": False, "lock": threading.Lock()}
         progress_timer: threading.Timer | None = None
-        if async_exec and reply_token:
-            if len(targets) == 1:
-                slow_msg = f"⏳ 正在套用 _staging/{targets[0].name}（較耗時），完成後將自動平滑重啟..."
-            else:
-                preview = " → ".join(t.name for t in targets[:5])
-                more = f" 等共 {len(targets)} 支" if len(targets) > 5 else f"（共 {len(targets)} 支）"
-                slow_msg = f"⏳ 正在依序套用所有補包：{preview}{more}，完成後將自動全套平滑重啟..."
+        try:
+            if async_exec and reply_token:
+                if len(targets) == 1:
+                    slow_msg = f"⏳ 正在套用 _staging/{targets[0].name}（較耗時），完成後將自動平滑重啟..."
+                else:
+                    preview = " → ".join(t.name for t in targets[:5])
+                    more = f" 等共 {len(targets)} 支" if len(targets) > 5 else f"（共 {len(targets)} 支）"
+                    slow_msg = f"⏳ 正在依序套用所有補包：{preview}{more}，完成後將自動全套平滑重啟..."
 
-            def _send_slow_progress() -> None:
-                with reply_state["lock"]:
-                    if reply_state["used"]:
-                        return
-                    reply_state["used"] = True
+                def _send_slow_progress() -> None:
+                    with reply_state["lock"]:
+                        if reply_state["used"]:
+                            return
+                        reply_state["used"] = True
+                    try:
+                        replier(reply_token, [slow_msg])
+                    except Exception as _srm_exc:
+                        _logger.debug("Suppressed %s at line_remote_ops.py:%d: %s", type(_srm_exc).__name__, 747, _srm_exc)
+
                 try:
-                    replier(reply_token, [slow_msg])
-                except Exception as _srm_exc:
-                    _logger.debug("Suppressed %s at line_remote_ops.py:%d: %s", type(_srm_exc).__name__, 747, _srm_exc)
-
-            _p364_hold = max(10.0, min(52.0, float(os.getenv("LINE_REPLY_HOLD_SECONDS", "24") or "24")))
-            _p364_r = "P364_REPLY_HOLD_45S"
-            _ = _p364_r
-            progress_timer = threading.Timer(_p364_hold, _send_slow_progress)
-            progress_timer.daemon = True
+                    _raw_hold = float(os.getenv("LINE_REPLY_HOLD_SECONDS", "24") or "24")
+                except (TypeError, ValueError):
+                    _raw_hold = 24.0
+                _p364_hold = max(10.0, min(52.0, _raw_hold))
+                _p364_r = "P364_REPLY_HOLD_45S"
+                _ = _p364_r
+                progress_timer = threading.Timer(_p364_hold, _send_slow_progress)
+                progress_timer.daemon = True
+        except Exception:
+            with _PATCH_RUN_LOCK:
+                _PATCH_RUN_ACTIVE = False
+            raise
 
         def _exec_and_push() -> dict[str, Any]:
             global _PATCH_RUN_ACTIVE

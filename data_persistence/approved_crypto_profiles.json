@@ -23,6 +23,57 @@
       "pairwise_daily_corr": 0.118,
       "max_corr_gate": 0.35
     },
+    "p577_covariance_risk_parity_research": {
+      "updated_at_utc": "2026-12-25T22:10:00Z",
+      "live_order_entry_approved": false,
+      "cscv_pbo_12var": 0.0,
+      "recommended_shadow_config": "4leg_cov_rp_tv0.25",
+      "windows_2x_fee": {
+        "2000b": {"net_pct": 34.06, "sharpe": 1.413, "max_dd_pct": 13.068, "avg_util": 0.5414},
+        "3500b": {"net_pct": 95.112, "sharpe": 1.652, "max_dd_pct": 15.759, "avg_util": 0.4983},
+        "4400b": {"net_pct": 109.79, "sharpe": 1.5, "max_dd_pct": 15.759, "avg_util": 0.4698}
+      },
+      "vs_2leg_eth_xrp_tv0.25": {
+        "2000b": {"net_delta_pp": 13.391, "sharpe_delta": 0.456, "dd_delta_pp": -0.938},
+        "3500b": {"net_delta_pp": 23.96, "sharpe_delta": 0.272, "dd_delta_pp": -1.6},
+        "4400b": {"net_delta_pp": 18.156, "sharpe_delta": 0.126, "dd_delta_pp": -1.6}
+      },
+      "leg3_shadow_30d_corr": {
+        "B_cs_momentum_reversal_1d_c0": 0.1216,
+        "C_btc_resid_momentum_1d_c1": 0.076
+      }
+    },
+    "p578_microstructure_multisleeve_research": {
+      "updated_at_utc": "2026-12-26T09:24:00Z",
+      "live_order_entry_approved": false,
+      "maker_sim_ratio_pct": 93.33,
+      "post_p557_live_maker_ratio_pct": 100.0,
+      "post_p557_live_avg_fee_bps": 2.0,
+      "sleeve_c_promotion_gate": {
+        "passed": true,
+        "recommended_mode": "BINANCE_TESTNET_PAPER_ONLY",
+        "sharpe_2x": 0.8951,
+        "dsr_2x": 0.5606,
+        "cscv_pbo": 0.0857,
+        "corr_vs_trend": 0.2117,
+        "funding_carry_sum_pct": 1.742
+      },
+      "winner_ac_regime_4400b_2x": {
+        "net_return_pct": 69.859,
+        "cagr_pct": 30.142,
+        "sharpe": 1.602,
+        "sortino": 2.395,
+        "max_dd_pct": 13.297,
+        "avg_nominal_lev": 0.6386,
+        "dsr": 0.7297,
+        "corr_a_vs_c": 0.1535
+      },
+      "keep_or_revert": {
+        "soft_maker_unwind_2_8atr": "KEEP (tv0.25 Sh 1.720->1.726, DD 12.47%->12.21%)",
+        "multi_horizon_tsmom_default": "REVERT_TO_OPT_IN (default=False preserves Sh 1.726/DSR 0.788)",
+        "squeeze_4h_param_loosening": "REVERT_TO_TIGHT (continuous 4h SQ -12.12% to -19.61%)"
+      }
+    },
     "watchlist_held_out_for_corr": [
       {
         "symbol": "SUIUSDT",

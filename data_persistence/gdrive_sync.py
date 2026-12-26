@@ -395,6 +395,27 @@ class LocalPersistenceService:
             logging.getLogger(__name__).debug("has_order check skipped for %s: %s", oid, exc)
             return False
 
+    def has_trade_log(self, exchange_order_id: str, action: str | None = None) -> bool:
+        oid = str(exchange_order_id or "").strip()
+        if not oid:
+            return False
+        try:
+            with closing(self.get_connection()) as conn:
+                if action:
+                    row = conn.execute(
+                        "SELECT 1 FROM trade_logs WHERE exchange_order_id = ? AND UPPER(COALESCE(action,'')) = UPPER(?) LIMIT 1",
+                        (oid, str(action)),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        "SELECT 1 FROM trade_logs WHERE exchange_order_id = ? LIMIT 1",
+                        (oid,),
+                    ).fetchone()
+                return row is not None
+        except Exception as exc:
+            logging.getLogger(__name__).debug("has_trade_log check skipped for %s: %s", oid, exc)
+            return False
+
     def update_position(
         self,
         symbol: str,

@@ -21,6 +21,8 @@ _D1_ONLY_BLOCKED_FIELDS: Set[str] = {
     "bookvalue_ps",
     "bonus_share_rate",
     "fnd6_ebit",
+    "fnd110_kic",
+    "fnd110_calendar_year",
 }
 
 _USA_D0_ALLOWED_NEUT: Set[str] = {
@@ -28,6 +30,10 @@ _USA_D0_ALLOWED_NEUT: Set[str] = {
     "INDUSTRY",
     "CROWDING",
     "STATISTICAL",
+    "SLOW_AND_FAST",
+    "REVERSION_AND_MOMENTUM",
+    "FAST",
+    "SLOW",
 }
 
 _SMOOTH_OPS: Set[str] = {
@@ -304,7 +310,7 @@ def validate_usa_d0_expression(expr: str, settings: Optional[Dict[str, Any]] = N
     region = str(cfg.get("region") or "").upper()
     delay = cfg.get("delay")
     decay = int(cfg.get("decay") if cfg.get("decay") is not None else 0)
-    trunc = float(cfg.get("truncation") if cfg.get("truncation") is not None else 0.08)
+    trunc = float(cfg.get("truncation") if cfg.get("truncation") is not None else 0.05)
     neut = str(cfg.get("neutralization") or "").upper()
 
     issues: List[str] = []
@@ -346,7 +352,7 @@ def generate_usa_d0_candidates(limit: int = 18) -> List[Dict[str, Any]]:
         "delay": 0,
         "decay": decay,
         "neutralization": neut,
-        "truncation": 0.04,
+        "truncation": 0.05,
         "pasteurization": "ON",
         "unitHandling": "VERIFY",
         "nanHandling": "ON",
@@ -374,28 +380,46 @@ def generate_usa_d0_candidates(limit: int = 18) -> List[Dict[str, Any]]:
         ("option", "opt_d0", "rank(hump(ts_decay_linear(-subtract(ts_backfill(pcr_oi_30, 60), ts_mean(ts_backfill(pcr_oi_30, 60), 20)), 6), hump=0.003))", "CROWDING", 4),
         ("pv", "pv_d0", "winsorize(zscore(ts_decay_linear(-divide(subtract(close, open), add(subtract(high, low), 0.0001)), 4)), std=3.0)", "SUBINDUSTRY", 3),
         ("pv", "pv_d0", "group_neutralize(winsorize(zscore(vector_neut(-ts_zscore(returns, 8), ts_rank(adv20, 20))), std=3.0), industry)", "INDUSTRY", 4),
-        ("pv", "pv_d0", "winsorize(rank(ts_decay_linear(divide(subtract(vwap, low), add(subtract(high, low), 0.0001)), 6)), std=3.0)", "CROWDING", 4),
-        ("pv", "pv_d0", "winsorize(zscore(ts_decay_linear(-ts_zscore(divide(volume, add(adv20, 1.0)), 15) * rank(returns), 5)), std=3.0)", "STATISTICAL", 3),
-        ("pv", "pv_d0", "group_rank(ts_decay_linear(vector_neut(-ts_delta(vwap, 5), ts_std_dev(returns, 20)), 6), subindustry)", "SUBINDUSTRY", 4),
-        ("pv", "pv_d0", "winsorize(zscore(ts_decay_linear(-ts_corr(close, volume, 10), 5)), std=3.0)", "CROWDING", 3),
-        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(ts_backfill(ebitda, 60), add(ts_backfill(sales, 60), 1.0)), 6)), std=3.0)", "SUBINDUSTRY", 4),
+        ("pv", "pv_d0", "winsorize(rank(ts_decay_linear(divide(subtract(vwap, low), add(subtract(high, low), 0.0001)), 6)), std=3.0)", "CROWDING", 0),
+        ("pv", "pv_d0", "winsorize(zscore(ts_decay_linear(-ts_zscore(divide(volume, add(adv20, 1.0)), 15) * rank(returns), 5)), std=3.0)", "STATISTICAL", 0),
+        ("pv", "pv_d0", "vector_neut(group_rank(-ts_delta(vwap, 5), subindustry), ts_std_dev(returns, 20))", "SLOW_AND_FAST", 3),
+        ("pv", "pv_d0", "winsorize(zscore(ts_decay_linear(-ts_corr(close, volume, 10), 5)), std=3.0)", "CROWDING", 0),
+        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(ts_backfill(ebitda, 60), add(ts_backfill(sales, 60), 1.0)), 6)), std=3.0)", "SUBINDUSTRY", 0),
         ("fundamental", "fnd_d0", "group_neutralize(winsorize(zscore(divide(ts_backfill(operating_income, 60), add(ts_backfill(assets, 60), 1.0))), std=3.0), industry)", "INDUSTRY", 4),
         ("fundamental", "fnd_d0", "winsorize(zscore(vector_neut(rank(divide(ts_backfill(cashflow_op, 60), add(cap, 1.0))), rank(cap))), std=3.0)", "CROWDING", 4),
-        ("fundamental", "fnd_d0", "winsorize(rank(ts_decay_linear(divide(subtract(ts_backfill(assets, 60), ts_backfill(liabilities, 60)), add(cap, 1.0)), 6)), std=3.0)", "STATISTICAL", 4),
-        ("fundamental", "fnd_d0", "group_rank(winsorize(divide(ts_backfill(sales, 60), add(ts_backfill(assets, 60), 1.0)), std=3.0), subindustry)", "SUBINDUSTRY", 4),
-        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ts_backfill(operating_income, 60), ts_backfill(debt, 60)), add(ts_backfill(assets, 60), 1.0)), 8)), std=3.0)", "CROWDING", 4),
-        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(vector_neut(subtract(ts_backfill(implied_volatility_call_30, 60), ts_backfill(implied_volatility_put_30, 60)), ts_zscore(returns, 20)), 5)), std=3.0)", "SUBINDUSTRY", 4),
-        ("option", "opt_d0", "group_rank(ts_decay_linear(-divide(subtract(ts_backfill(implied_volatility_put_60, 60), ts_backfill(implied_volatility_call_60, 60)), add(ts_backfill(implied_volatility_mean_60, 60), 0.01)), 6), industry)", "INDUSTRY", 4),
-        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(-ts_delta(ts_backfill(implied_volatility_mean_30, 60), 5), 5)), std=3.0)", "CROWDING", 3),
-        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(subtract(ts_rank(ts_backfill(implied_volatility_call_30, 60), 20), ts_rank(ts_backfill(implied_volatility_put_30, 60), 20)), 5)), std=3.0)", "STATISTICAL", 4),
-        ("option", "opt_d0", "group_neutralize(winsorize(zscore(-ts_zscore(ts_backfill(pcr_oi_30, 60), 20)), std=3.0), subindustry)", "SUBINDUSTRY", 4),
-        ("option", "opt_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ts_backfill(implied_volatility_mean_60, 60), ts_backfill(implied_volatility_mean_30, 60)), add(ts_backfill(implied_volatility_mean_60, 60), 0.01)), 6)), std=3.0)", "CROWDING", 4),
-        ("fundamental", "fnd6_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ts_backfill(fnd6_che, 60), ts_backfill(fnd6_dlc, 60)), add(abs(ts_backfill(fnd6_ceq, 60)), 1.0)), 4)), std=3.0)", "SUBINDUSTRY", 4),
-        ("fundamental", "fnd6_d0", "group_neutralize(winsorize(rank(divide(subtract(ts_backfill(fnd6_che, 60), ts_backfill(fnd6_dlc, 60)), add(abs(ts_backfill(fnd6_ceq, 60)), 1.0))), std=3.0), industry)", "CROWDING", 3),
-        ("fundamental", "fnd6_d0", "hump(winsorize(group_zscore(ts_decay_linear(divide(ts_backfill(fnd6_che, 60), add(abs(ts_backfill(fnd6_ceq, 60)), 1.0)), 4), subindustry), std=3.0), hump=0.003)", "STATISTICAL", 4),
-        ("pv", "pv_d0", "hump(group_neutralize(winsorize(rank(ts_regression(close, vwap, 20, lag=0, rettype=0)), std=3.0), subindustry), hump=0.003)", "CROWDING", 2),
-        ("pv", "pv_d0", "ts_target_tvr_decay(group_rank(vector_neut(ts_zscore(divide(close - open, ts_std_dev(close, 15) + 0.0001), 5), rank(adv20)), industry), target_tvr=0.14)", "STATISTICAL", 2),
-        ("fundamental", "fnd6_d0", "trade_when(greater(adv20, ts_mean(adv20, 20)), group_neutralize(winsorize(rank(divide(subtract(ts_backfill(fnd6_che, 60), ts_backfill(fnd6_dlc, 60)), add(abs(ts_backfill(fnd6_ceq, 60)), 1.0))), std=3.0), sector), -1)", "INDUSTRY", 4),
+        ("fundamental", "fnd_d0", "winsorize(rank(ts_decay_linear(divide(subtract(ts_backfill(assets, 60), ts_backfill(liabilities, 60)), add(cap, 1.0)), 6)), std=3.0)", "STATISTICAL", 0),
+        ("fundamental", "fnd_d0", "group_rank(winsorize(divide(ts_backfill(sales, 60), add(ts_backfill(assets, 60), 1.0)), std=3.0), subindustry)", "FAST", 4),
+        ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ts_backfill(operating_income, 60), ts_backfill(debt, 60)), add(ts_backfill(assets, 60), 1.0)), 8)), std=3.0)", "CROWDING", 0),
+        ("option", "opt_d0", "winsorize(zscore(vector_neut(subtract(ts_backfill(implied_volatility_call_30, 60), ts_backfill(implied_volatility_put_30, 60)), ts_zscore(returns, 20))), std=3.0)", "SUBINDUSTRY", 4),
+        ("option", "opt_d0", "group_rank(-divide(subtract(ts_backfill(implied_volatility_put_60, 60), ts_backfill(implied_volatility_call_60, 60)), add(ts_backfill(implied_volatility_mean_60, 60), 0.01)), industry)", "INDUSTRY", 4),
+        ("option", "opt_d0", "winsorize(zscore(-ts_delta(ts_backfill(implied_volatility_mean_30, 60), 5)), std=3.0)", "CROWDING", 3),
+        ("pv", "pv_d0", "group_neutralize(winsorize(zscore(-ts_zscore(divide(subtract(close, vwap), add(ts_std_dev(close, 10), 0.0001)), 10)), std=3.0), subindustry)", "REVERSION_AND_MOMENTUM", 2),
+        ("pv", "pv_d0", "group_rank(ts_decay_linear(-ts_delta(close, 3) / add(ts_std_dev(close, 15), 0.0001), 4), industry)", "FAST", 0),
+        ("pv", "pv_d0", "winsorize(zscore(vector_neut(-ts_rank(returns, 10), ts_rank(volume, 10))), std=3.0)", "SLOW", 2),
+        ("fundamental", "fnd6_d0", "winsorize(zscore(divide(subtract(ts_backfill(fnd6_che, 60), ts_backfill(fnd6_dlc, 60)), add(abs(ts_backfill(fnd6_ceq, 60)), 1.0))), std=3.0)", "SUBINDUSTRY", 4),
+        ("fundamental", "fnd6_d0", "group_neutralize(winsorize(rank(divide(ts_backfill(ebitda, 60), add(abs(ts_backfill(fnd6_ceq, 60)), 1.0))), std=3.0), industry)", "CROWDING", 3),
+        ("fundamental", "fnd6_d0", "hump(winsorize(group_zscore(divide(ts_backfill(operating_income, 60), add(abs(ts_backfill(assets, 60)), 1.0)), subindustry), std=3.0), hump=0.003)", "STATISTICAL", 0),
+        ("pv", "pv_d0", "hump(group_neutralize(winsorize(rank(ts_regression(close, vwap, 20, lag=0, rettype=0)), std=3.0), subindustry), hump=0.003)", "CROWDING", 0),
+        ("pv", "pv_d0", "ts_target_tvr_decay(winsorize(zscore(vector_neut(ts_zscore(divide(close - open, ts_std_dev(close, 15) + 0.0001), 5), rank(adv20))), std=3.0), target_tvr=0.14)", "STATISTICAL", 0),
+        ("fundamental", "fnd6_d0", "trade_when(greater(adv20, ts_mean(adv20, 20)), group_neutralize(winsorize(rank(divide(subtract(ts_backfill(cashflow_op, 60), ts_backfill(fnd6_dlc, 60)), add(abs(ts_backfill(assets, 60)), 1.0))), std=3.0), sector), -1)", "INDUSTRY", 4),
+        ("pv", "pv_d0", "hump(group_neutralize(winsorize(vector_neut(-ts_zscore(divide(subtract(close, vwap), add(ts_std_dev(close, 30), 0.0001)), 20), rank(ts_std_dev(returns, 20))), std=3.0), subindustry), hump=0.002)", "SUBINDUSTRY", 4),
+        ("pv", "pv_d0", "hump(group_neutralize(winsorize(vector_neut(-ts_rank(returns, 25), rank(adv20)), std=3.0), subindustry), hump=0.002)", "CROWDING", 4),
+        ("pv", "pv_d0", "group_neutralize(winsorize(ts_decay_linear(vector_neut(-ts_corr(returns, divide(volume, add(adv20, 1.0)), 30), rank(ts_std_dev(returns, 30))), 8), std=3.0), industry)", "STATISTICAL", 3),
+        ("pv", "pv_d0", "hump(group_rank(winsorize(ts_decay_linear(-divide(ts_delta(vwap, 20), add(ts_std_dev(close, 40), 0.0001)), 6), std=3.0), subindustry), hump=0.002)", "SLOW_AND_FAST", 4),
+        ("pv", "pv_d0", "group_neutralize(winsorize(vector_neut(ts_zscore(divide(subtract(vwap, open), add(subtract(high, low), 0.0001)), 30), rank(ts_std_dev(returns, 20))), std=3.0), subindustry)", "REVERSION_AND_MOMENTUM", 3),
+        ("pv", "pv_d0", "hump(winsorize(group_zscore(ts_decay_linear(vector_neut(ts_rank(returns, 40), rank(volume)), 10), subindustry), std=3.0), hump=0.002)", "INDUSTRY", 4),
+        ("fundamental", "fnd_d0", "hump(group_neutralize(winsorize(vector_neut(rank(divide(ts_backfill(cashflow_op, 60), add(abs(ts_backfill(assets, 60)), 1.0))), rank(ts_std_dev(returns, 20))), std=3.0), subindustry), hump=0.002)", "SUBINDUSTRY", 4),
+        ("fundamental", "fnd_d0", "hump(group_neutralize(winsorize(vector_neut(rank(divide(ts_backfill(operating_income, 60), add(abs(ts_backfill(sales, 60)), 1.0))), rank(adv20)), std=3.0), subindustry), hump=0.002)", "CROWDING", 4),
+        ("fundamental", "fnd_d0", "group_neutralize(winsorize(ts_decay_linear(vector_neut(rank(divide(ts_backfill(ebitda, 60), add(abs(ts_backfill(equity, 60)), 1.0))), rank(ts_std_dev(returns, 30))), 8), std=3.0), industry)", "STATISTICAL", 3),
+        ("fundamental", "fnd6_d0", "hump(group_neutralize(winsorize(vector_neut(rank(divide(subtract(ts_backfill(fnd6_che, 60), ts_backfill(debt, 60)), add(abs(ts_backfill(assets, 60)), 1.0))), rank(ts_std_dev(returns, 20))), std=3.0), subindustry), hump=0.002)", "SUBINDUSTRY", 4),
+        ("fundamental", "fnd6_d0", "group_rank(winsorize(ts_decay_linear(vector_neut(divide(ts_backfill(cashflow_op, 60), add(abs(ts_backfill(fnd6_ceq, 60)), 1.0)), rank(adv20)), 10), std=3.0), industry)", "SLOW_AND_FAST", 4),
+        ("fundamental", "fnd_d0", "hump(group_neutralize(winsorize(ts_zscore(divide(ts_backfill(sales, 60), add(abs(ts_backfill(assets, 60)), 1.0)), 60), std=3.0), subindustry), hump=0.002)", "REVERSION_AND_MOMENTUM", 2),
+        ("fundamental", "fnd_d0", "hump(group_neutralize(winsorize(vector_neut(group_rank(divide(subtract(ts_backfill(sales, 60), ts_backfill(cogs, 60)), add(abs(ts_backfill(assets, 60)), 1.0)), subindustry), rank(ts_std_dev(returns, 30))), std=3.0), industry), hump=0.002)", "SUBINDUSTRY", 4),
+        ("fundamental", "fnd_d0", "hump(group_neutralize(winsorize(vector_neut(ts_zscore(divide(ts_backfill(cashflow_op, 60), add(cap, 1.0)), 60), rank(returns)), std=3.0), subindustry), hump=0.002)", "CROWDING", 4),
+        ("fundamental", "fnd_d0", "group_rank(winsorize(ts_decay_linear(vector_neut(divide(ts_delta(ts_backfill(operating_income, 60), 63), add(abs(ts_backfill(assets, 60)), 1.0)), rank(adv20)), 8), std=3.0), subindustry)", "SLOW_AND_FAST", 4),
+        ("pv", "pv_d0", "hump(group_neutralize(winsorize(vector_neut(-ts_zscore(divide(subtract(close, open), add(ts_std_dev(close, 20), 0.0001)), 15), rank(divide(volume, add(adv20, 1.0)))), std=3.0), subindustry), hump=0.003)", "REVERSION_AND_MOMENTUM", 3),
+        ("pv", "pv_d0", "group_rank(winsorize(ts_decay_linear(vector_neut(-ts_corr(ts_delta(close, 1), ts_delta(volume, 1), 25), rank(ts_std_dev(returns, 20))), 7), std=3.0), industry)", "CROWDING", 4),
+        ("pv", "pv_d0", "hump(group_neutralize(winsorize(vector_neut(ts_zscore(divide(subtract(vwap, low), add(subtract(high, low), 0.0001)), 20), rank(cap)), std=3.0), subindustry), hump=0.002)", "STATISTICAL", 3),
     ]
     by_theme: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for idx, (theme, dataset_id, expr, neut, decay) in enumerate(templates):
@@ -803,17 +827,37 @@ class SQLiteEVPriorityQueue:
             ))
         if not rows:
             return 0
+        from datetime import timedelta as _td
+        requeue_cutoff = (datetime.now(timezone.utc) - _td(hours=6)).isoformat().replace("+00:00", "Z")
         before_changes = int(self._conn.total_changes)
         self._conn.executemany(
             """
-            INSERT OR IGNORE INTO ev_priority_queue (
+            INSERT INTO ev_priority_queue (
                 queue_id, expression, region, delay, universe, dataset_id,
                 neutralization, decay, truncation, ev_per_sec, pass_prob,
                 corr_risk_prob, estimated_sec, source, skeleton_hash, status,
                 payload_json, created_at_utc
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(queue_id) DO UPDATE SET
+                expression = excluded.expression,
+                universe = excluded.universe,
+                dataset_id = excluded.dataset_id,
+                neutralization = excluded.neutralization,
+                decay = excluded.decay,
+                truncation = excluded.truncation,
+                ev_per_sec = excluded.ev_per_sec,
+                pass_prob = excluded.pass_prob,
+                corr_risk_prob = excluded.corr_risk_prob,
+                estimated_sec = excluded.estimated_sec,
+                source = excluded.source,
+                skeleton_hash = excluded.skeleton_hash,
+                status = 'PENDING',
+                payload_json = excluded.payload_json,
+                created_at_utc = excluded.created_at_utc
+            WHERE ev_priority_queue.status = 'POPPED'
+              AND ev_priority_queue.created_at_utc <= ?
             """,
-            rows,
+            [(*r, requeue_cutoff) for r in rows],
         )
         self._conn.commit()
         return max(0, int(self._conn.total_changes) - before_changes)
@@ -930,16 +974,18 @@ class SQLiteEVPriorityQueue:
                     picked.append(row)
                     picked_settings[str(row["queue_id"])] = r_sett
         else:
-            reg_counts: Counter[str] = Counter()
+            reg_counts: Counter[tuple[str, int]] = Counter()
             for row in rows:
                 if len(picked) >= n_slots:
                     break
                 reg = str(row["region"] or "UNK").upper()
-                if reg_counts[reg] >= max_per_region:
+                dly = int(row["delay"] if row["delay"] is not None else 1)
+                rd_key = (reg, dly)
+                if reg_counts[rd_key] >= max_per_region:
                     continue
                 picked.append(row)
                 picked_settings[str(row["queue_id"])] = _row_saved_settings(row)
-                reg_counts[reg] += 1
+                reg_counts[rd_key] += 1
             if len(picked) < n_slots:
                 picked_ids = {r["queue_id"] for r in picked}
                 for row in rows:

@@ -82,4 +82,4 @@ def test_order_candidates_cluster_ladder_prioritizes_usa_d0_missing_expert_theme
 def test_local_alpha_prescreener_compares_platt_and_temperature() -> None:
     src = Path("worldquant_brain/local_alpha_prescreener.py").read_text(encoding="utf-8")
     assert "_platt_clf = LogisticRegression(C=1.0, max_iter=500, random_state=42)" in src
-    assert 'corr_calibrator = {"kind": "platt", "model": _platt_clf}' in src
+    assert 'chosen = {"kind": "platt", "model": _platt_full}' in src

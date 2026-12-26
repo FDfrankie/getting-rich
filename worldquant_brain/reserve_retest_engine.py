@@ -127,6 +127,36 @@ def _strip_ts_backfill_balanced(expr: str) -> str:
     return s
 
 
+def _load_cooled_down_region_delays(state_path: str | Path | None = None) -> set[tuple[str, int]]:
+    out: set[tuple[str, int]] = set()
+    p = Path(state_path) if state_path is not None else (Path(__file__).resolve().parents[1] / "data_persistence" / "continuous_feedback_state.json")
+    if not p.is_file():
+        return out
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return out
+    brain_blk = raw.get("brain") if isinstance(raw, Mapping) and isinstance(raw.get("brain"), Mapping) else (raw if isinstance(raw, Mapping) else {})
+    for item in (brain_blk.get("cooled_down_region_delays") or ()):
+        s = str(item or "").strip().upper()
+        if "|D" in s:
+            rp, dp = s.split("|D", 1)
+            if rp.strip() and dp.strip().isdigit():
+                out.add((rp.strip(), int(dp.strip())))
+        elif "|" in s:
+            rp, dp = s.split("|", 1)
+            dp_c = dp.strip().lstrip("D")
+            if rp.strip() and dp_c.isdigit():
+                out.add((rp.strip(), int(dp_c)))
+    for reg_item in (brain_blk.get("cooled_down_regions") or ()):
+        rs = str(reg_item or "").strip().upper()
+        if rs:
+            out.add((rs, 1))
+            if rs != "USA":
+                out.add((rs, 0))
+    return out
+
+
 class ReserveRetestEngine:
     """Persistent scheduler for RESERVE_FULL_RETEST, RESERVE_10REGION_PORT, and RESERVE_ORTHO_EVOLVE."""
 
@@ -309,8 +339,12 @@ class ReserveRetestEngine:
 
         from worldquant_brain.fastexpr_linter import contains_turnover_wrapper, lint_fastexpr
         from worldquant_brain.two_stage_funnel import contains_locked_above_gold_operator
+        from worldquant_brain.corr_immune import has_outer_orthogonalization_ast
 
+        cooled_rd = _load_cooled_down_region_delays()
+        _cooled_full_kept = 0
         _full_slice = list(reserve_alphas) if max_full_retest is None else list(reserve_alphas)[:max_full_retest]
+        _cooled_full_cap = max(1, len(_full_slice) // 5) if _full_slice else 0
         for r in _full_slice:
             expr = str(r.get("expression") or "").strip()
             if not expr:
@@ -329,13 +363,28 @@ class ReserveRetestEngine:
                 quick_mode=False,
             )
             sett["simulationMode"] = "FULL"
+            _r_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+            _is_cooled = (orig_reg, _r_dly) in cooled_rd
+            _has_ortho = has_outer_orthogonalization_ast(clean_expr)
+            if _is_cooled:
+                _rp_c = get_region_profile(orig_reg)
+                _unsup_c = {str(n).upper() for n in getattr(_rp_c, "unsupported_neutralizations", ())}
+                if "CROWDING" not in _unsup_c:
+                    sett["neutralization"] = "CROWDING"
+                if not _has_ortho and (orig_reg == "USA" and _r_dly == 1):
+                    continue
+                if not _has_ortho and _cooled_full_kept >= _cooled_full_cap:
+                    continue
+                _cooled_full_kept += 1
             if orig_reg == "USA":
                 sett["truncation"] = min(float(sett.get("truncation") or 0.08), 0.04)
-                if int(sett.get("delay", 1) or 0) != 0:
+                if _r_dly != 0:
                     sett["decay"] = max(int(sett.get("decay") or 0), 6)
             if contains_locked_above_gold_operator(clean_expr) or not lint_fastexpr(clean_expr, sett, consultant_mode=True).get("ok", False):
                 continue
             _p471_full_bonus = 8.0 if orig_reg == "USA" else 15.0
+            if _is_cooled:
+                _p471_full_bonus -= 12.0
             prio = round(float(r.get("fitness") or 0.0) * 1.5 + float(r.get("sharpe") or 0.0) + _p471_full_bonus, 4)
             _sett_canon = json.dumps(sett, sort_keys=True)
             jid = _job_id("RESERVE_FULL_RETEST", orig_reg, clean_expr, f"FULL|{_sett_canon}")
@@ -493,6 +542,7 @@ class ReserveRetestEngine:
         now = datetime.now(timezone.utc).isoformat()
         claimed: list[dict[str, Any]] = []
         want = max(1, int(batch_size))
+        cooled_rd = _load_cooled_down_region_delays()
         type_filter = [str(t).strip() for t in (job_types or ()) if str(t).strip()]
         with managed_connection(self.db_path, immediate_write=True) as conn:
             if type_filter:
@@ -545,8 +595,17 @@ class ReserveRetestEngine:
                     sett["testPeriod"] = "P0Y0M"
                     sett.pop("test_period", None)
                 _reg_u = str(sett.get("region") or reg or "USA").upper()
+                _dly_u = int(sett.get("delay") if sett.get("delay") is not None else 1)
                 _expr_s = str(expr or "")
                 _neut_u = str(sett.get("neutralization") or "").upper()
+                if _jtype_u != "STAGE2_FULL_PROMOTE" and (_reg_u, _dly_u) in cooled_rd and _smode_u == "FULL":
+                    try:
+                        from worldquant_brain.corr_immune import has_outer_orthogonalization_ast as _ho_ast
+                        _is_orth = _ho_ast(_expr_s)
+                    except Exception:
+                        _is_orth = False
+                    if _neut_u != "CROWDING" and not _is_orth:
+                        continue
                 if not _is_reserve_expr_region_valid(_reg_u, _expr_s, _field_idx):
                     conn.execute(
                         "UPDATE reserve_retest_queue SET status = 'FAILED', updated_at = ? WHERE job_id = ?",

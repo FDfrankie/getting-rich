@@ -283,3 +283,12 @@ def evaluate_idle_margin_funding_carry(
         "net_annualized_apr_pct": round(net_apr_pct, 2),
         "carry_attractive": bool(fr > 0.0 and net_apr_pct >= min_apr),
     }
+
+
+from portfolio.regime_risk_allocator import (
+    REGIME_PRIOR_BUDGETS,
+    allocate_regime_sleeve_budgets,
+    compute_ledoit_wolf_shrinkage_cov,
+    compute_market_regime_metrics,
+    net_cross_sleeve_target_weights,
+)

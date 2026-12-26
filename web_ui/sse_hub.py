@@ -20,8 +20,8 @@ def _safe_pos_int(val: Any, default: int, minimum: int) -> int:
         fv = float(val)
         if math.isfinite(fv):
             return max(minimum, int(fv))
-    except (TypeError, ValueError, OverflowError):
-        pass
+    except (TypeError, ValueError, OverflowError) as _exc_l23:
+        _logger.debug("Suppressed %s at sse_hub.py:23: %s", type(_exc_l23).__name__, _exc_l23)
     return max(minimum, default)
 
 

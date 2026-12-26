@@ -39,8 +39,8 @@ def _safe_pos_int(val: Any, default: int, *, minimum: int = 1) -> int:
         f = float(val)
         if math.isfinite(f):
             return max(minimum, int(f))
-    except (TypeError, ValueError, OverflowError):
-        pass
+    except (TypeError, ValueError, OverflowError) as _exc_l42:
+        _logger.debug("Suppressed %s at alert_manager.py:42: %s", type(_exc_l42).__name__, _exc_l42)
     return default
 
 

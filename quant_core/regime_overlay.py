@@ -1,5 +1,7 @@
 """Causal volatility-scaled decay, regime damping, and MTF alignment (CKB-006/011)."""
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import math
 
@@ -16,8 +18,8 @@ def _safe_pos_int(val: object, default: int, *, minimum: int = 1) -> int:
         fv = float(val)
         if math.isfinite(fv):
             return max(minimum, int(fv))
-    except (TypeError, ValueError, OverflowError):
-        pass
+    except (TypeError, ValueError, OverflowError) as _exc_l19:
+        _logger.debug("Suppressed %s at regime_overlay.py:19: %s", type(_exc_l19).__name__, _exc_l19)
     return default
 
 
@@ -28,8 +30,8 @@ def _safe_nonneg_float(val: object, default: float) -> float:
         fv = float(val)
         if math.isfinite(fv) and fv >= 0.0:
             return fv
-    except (TypeError, ValueError):
-        pass
+    except (TypeError, ValueError) as _exc_l31:
+        _logger.debug("Suppressed %s at regime_overlay.py:31: %s", type(_exc_l31).__name__, _exc_l31)
     return default
 
 

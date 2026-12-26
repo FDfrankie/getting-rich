@@ -1418,6 +1418,40 @@ def _regional_metrics(y_true: np.ndarray, probs: np.ndarray | None, regions: lis
     return out
 
 
+def _regional_delay_metrics(
+    y_true: np.ndarray,
+    probs: np.ndarray | None,
+    regions: list[str],
+    delays: list[int],
+) -> dict[str, dict[str, Any]]:
+    if probs is None or len(y_true) == 0 or len(regions) != len(y_true) or len(delays) != len(y_true):
+        return {}
+    from sklearn.metrics import roc_auc_score
+    yt = np.asarray(y_true, dtype=np.int32)
+    pr = np.asarray(probs, dtype=np.float64)
+    keys = [f"{str(r or 'UNK').upper()}|D{int(d if d is not None else 1)}" for r, d in zip(regions, delays)]
+    key_arr = np.asarray(keys)
+    out: dict[str, dict[str, Any]] = {}
+    for k in sorted(set(keys)):
+        m = key_arr == k
+        yk = yt[m]
+        sk = pr[m]
+        if len(yk) < 5:
+            continue
+        auc_v: float | None = None
+        if len(np.unique(yk)) >= 2:
+            auc_v = round(float(roc_auc_score(yk, sk)), 4)
+        brier_v, ece_v = _compute_brier_and_ece(yk, sk)
+        out[k] = {
+            "n": int(len(yk)),
+            "pos_rate": round(float(np.mean(yk)), 4),
+            "auc": auc_v,
+            "brier": brier_v,
+            "ece": ece_v,
+        }
+    return out
+
+
 def _precision_at_k(y_true: np.ndarray, scores: np.ndarray, k: int) -> float:
     if len(y_true) == 0 or k <= 0:
         return 0.0
@@ -1445,8 +1479,12 @@ def _calibrate_corr_threshold(
     y_p = np.asarray(y_pass_val, dtype=np.int32)
     y_c = np.asarray(y_corr_val, dtype=np.int32)
     q_grid = [float(np.quantile(probs, q)) for q in (0.35, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.93, 0.95, 0.97, 0.99)]
-    raw_cands = [float(min_thr), 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.65, 0.80, float(max_thr)] + q_grid
-    cands = sorted({round(max(float(min_thr), min(float(max_thr), c)), 4) for c in raw_cands if np.isfinite(c)})
+    emp_grid = [float(v) for v in np.unique(np.round(probs[np.isfinite(probs)], 6))]
+    if len(emp_grid) > 512:
+        step = max(1, len(emp_grid) // 512)
+        emp_grid = emp_grid[::step] + [emp_grid[-1]]
+    raw_cands = [float(min_thr), 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.65, 0.80, float(max_thr)] + q_grid + emp_grid
+    cands = sorted({round(max(float(min_thr), min(float(max_thr), c)), 6) for c in raw_cands if np.isfinite(c)})
     pass_mask = y_p == 1
     corr_mask = y_c == 1
     n_pass = int(np.sum(pass_mask))
@@ -1489,8 +1527,8 @@ def resolve_effective_corr_threshold(
                 rec_f = float(rec)
                 if np.isfinite(rec_f) and 0.05 < rec_f < 0.95:
                     return min(cfg, rec_f)
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _exc_l1530:
+                _logger.debug("Suppressed %s at local_alpha_prescreener.py:1530: %s", type(_exc_l1530).__name__, _exc_l1530)
     return cfg
 
 
@@ -1667,9 +1705,16 @@ def train_brain_surrogate_models(
         "tok_all_corr_mean", "tok_all_corr_max", "tok_max_cnt_log1p",
         "rdd_corr_rate_tr", "rdd_7d_corr_rate_tr", "rdd_30d_corr_rate_tr",
         "skel_corr_rate_tr", "skel_cnt_log1p", "non_pv_density",
+        "core_sig_corr_rate_tr", "core_sig_cnt_log1p", "rd_7d_corr_rate_tr", "has_outer_ortho_ast",
     ]
+    corr_rd_metrics: dict[str, dict[str, Any]] = {}
+    oof_corr_auc = 0.0
+    oof_corr_brier: float | None = None
+    oof_corr_ece: float | None = None
     if corr_conditional_used:
         from datetime import datetime as _dt, timezone as _tz
+        from worldquant_brain.corr_immune import has_outer_orthogonalization_ast as _has_outer_ortho_fn
+        from worldquant_brain.d0_and_ast_engine import skeleton_hash as _sk_hash
 
         def _pfx_of(expr_s: str) -> str:
             return _surrogate_prefix(expr_s)
@@ -1691,297 +1736,458 @@ def train_brain_surrogate_models(
         c_prior_w = 15.0
         c_reg_prior_w = 10.0
         c_tok7_prior_w = 10.0
-        if len(X_chk_raw) >= 400:
-            _corr_val_n = min(max(180, int(len(X_chk_raw) * 0.15)), max(180, len(X_chk_raw) - int(len(X_chk_raw) * float(train_frac))))
-            c_cut = max(40, len(X_chk_raw) - _corr_val_n)
+        n_chk = len(X_chk_raw)
+        if n_chk >= 400:
+            _corr_val_n = min(max(180, int(n_chk * 0.15)), max(180, n_chk - int(n_chk * float(train_frac))))
+            c_cut = max(40, n_chk - _corr_val_n)
         else:
-            c_cut = max(40, min(len(X_chk_raw) - 20, int(len(X_chk_raw) * float(train_frac))))
-        c_reg_f: _Counter[str] = _Counter()
-        c_reg_a: _Counter[str] = _Counter()
-        rds_f: _Counter[tuple[str, str]] = _Counter()
-        rds_a: _Counter[tuple[str, str]] = _Counter()
-        rdd_f: _Counter[tuple[str, int, str]] = _Counter()
-        rdd_a: _Counter[tuple[str, int, str]] = _Counter()
-        rpf_f: _Counter[tuple[str, str]] = _Counter()
-        rpf_a: _Counter[tuple[str, str]] = _Counter()
-        sk_f: _Counter[tuple[str, str]] = _Counter()
-        sk_a: _Counter[tuple[str, str]] = _Counter()
-        tok_all_f: _Counter[tuple[str, str]] = _Counter()
-        tok_all_a: _Counter[tuple[str, str]] = _Counter()
-        cg_f = 0.0
-        cg_a = 0.0
-        from worldquant_brain.d0_and_ast_engine import skeleton_hash as _sk_hash
+            c_cut = max(40, min(n_chk - 20, int(n_chk * float(train_frac))))
+        purge_gap = max(0, min(10, n_chk // 150)) if n_chk >= 200 else 0
+        c_tr_end = max(40, c_cut - purge_gap)
+
         chk_feat_dicts = [feat_rows[i] for i, m in enumerate(checked_arr) if m]
         chk_tok_sets = [tok_sets[i] for i, m in enumerate(checked_arr) if m]
         chk_skels = [_sk_hash(r[0]) for r in X_chk_raw]
+        chk_core_sigs = [_surrogate_core_signature(r[0]) for r in X_chk_raw]
+        chk_outer_ortho = [1.0 if _has_outer_ortho_fn(r[0]) else 0.0 for r in X_chk_raw]
+        chk_dly_list = [int(r[3] if r[3] is not None else 1) for r in X_chk_raw]
         chk_npv_dens = [
             float(len(chk_tok_sets[j])) / max(1.0, float(len({t for t in _SURROGATE_TOKEN_RE.findall(str(X_chk_raw[j][0] or "").lower()) if t not in _stop_toks and len(t) >= 3})))
-            for j in range(len(X_chk_raw))
+            for j in range(n_chk)
         ]
         chk_ts_vals = [_parse_corr_ts(r[6]) for r in X_chk_raw]
-        c_recent_events: list[tuple[float, str, set[str], float]] = []
-        c_rdd_events: list[tuple[float, str, int, str, float]] = []
-        xc_tr_list: list[list[float]] = []
-        for idx_c in range(c_cut):
-            expr_c, reg_c, ds_c, _dly_c, _o_c, _r_c, _t_c = X_chk_raw[idx_c]
-            reg_cu = str(reg_c or "USA").strip().upper() or "USA"
-            ds_cl = str(ds_c or "unknown").strip().lower() or "unknown"
-            pfx_c = _pfx_of(expr_c)
-            ts_c = chk_ts_vals[idx_c]
-            toks_c = chk_tok_sets[idx_c]
-            gp = (cg_f + 2.0) / (cg_a + 10.0)
-            rr_c = (c_reg_f[reg_cu] + c_reg_prior_w * gp) / (c_reg_a[reg_cu] + c_reg_prior_w)
-            ds_r = (rds_f[(reg_cu, ds_cl)] + c_prior_w * rr_c) / (rds_a[(reg_cu, ds_cl)] + c_prior_w)
-            pf_r = (rpf_f[(reg_cu, pfx_c)] + c_prior_w * rr_c) / (rpf_a[(reg_cu, pfx_c)] + c_prior_w)
-            t7_f: _Counter[str] = _Counter()
-            t7_a: _Counter[str] = _Counter()
-            if ts_c > 0.0:
-                cut_7d = ts_c - 7.0 * 86400.0
-                for ev_ts, ev_reg, ev_toks, ev_y in c_recent_events:
-                    if ev_reg == reg_cu and ev_ts >= cut_7d:
-                        for tk_e in ev_toks:
-                            t7_a[tk_e] += 1.0
-                            t7_f[tk_e] += ev_y
-            if toks_c:
-                t7_rates = [(t7_f[tk_e] + c_tok7_prior_w * rr_c) / (t7_a[tk_e] + c_tok7_prior_w) for tk_e in toks_c]
-                t7_mean = float(np.mean(t7_rates))
-                t7_max = float(max(t7_rates))
-                ta_rates = [(tok_all_f[(reg_cu, tk_e)] + c_tok7_prior_w * rr_c) / (tok_all_a[(reg_cu, tk_e)] + c_tok7_prior_w) for tk_e in toks_c]
-                ta_mean = float(np.mean(ta_rates))
-                ta_max = float(max(ta_rates))
-                ta_max_cnt = float(max(tok_all_a[(reg_cu, tk_e)] for tk_e in toks_c))
-            else:
-                t7_mean = rr_c
-                t7_max = rr_c
-                ta_mean = rr_c
-                ta_max = rr_c
-                ta_max_cnt = 0.0
-            fm_c = chk_feat_dicts[idx_c]
-            _di_v = int(_dly_c if _dly_c is not None else 1)
-            _is_d0_v = 1.0 if _di_v == 0 else 0.0
-            _usa_d0_v = 1.0 if (reg_cu == "USA" and _di_v == 0) else 0.0
-            ast_x_neut = float(fm_c["ast_depth"]) * float(fm_c["has_neut"])
-            _sk_c = chk_skels[idx_c]
-            _rdd_r = (rdd_f[(reg_cu, _di_v, ds_cl)] + 12.0 * rr_c) / (rdd_a[(reg_cu, _di_v, ds_cl)] + 12.0)
-            _r7_f = 0.0; _r7_a = 0.0; _r30_f = 0.0; _r30_a = 0.0
-            if ts_c > 0.0:
-                _c7 = ts_c - 7.0 * 86400.0
-                _c30 = ts_c - 30.0 * 86400.0
-                for _ets, _ereg, _edly, _eds, _ey in c_rdd_events:
-                    if _ereg == reg_cu and _edly == _di_v and _eds == ds_cl and _ets >= _c30:
-                        _r30_a += 1.0; _r30_f += _ey
-                        if _ets >= _c7:
-                            _r7_a += 1.0; _r7_f += _ey
-            _rdd_7 = (_r7_f + 10.0 * _rdd_r) / (_r7_a + 10.0)
-            _rdd_30 = (_r30_f + 10.0 * _rdd_r) / (_r30_a + 10.0)
-            _sk_r = (sk_f[(reg_cu, _sk_c)] + 8.0 * rr_c) / (sk_a[(reg_cu, _sk_c)] + 8.0)
-            _sk_cnt = float(math.log1p(float(sk_a[(reg_cu, _sk_c)])))
-            xc_tr_list.append([
-                rr_c, ds_r, pf_r, float(fm_c["op_entropy"]), float(fm_c["ast_depth"]),
-                float(fm_c["has_outer_winsor_or_rank"]), float(fm_c["has_neut"]),
-                float(fm_c["window_max"]) / 100.0, float(fm_c.get("reg_USA", 0.0)),
-                _is_d0_v, _usa_d0_v,
-                t7_mean, t7_max, ast_x_neut,
-                ta_mean, ta_max, float(math.log1p(ta_max_cnt)),
-                _rdd_r, _rdd_7, _rdd_30, _sk_r, _sk_cnt, chk_npv_dens[idx_c],
-            ])
-            yv_c = float(yc_chk[idx_c])
-            cg_f += yv_c
-            cg_a += 1.0
-            c_reg_f[reg_cu] += yv_c
-            c_reg_a[reg_cu] += 1.0
-            rds_f[(reg_cu, ds_cl)] += yv_c
-            rds_a[(reg_cu, ds_cl)] += 1.0
-            rdd_f[(reg_cu, _di_v, ds_cl)] += yv_c
-            rdd_a[(reg_cu, _di_v, ds_cl)] += 1.0
-            rpf_f[(reg_cu, pfx_c)] += yv_c
-            rpf_a[(reg_cu, pfx_c)] += 1.0
-            sk_f[(reg_cu, _sk_c)] += yv_c
-            sk_a[(reg_cu, _sk_c)] += 1.0
-            if ts_c > 0.0:
-                c_rdd_events.append((ts_c, reg_cu, _di_v, ds_cl, yv_c))
-            if toks_c:
-                for tk_e in toks_c:
-                    tok_all_f[(reg_cu, tk_e)] += yv_c
-                    tok_all_a[(reg_cu, tk_e)] += 1.0
-                c_recent_events.append((ts_c, reg_cu, toks_c, yv_c))
 
-        gp_end = (cg_f + 2.0) / (cg_a + 10.0)
-        tr_max_ts = max(chk_ts_vals[:c_cut]) if c_cut > 0 else 0.0
-        tok7_f_end: _Counter[tuple[str, str]] = _Counter()
-        tok7_a_end: _Counter[tuple[str, str]] = _Counter()
-        rdd7_f_end: _Counter[tuple[str, int, str]] = _Counter()
-        rdd7_a_end: _Counter[tuple[str, int, str]] = _Counter()
-        rdd30_f_end: _Counter[tuple[str, int, str]] = _Counter()
-        rdd30_a_end: _Counter[tuple[str, int, str]] = _Counter()
-        if tr_max_ts > 0.0:
-            end_cut_7d = tr_max_ts - 7.0 * 86400.0
-            end_cut_30d = tr_max_ts - 30.0 * 86400.0
-            for ev_ts, ev_reg, ev_toks, ev_y in c_recent_events:
-                if ev_ts >= end_cut_7d:
-                    for tk_e in ev_toks:
-                        tok7_a_end[(ev_reg, tk_e)] += 1.0
-                        tok7_f_end[(ev_reg, tk_e)] += ev_y
-            for _ets, _ereg, _edly, _eds, _ey in c_rdd_events:
-                if _ets >= end_cut_30d:
-                    rdd30_a_end[(_ereg, _edly, _eds)] += 1.0
-                    rdd30_f_end[(_ereg, _edly, _eds)] += _ey
-                    if _ets >= end_cut_7d:
-                        rdd7_a_end[(_ereg, _edly, _eds)] += 1.0
-                        rdd7_f_end[(_ereg, _edly, _eds)] += _ey
-        xc_va_list: list[list[float]] = []
-        for idx_c in range(c_cut, len(X_chk_raw)):
-            expr_c, reg_c, ds_c, _dly_c, _o_c, _r_c, _t_c = X_chk_raw[idx_c]
-            reg_cu = str(reg_c or "USA").strip().upper() or "USA"
-            ds_cl = str(ds_c or "unknown").strip().lower() or "unknown"
-            pfx_c = _pfx_of(expr_c)
-            ts_c = chk_ts_vals[idx_c]
-            toks_c = chk_tok_sets[idx_c]
-            rr_c = (c_reg_f[reg_cu] + c_reg_prior_w * gp_end) / (c_reg_a[reg_cu] + c_reg_prior_w)
-            ds_r = (rds_f[(reg_cu, ds_cl)] + c_prior_w * rr_c) / (rds_a[(reg_cu, ds_cl)] + c_prior_w)
-            pf_r = (rpf_f[(reg_cu, pfx_c)] + c_prior_w * rr_c) / (rpf_a[(reg_cu, pfx_c)] + c_prior_w)
-            t7_f_va: _Counter[str] = _Counter()
-            t7_a_va: _Counter[str] = _Counter()
-            if ts_c > 0.0:
-                cut_7d = ts_c - 7.0 * 86400.0
-                for ev_ts, ev_reg, ev_toks, ev_y in c_recent_events:
-                    if ev_reg == reg_cu and ev_ts >= cut_7d:
-                        for tk_e in ev_toks:
-                            t7_a_va[tk_e] += 1.0
-                            t7_f_va[tk_e] += ev_y
-            if toks_c:
-                ta_rates = [(tok_all_f[(reg_cu, tk_e)] + c_tok7_prior_w * rr_c) / (tok_all_a[(reg_cu, tk_e)] + c_tok7_prior_w) for tk_e in toks_c]
-                ta_mean = float(np.mean(ta_rates))
-                ta_max = float(max(ta_rates))
-                ta_max_cnt = float(max(tok_all_a[(reg_cu, tk_e)] for tk_e in toks_c))
-                if ts_c > 0.0 and tr_max_ts > 0.0 and (ts_c - tr_max_ts) > (7.0 * 86400.0):
-                    t7_mean = ta_mean
-                    t7_max = ta_max
+        def _build_corr_split_matrices(tr_stop: int, va_start: int, va_stop: int) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+            c_reg_f: _Counter[str] = _Counter()
+            c_reg_a: _Counter[str] = _Counter()
+            rds_f: _Counter[tuple[str, str]] = _Counter()
+            rds_a: _Counter[tuple[str, str]] = _Counter()
+            rdd_f: _Counter[tuple[str, int, str]] = _Counter()
+            rdd_a: _Counter[tuple[str, int, str]] = _Counter()
+            rd_f: _Counter[tuple[str, int]] = _Counter()
+            rd_a: _Counter[tuple[str, int]] = _Counter()
+            rpf_f: _Counter[tuple[str, str]] = _Counter()
+            rpf_a: _Counter[tuple[str, str]] = _Counter()
+            sk_f: _Counter[tuple[str, str]] = _Counter()
+            sk_a: _Counter[tuple[str, str]] = _Counter()
+            cs_f: _Counter[tuple[str, str]] = _Counter()
+            cs_a: _Counter[tuple[str, str]] = _Counter()
+            tok_all_f: _Counter[tuple[str, str]] = _Counter()
+            tok_all_a: _Counter[tuple[str, str]] = _Counter()
+            cg_f = 0.0
+            cg_a = 0.0
+            c_recent_events: list[tuple[float, str, set[str], float]] = []
+            c_rdd_events: list[tuple[float, str, int, str, float]] = []
+            c_rd_events: list[tuple[float, str, int, float]] = []
+
+            def _row_vec(idx_c: int, gp_val: float, frozen_max_ts: float | None) -> list[float]:
+                expr_c, reg_c, ds_c, _dly_c, _o_c, _r_c, _t_c = X_chk_raw[idx_c]
+                reg_cu = str(reg_c or "USA").strip().upper() or "USA"
+                ds_cl = str(ds_c or "unknown").strip().lower() or "unknown"
+                pfx_c = _pfx_of(expr_c)
+                ts_c = chk_ts_vals[idx_c]
+                toks_c = chk_tok_sets[idx_c]
+                rr_c = (c_reg_f[reg_cu] + c_reg_prior_w * gp_val) / (c_reg_a[reg_cu] + c_reg_prior_w)
+                ds_r = (rds_f[(reg_cu, ds_cl)] + c_prior_w * rr_c) / (rds_a[(reg_cu, ds_cl)] + c_prior_w)
+                pf_r = (rpf_f[(reg_cu, pfx_c)] + c_prior_w * rr_c) / (rpf_a[(reg_cu, pfx_c)] + c_prior_w)
+                if toks_c:
+                    ta_rates = [(tok_all_f[(reg_cu, tk_e)] + c_tok7_prior_w * rr_c) / (tok_all_a[(reg_cu, tk_e)] + c_tok7_prior_w) for tk_e in toks_c]
+                    ta_mean = float(np.mean(ta_rates))
+                    ta_max = float(max(ta_rates))
+                    ta_max_cnt = float(max(tok_all_a[(reg_cu, tk_e)] for tk_e in toks_c))
+                    if frozen_max_ts is not None and ts_c > 0.0 and frozen_max_ts > 0.0 and (ts_c - frozen_max_ts) > (7.0 * 86400.0):
+                        t7_mean = ta_mean
+                        t7_max = ta_max
+                    else:
+                        t7_f_loc: _Counter[str] = _Counter()
+                        t7_a_loc: _Counter[str] = _Counter()
+                        if ts_c > 0.0:
+                            cut_7d = ts_c - 7.0 * 86400.0
+                            for ev_ts, ev_reg, ev_toks, ev_y in c_recent_events:
+                                if ev_reg == reg_cu and ev_ts >= cut_7d:
+                                    for tk_e in ev_toks:
+                                        t7_a_loc[tk_e] += 1.0
+                                        t7_f_loc[tk_e] += ev_y
+                        t7_rates = [(t7_f_loc[tk_e] + c_tok7_prior_w * rr_c) / (t7_a_loc[tk_e] + c_tok7_prior_w) for tk_e in toks_c]
+                        t7_mean = float(np.mean(t7_rates))
+                        t7_max = float(max(t7_rates))
                 else:
-                    t7_rates = [(t7_f_va[tk_e] + c_tok7_prior_w * rr_c) / (t7_a_va[tk_e] + c_tok7_prior_w) for tk_e in toks_c]
-                    t7_mean = float(np.mean(t7_rates))
-                    t7_max = float(max(t7_rates))
-            else:
-                t7_mean = rr_c
-                t7_max = rr_c
-                ta_mean = rr_c
-                ta_max = rr_c
-                ta_max_cnt = 0.0
-            fm_c = chk_feat_dicts[idx_c]
-            _di_v = int(_dly_c if _dly_c is not None else 1)
-            _is_d0_v = 1.0 if _di_v == 0 else 0.0
-            _usa_d0_v = 1.0 if (reg_cu == "USA" and _di_v == 0) else 0.0
-            ast_x_neut = float(fm_c["ast_depth"]) * float(fm_c["has_neut"])
-            _sk_c = chk_skels[idx_c]
-            _rdd_r = (rdd_f[(reg_cu, _di_v, ds_cl)] + 12.0 * rr_c) / (rdd_a[(reg_cu, _di_v, ds_cl)] + 12.0)
-            _r7_f = 0.0; _r7_a = 0.0; _r30_f = 0.0; _r30_a = 0.0
-            if ts_c > 0.0 and tr_max_ts > 0.0 and (ts_c - tr_max_ts) <= (30.0 * 86400.0):
-                _c7 = ts_c - 7.0 * 86400.0
-                _c30 = ts_c - 30.0 * 86400.0
-                for _ets, _ereg, _edly, _eds, _ey in c_rdd_events:
-                    if _ereg == reg_cu and _edly == _di_v and _eds == ds_cl and _ets >= _c30:
-                        _r30_a += 1.0; _r30_f += _ey
-                        if _ets >= _c7:
-                            _r7_a += 1.0; _r7_f += _ey
-                _rdd_7 = (_r7_f + 10.0 * _rdd_r) / (_r7_a + 10.0)
-                _rdd_30 = (_r30_f + 10.0 * _rdd_r) / (_r30_a + 10.0)
-            else:
-                _rdd_7 = _rdd_r
-                _rdd_30 = _rdd_r
-            _sk_r = (sk_f[(reg_cu, _sk_c)] + 8.0 * rr_c) / (sk_a[(reg_cu, _sk_c)] + 8.0)
-            _sk_cnt = float(math.log1p(float(sk_a[(reg_cu, _sk_c)])))
-            xc_va_list.append([
-                rr_c, ds_r, pf_r, float(fm_c["op_entropy"]), float(fm_c["ast_depth"]),
-                float(fm_c["has_outer_winsor_or_rank"]), float(fm_c["has_neut"]),
-                float(fm_c["window_max"]) / 100.0, float(fm_c.get("reg_USA", 0.0)),
-                _is_d0_v, _usa_d0_v,
-                t7_mean, t7_max, ast_x_neut,
-                ta_mean, ta_max, float(math.log1p(ta_max_cnt)),
-                _rdd_r, _rdd_7, _rdd_30, _sk_r, _sk_cnt, chk_npv_dens[idx_c],
-            ])
+                    t7_mean = rr_c
+                    t7_max = rr_c
+                    ta_mean = rr_c
+                    ta_max = rr_c
+                    ta_max_cnt = 0.0
+                fm_c = chk_feat_dicts[idx_c]
+                _di_v = chk_dly_list[idx_c]
+                _is_d0_v = 1.0 if _di_v == 0 else 0.0
+                _usa_d0_v = 1.0 if (reg_cu == "USA" and _di_v == 0) else 0.0
+                ast_x_neut = float(fm_c["ast_depth"]) * float(fm_c["has_neut"])
+                _sk_c = chk_skels[idx_c]
+                _cs_c = chk_core_sigs[idx_c]
+                _rdd_r = (rdd_f[(reg_cu, _di_v, ds_cl)] + 12.0 * rr_c) / (rdd_a[(reg_cu, _di_v, ds_cl)] + 12.0)
+                _rd_base = (rd_f[(reg_cu, _di_v)] + 10.0 * rr_c) / (rd_a[(reg_cu, _di_v)] + 10.0)
+                _r7_f = 0.0
+                _r7_a = 0.0
+                _r30_f = 0.0
+                _r30_a = 0.0
+                _rd7_f = 0.0
+                _rd7_a = 0.0
+                if ts_c > 0.0 and (frozen_max_ts is None or frozen_max_ts <= 0.0 or (ts_c - frozen_max_ts) <= (30.0 * 86400.0)):
+                    _c7 = ts_c - 7.0 * 86400.0
+                    _c30 = ts_c - 30.0 * 86400.0
+                    for _ets, _ereg, _edly, _eds, _ey in c_rdd_events:
+                        if _ereg == reg_cu and _edly == _di_v and _eds == ds_cl and _ets >= _c30:
+                            _r30_a += 1.0
+                            _r30_f += _ey
+                            if _ets >= _c7:
+                                _r7_a += 1.0
+                                _r7_f += _ey
+                    for _ets, _ereg, _edly, _ey in c_rd_events:
+                        if _ereg == reg_cu and _edly == _di_v and _ets >= _c7:
+                            _rd7_a += 1.0
+                            _rd7_f += _ey
+                    _rdd_7 = (_r7_f + 10.0 * _rdd_r) / (_r7_a + 10.0)
+                    _rdd_30 = (_r30_f + 10.0 * _rdd_r) / (_r30_a + 10.0)
+                    _rd_7 = (_rd7_f + 8.0 * _rd_base) / (_rd7_a + 8.0)
+                else:
+                    _rdd_7 = _rdd_r
+                    _rdd_30 = _rdd_r
+                    _rd_7 = _rd_base
+                _sk_r = (sk_f[(reg_cu, _sk_c)] + 8.0 * rr_c) / (sk_a[(reg_cu, _sk_c)] + 8.0)
+                _sk_cnt = float(math.log1p(float(sk_a[(reg_cu, _sk_c)])))
+                _cs_r = (cs_f[(reg_cu, _cs_c)] + 5.0 * rr_c) / (cs_a[(reg_cu, _cs_c)] + 5.0)
+                _cs_cnt = float(math.log1p(float(cs_a[(reg_cu, _cs_c)])))
+                return [
+                    rr_c, ds_r, pf_r, float(fm_c["op_entropy"]), float(fm_c["ast_depth"]),
+                    float(fm_c["has_outer_winsor_or_rank"]), float(fm_c["has_neut"]),
+                    float(fm_c["window_max"]) / 100.0, float(fm_c.get("reg_USA", 0.0)),
+                    _is_d0_v, _usa_d0_v,
+                    t7_mean, t7_max, ast_x_neut,
+                    ta_mean, ta_max, float(math.log1p(ta_max_cnt)),
+                    _rdd_r, _rdd_7, _rdd_30, _sk_r, _sk_cnt, chk_npv_dens[idx_c],
+                    _cs_r, _cs_cnt, _rd_7, chk_outer_ortho[idx_c],
+                ]
 
-        Xc_tr = np.asarray(xc_tr_list, dtype=np.float64)
-        Xc_va = np.asarray(xc_va_list, dtype=np.float64)
-        yc_tr, yc_va = yc_chk[:c_cut], yc_chk[c_cut:]
+            x_tr_rows: list[list[float]] = []
+            for idx_c in range(tr_stop):
+                gp_cur = (cg_f + 2.0) / (cg_a + 10.0)
+                x_tr_rows.append(_row_vec(idx_c, gp_cur, None))
+                expr_c, reg_c, ds_c, _dly_c, _o_c, _r_c, _t_c = X_chk_raw[idx_c]
+                reg_cu = str(reg_c or "USA").strip().upper() or "USA"
+                ds_cl = str(ds_c or "unknown").strip().lower() or "unknown"
+                pfx_c = _pfx_of(expr_c)
+                ts_c = chk_ts_vals[idx_c]
+                toks_c = chk_tok_sets[idx_c]
+                _di_v = chk_dly_list[idx_c]
+                _sk_c = chk_skels[idx_c]
+                _cs_c = chk_core_sigs[idx_c]
+                yv_c = float(yc_chk[idx_c])
+                cg_f += yv_c
+                cg_a += 1.0
+                c_reg_f[reg_cu] += yv_c
+                c_reg_a[reg_cu] += 1.0
+                rds_f[(reg_cu, ds_cl)] += yv_c
+                rds_a[(reg_cu, ds_cl)] += 1.0
+                rdd_f[(reg_cu, _di_v, ds_cl)] += yv_c
+                rdd_a[(reg_cu, _di_v, ds_cl)] += 1.0
+                rd_f[(reg_cu, _di_v)] += yv_c
+                rd_a[(reg_cu, _di_v)] += 1.0
+                rpf_f[(reg_cu, pfx_c)] += yv_c
+                rpf_a[(reg_cu, pfx_c)] += 1.0
+                sk_f[(reg_cu, _sk_c)] += yv_c
+                sk_a[(reg_cu, _sk_c)] += 1.0
+                cs_f[(reg_cu, _cs_c)] += yv_c
+                cs_a[(reg_cu, _cs_c)] += 1.0
+                if ts_c > 0.0:
+                    c_rdd_events.append((ts_c, reg_cu, _di_v, ds_cl, yv_c))
+                    c_rd_events.append((ts_c, reg_cu, _di_v, yv_c))
+                if toks_c:
+                    for tk_e in toks_c:
+                        tok_all_f[(reg_cu, tk_e)] += yv_c
+                        tok_all_a[(reg_cu, tk_e)] += 1.0
+                    c_recent_events.append((ts_c, reg_cu, toks_c, yv_c))
+
+            gp_end = (cg_f + 2.0) / (cg_a + 10.0)
+            tr_max_ts = max(chk_ts_vals[:tr_stop]) if tr_stop > 0 else 0.0
+            tok7_f_end: _Counter[tuple[str, str]] = _Counter()
+            tok7_a_end: _Counter[tuple[str, str]] = _Counter()
+            rdd7_f_end: _Counter[tuple[str, int, str]] = _Counter()
+            rdd7_a_end: _Counter[tuple[str, int, str]] = _Counter()
+            rdd30_f_end: _Counter[tuple[str, int, str]] = _Counter()
+            rdd30_a_end: _Counter[tuple[str, int, str]] = _Counter()
+            rd7_f_end: _Counter[tuple[str, int]] = _Counter()
+            rd7_a_end: _Counter[tuple[str, int]] = _Counter()
+            if tr_max_ts > 0.0:
+                end_cut_7d = tr_max_ts - 7.0 * 86400.0
+                end_cut_30d = tr_max_ts - 30.0 * 86400.0
+                for ev_ts, ev_reg, ev_toks, ev_y in c_recent_events:
+                    if ev_ts >= end_cut_7d:
+                        for tk_e in ev_toks:
+                            tok7_a_end[(ev_reg, tk_e)] += 1.0
+                            tok7_f_end[(ev_reg, tk_e)] += ev_y
+                for _ets, _ereg, _edly, _eds, _ey in c_rdd_events:
+                    if _ets >= end_cut_30d:
+                        rdd30_a_end[(_ereg, _edly, _eds)] += 1.0
+                        rdd30_f_end[(_ereg, _edly, _eds)] += _ey
+                        if _ets >= end_cut_7d:
+                            rdd7_a_end[(_ereg, _edly, _eds)] += 1.0
+                            rdd7_f_end[(_ereg, _edly, _eds)] += _ey
+                for _ets, _ereg, _edly, _ey in c_rd_events:
+                    if _ets >= end_cut_7d:
+                        rd7_a_end[(_ereg, _edly)] += 1.0
+                        rd7_f_end[(_ereg, _edly)] += _ey
+            x_va_rows = [_row_vec(idx_c, gp_end, tr_max_ts) for idx_c in range(va_start, va_stop)]
+            stats_snap = {
+                "prior_w": c_prior_w,
+                "reg_prior_w": c_reg_prior_w,
+                "tok7_prior_w": c_tok7_prior_w,
+                "g_f": float(cg_f),
+                "g_a": float(cg_a),
+                "reg_f": {str(k): float(v) for k, v in c_reg_f.items()},
+                "reg_a": {str(k): float(v) for k, v in c_reg_a.items()},
+                "rds_f": {f"{k[0]}|{k[1]}": float(v) for k, v in rds_f.items()},
+                "rds_a": {f"{k[0]}|{k[1]}": float(v) for k, v in rds_a.items()},
+                "rpf_f": {f"{k[0]}|{k[1]}": float(v) for k, v in rpf_f.items()},
+                "rpf_a": {f"{k[0]}|{k[1]}": float(v) for k, v in rpf_a.items()},
+                "tok7_f": {f"{k[0]}|{k[1]}": float(v) for k, v in tok7_f_end.items()},
+                "tok7_a": {f"{k[0]}|{k[1]}": float(v) for k, v in tok7_a_end.items()},
+                "tok_all_f": {f"{k[0]}|{k[1]}": float(v) for k, v in tok_all_f.items()},
+                "tok_all_a": {f"{k[0]}|{k[1]}": float(v) for k, v in tok_all_a.items()},
+                "rdd_f": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd_f.items()},
+                "rdd_a": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd_a.items()},
+                "rdd7_f": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd7_f_end.items()},
+                "rdd7_a": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd7_a_end.items()},
+                "rdd30_f": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd30_f_end.items()},
+                "rdd30_a": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd30_a_end.items()},
+                "rd_f": {f"{k[0]}|{k[1]}": float(v) for k, v in rd_f.items()},
+                "rd_a": {f"{k[0]}|{k[1]}": float(v) for k, v in rd_a.items()},
+                "rd7_f": {f"{k[0]}|{k[1]}": float(v) for k, v in rd7_f_end.items()},
+                "rd7_a": {f"{k[0]}|{k[1]}": float(v) for k, v in rd7_a_end.items()},
+                "sk_f": {f"{k[0]}|{k[1]}": float(v) for k, v in sk_f.items()},
+                "sk_a": {f"{k[0]}|{k[1]}": float(v) for k, v in sk_a.items()},
+                "cs_f": {f"{k[0]}|{k[1]}": float(v) for k, v in cs_f.items()},
+                "cs_a": {f"{k[0]}|{k[1]}": float(v) for k, v in cs_a.items()},
+            }
+            return np.asarray(x_tr_rows, dtype=np.float64), np.asarray(x_va_rows, dtype=np.float64), stats_snap
+
+        Xc_tr, Xc_va, _tr_rate_stats = _build_corr_split_matrices(c_tr_end, c_cut, n_chk)
+        yc_tr, yc_va = yc_chk[:c_tr_end], yc_chk[c_cut:]
         reg_c_va = reg_chk[c_cut:]
+        dly_c_va = chk_dly_list[c_cut:]
         sw_hl = 400.0
         corr_reg_alpha = 0.15
         corr_core_pow = 0.50
         corr_lr_c = 0.02
-        chk_core_sigs = [_surrogate_core_signature(r[0]) for r in X_chk_raw]
         sw_c = _compute_corr_sample_weights(
-            reg_chk[:c_cut],
-            chk_core_sigs[:c_cut],
+            reg_chk[:c_tr_end],
+            chk_core_sigs[:c_tr_end],
             sw_hl=sw_hl,
             reg_alpha=corr_reg_alpha,
             core_pow=corr_core_pow,
         )
+        eps_c = 1e-6
+
+        def _fit_beta_params(p_vec: np.ndarray, y_vec: np.ndarray) -> tuple[float, float, float]:
+            from scipy.optimize import minimize as _sp_min
+            pc = np.clip(np.asarray(p_vec, dtype=np.float64), eps_c, 1.0 - eps_c)
+            lp = np.log(pc)
+            lq = -np.log(1.0 - pc)
+            yv_f = np.asarray(y_vec, dtype=np.float64)
+
+            def _beta_loss(params: np.ndarray) -> float:
+                a_p, b_p, c_p = float(params[0]), float(params[1]), float(params[2])
+                z_p = np.clip(a_p * lp + b_p * lq + c_p, -30.0, 30.0)
+                q_p = 1.0 / (1.0 + np.exp(-z_p))
+                nll_p = float(-np.mean(yv_f * np.log(np.clip(q_p, eps_c, 1.0 - eps_c)) + (1.0 - yv_f) * np.log(np.clip(1.0 - q_p, eps_c, 1.0 - eps_c))))
+                reg_p = 0.003 * ((a_p - 1.0) ** 2 + (b_p - 1.0) ** 2)
+                return nll_p + reg_p
+
+            res_b = _sp_min(
+                _beta_loss,
+                x0=np.array([1.0, 1.0, 0.0], dtype=np.float64),
+                bounds=[(0.05, 6.0), (0.05, 6.0), (-8.0, 8.0)],
+                method="L-BFGS-B",
+            )
+            return float(res_b.x[0]), float(res_b.x[1]), float(res_b.x[2])
+
+        def _apply_calibrator(raw_p_arr: np.ndarray, cal_obj: dict[str, Any] | None) -> np.ndarray:
+            p_arr = np.clip(np.asarray(raw_p_arr, dtype=np.float64), eps_c, 1.0 - eps_c)
+            if not isinstance(cal_obj, dict):
+                return p_arr
+            _ck = str(cal_obj.get("kind") or "")
+            if _ck == "beta":
+                _a = max(0.05, float(cal_obj.get("a", 1.0)))
+                _b = max(0.05, float(cal_obj.get("b", 1.0)))
+                _c = float(cal_obj.get("c", 0.0))
+                _z = np.clip(_a * np.log(p_arr) - _b * np.log(1.0 - p_arr) + _c, -30.0, 30.0)
+                return 1.0 / (1.0 + np.exp(-_z))
+            if _ck == "isotonic_beta" and cal_obj.get("iso_model") is not None:
+                _p_iso = np.clip(np.asarray(cal_obj["iso_model"].predict(p_arr), dtype=np.float64), eps_c, 1.0 - eps_c)
+                _a = max(0.05, float(cal_obj.get("a", 1.0)))
+                _b = max(0.05, float(cal_obj.get("b", 1.0)))
+                _c = float(cal_obj.get("c", 0.0))
+                _z = np.clip(_a * np.log(p_arr) - _b * np.log(1.0 - p_arr) + _c, -30.0, 30.0)
+                _p_b = 1.0 / (1.0 + np.exp(-_z))
+                return np.clip(0.80 * _p_iso + 0.20 * _p_b, 0.0, 1.0)
+            if _ck == "isotonic" and cal_obj.get("model") is not None:
+                return np.clip(np.asarray(cal_obj["model"].predict(p_arr), dtype=np.float64), 0.0, 1.0)
+            l_arr = np.log(p_arr / (1.0 - p_arr))
+            if _ck == "platt" and cal_obj.get("model") is not None:
+                return np.clip(np.asarray(cal_obj["model"].predict_proba(l_arr.reshape(-1, 1))[:, 1], dtype=np.float64), 0.0, 1.0)
+            if _ck == "temperature":
+                _temp = max(0.25, float(cal_obj.get("temperature") or 1.0))
+                return 1.0 / (1.0 + np.exp(-l_arr / _temp))
+            return p_arr
+
+        def _fit_and_select_calibrator(raw_p_arr: np.ndarray, y_arr: np.ndarray) -> tuple[dict[str, Any], float]:
+            from sklearn.isotonic import IsotonicRegression
+            p_clip = np.clip(np.asarray(raw_p_arr, dtype=np.float64), eps_c, 1.0 - eps_c)
+            y_vec = np.asarray(y_arr, dtype=np.float64)
+            if len(y_vec) < 30 or len(np.unique(y_vec)) < 2:
+                return {"kind": "temperature", "temperature": 1.0}, 1.0
+            l_all = np.log(p_clip / (1.0 - p_clip))
+            _cf_cut = max(12, int(len(y_vec) * 0.60))
+            _use_ho = (
+                _cf_cut < len(y_vec) - 8
+                and len(np.unique(y_vec[:_cf_cut])) >= 2
+                and len(np.unique(y_vec[_cf_cut:])) >= 2
+            )
+            p_fit = p_clip[:_cf_cut] if _use_ho else p_clip
+            l_fit = l_all[:_cf_cut] if _use_ho else l_all
+            y_fit = y_vec[:_cf_cut] if _use_ho else y_vec
+            p_ev = p_clip[_cf_cut:] if _use_ho else p_clip
+            l_ev = l_all[_cf_cut:] if _use_ho else l_all
+            y_ev = y_vec[_cf_cut:] if _use_ho else y_vec
+
+            best_t_loc = 1.0
+            best_t_nll = 1e18
+            for cand_t in (0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0):
+                q_cal = 1.0 / (1.0 + np.exp(-l_fit / cand_t))
+                nll = float(-np.mean(y_fit * np.log(np.clip(q_cal, eps_c, 1.0 - eps_c)) + (1.0 - y_fit) * np.log(np.clip(1.0 - q_cal, eps_c, 1.0 - eps_c))))
+                if nll < best_t_nll:
+                    best_t_nll = nll
+                    best_t_loc = float(cand_t)
+            q_temp_ev = 1.0 / (1.0 + np.exp(-l_ev / best_t_loc))
+            t_brier, t_ece = _compute_brier_and_ece(y_ev, q_temp_ev)
+            t_nll = float(-np.mean(y_ev * np.log(np.clip(q_temp_ev, eps_c, 1.0 - eps_c)) + (1.0 - y_ev) * np.log(np.clip(1.0 - q_temp_ev, eps_c, 1.0 - eps_c))))
+            best_score = t_brier + 1.5 * t_ece + 0.1 * t_nll
+            chosen: dict[str, Any] = {"kind": "temperature", "temperature": float(best_t_loc)}
+
+            try:
+                _platt_clf = LogisticRegression(C=1.0, max_iter=500, random_state=42)
+                _platt_clf.fit(l_fit.reshape(-1, 1), y_fit)
+                if float(_platt_clf.coef_[0][0]) > 0.0:
+                    _p_pl_ev = np.asarray(_platt_clf.predict_proba(l_ev.reshape(-1, 1))[:, 1], dtype=np.float64)
+                    pl_brier, pl_ece = _compute_brier_and_ece(y_ev, _p_pl_ev)
+                    pl_nll = float(-np.mean(y_ev * np.log(np.clip(_p_pl_ev, eps_c, 1.0 - eps_c)) + (1.0 - y_ev) * np.log(np.clip(1.0 - _p_pl_ev, eps_c, 1.0 - eps_c))))
+                    pl_score = pl_brier + 1.5 * pl_ece + 0.1 * pl_nll
+                    if math.isfinite(pl_score) and pl_score + 1e-4 < best_score:
+                        _platt_full = LogisticRegression(C=1.0, max_iter=500, random_state=42)
+                        _platt_full.fit(l_all.reshape(-1, 1), y_vec)
+                        if float(_platt_full.coef_[0][0]) > 0.0:
+                            best_score = pl_score
+                            chosen = {"kind": "platt", "model": _platt_full}
+            except Exception as _platt_exc:
+                _logger.debug("CorrModel Platt calibration skipped: %s", _platt_exc)
+
+            _beta_fit_ok = False
+            _ba_f, _bb_f, _bc_f = 1.0, 1.0, 0.0
+            try:
+                _ba_f, _bb_f, _bc_f = _fit_beta_params(p_fit, y_fit)
+                _beta_fit_ok = True
+                _p_b_ev = _apply_calibrator(p_ev, {"kind": "beta", "a": _ba_f, "b": _bb_f, "c": _bc_f})
+                b_brier, b_ece = _compute_brier_and_ece(y_ev, _p_b_ev)
+                b_nll = float(-np.mean(y_ev * np.log(np.clip(_p_b_ev, eps_c, 1.0 - eps_c)) + (1.0 - y_ev) * np.log(np.clip(1.0 - _p_b_ev, eps_c, 1.0 - eps_c))))
+                b_score = b_brier + 1.5 * b_ece + 0.1 * b_nll
+                if math.isfinite(b_score) and b_score + 1e-4 < best_score:
+                    _ba_full, _bb_full, _bc_full = _fit_beta_params(p_clip, y_vec)
+                    best_score = b_score
+                    chosen = {"kind": "beta", "a": round(_ba_full, 6), "b": round(_bb_full, 6), "c": round(_bc_full, 6)}
+            except Exception as _beta_exc:
+                _logger.debug("CorrModel Beta calibration skipped: %s", _beta_exc)
+
+            if len(y_fit) >= 50:
+                try:
+                    _iso_fit = IsotonicRegression(out_of_bounds="clip", y_min=0.01, y_max=0.99)
+                    _iso_fit.fit(p_fit, y_fit)
+                    if _beta_fit_ok:
+                        _p_ib_ev = _apply_calibrator(p_ev, {"kind": "isotonic_beta", "iso_model": _iso_fit, "a": _ba_f, "b": _bb_f, "c": _bc_f})
+                        ib_brier, ib_ece = _compute_brier_and_ece(y_ev, _p_ib_ev)
+                        ib_nll = float(-np.mean(y_ev * np.log(np.clip(_p_ib_ev, eps_c, 1.0 - eps_c)) + (1.0 - y_ev) * np.log(np.clip(1.0 - _p_ib_ev, eps_c, 1.0 - eps_c))))
+                        ib_score = ib_brier + 1.5 * ib_ece + 0.1 * ib_nll
+                        _raw_auc_ev = float(roc_auc_score(y_ev, p_ev)) if len(np.unique(y_ev)) >= 2 else 0.5
+                        _ib_auc_ev = float(roc_auc_score(y_ev, _p_ib_ev)) if len(np.unique(y_ev)) >= 2 else 0.5
+                        if math.isfinite(ib_score) and _ib_auc_ev >= (_raw_auc_ev - 0.02) and ib_score + 1e-4 < best_score:
+                            _iso_full = IsotonicRegression(out_of_bounds="clip", y_min=0.01, y_max=0.99)
+                            _iso_full.fit(p_clip, y_vec)
+                            _ba_full, _bb_full, _bc_full = _fit_beta_params(p_clip, y_vec)
+                            best_score = ib_score
+                            chosen = {
+                                "kind": "isotonic_beta",
+                                "iso_model": _iso_full,
+                                "a": round(_ba_full, 6),
+                                "b": round(_bb_full, 6),
+                                "c": round(_bc_full, 6),
+                            }
+                except Exception as _iso_exc:
+                    _logger.debug("CorrModel Isotonic-Beta calibration skipped: %s", _iso_exc)
+            return chosen, best_t_loc
+
         corr_calibrator: dict[str, Any] | None = None
         best_t = 1.0
-        _cal_base_clf = None
-        if len(yc_tr) >= 80 and len(np.unique(yc_tr)) >= 2:
+        _oof_p_parts: list[np.ndarray] = []
+        _oof_y_parts: list[np.ndarray] = []
+        if len(yc_tr) >= 160 and len(np.unique(yc_tr)) >= 2:
+            try:
+                for _f0, _f1 in ((0.35, 0.55), (0.55, 0.72), (0.72, 0.86), (0.86, 1.00)):
+                    _i0 = int(c_tr_end * _f0)
+                    _i1 = int(c_tr_end * _f1)
+                    _f_tr_end = max(30, _i0 - purge_gap)
+                    if (_i1 - _i0) < 15 or len(np.unique(yc_chk[:_f_tr_end])) < 2:
+                        continue
+                    _fx_tr, _fx_va, _ = _build_corr_split_matrices(_f_tr_end, _i0, _i1)
+                    _f_sw = _compute_corr_sample_weights(
+                        reg_chk[:_f_tr_end],
+                        chk_core_sigs[:_f_tr_end],
+                        sw_hl=sw_hl,
+                        reg_alpha=corr_reg_alpha,
+                        core_pow=corr_core_pow,
+                    )
+                    _f_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
+                    _f_clf.fit(_fx_tr, yc_chk[:_f_tr_end], logisticregression__sample_weight=_f_sw)
+                    _oof_p_parts.append(np.asarray(_f_clf.predict_proba(_fx_va)[:, 1], dtype=np.float64))
+                    _oof_y_parts.append(yc_chk[_i0:_i1])
+                if _oof_p_parts:
+                    _oof_p_all = np.concatenate(_oof_p_parts)
+                    _oof_y_all = np.concatenate(_oof_y_parts)
+                    corr_calibrator, best_t = _fit_and_select_calibrator(_oof_p_all, _oof_y_all)
+                    _oof_p_cal = _apply_calibrator(_oof_p_all, corr_calibrator)
+                    if len(np.unique(_oof_y_all)) >= 2:
+                        oof_corr_auc = round(float(roc_auc_score(_oof_y_all, _oof_p_cal)), 4)
+                    oof_corr_brier, oof_corr_ece = _compute_brier_and_ece(_oof_y_all, _oof_p_cal)
+                else:
+                    corr_calibrator = {"kind": "temperature", "temperature": 1.0}
+            except Exception as _cal_exc:
+                _logger.debug("CorrModel purged OOF calibration skipped: %s", _cal_exc)
+                corr_calibrator = {"kind": "temperature", "temperature": 1.0}
+        elif len(yc_tr) >= 80 and len(np.unique(yc_tr)) >= 2:
             try:
                 cal_cut = max(40, int(len(yc_tr) * 0.75))
                 if cal_cut < len(yc_tr) - 10 and len(np.unique(yc_tr[cal_cut:])) >= 2 and len(np.unique(yc_tr[:cal_cut])) >= 2:
                     _base_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
-                    _sw_sub = sw_c[:cal_cut]
-                    _base_clf.fit(Xc_tr[:cal_cut], yc_tr[:cal_cut], logisticregression__sample_weight=_sw_sub)
-                    _cal_base_clf = _base_clf
+                    _base_clf.fit(Xc_tr[:cal_cut], yc_tr[:cal_cut], logisticregression__sample_weight=sw_c[:cal_cut])
                     cal_p_tr = np.asarray(_base_clf.predict_proba(Xc_tr[cal_cut:])[:, 1], dtype=np.float64)
-                    cal_y_tr = yc_tr[cal_cut:]
-                    eps_c = 1e-6
-                    l_cal = np.log(np.clip(cal_p_tr, eps_c, 1.0 - eps_c) / np.clip(1.0 - cal_p_tr, eps_c, 1.0 - eps_c))
-                    _cf_cut = max(10, int(len(cal_y_tr) * 0.60))
-                    _use_holdout_sel = (_cf_cut < len(cal_y_tr) - 5) and (len(np.unique(cal_y_tr[:_cf_cut])) >= 2) and (len(np.unique(cal_y_tr[_cf_cut:])) >= 2)
-                    l_fit = l_cal[:_cf_cut] if _use_holdout_sel else l_cal
-                    y_fit = cal_y_tr[:_cf_cut] if _use_holdout_sel else cal_y_tr
-                    l_eval = l_cal[_cf_cut:] if _use_holdout_sel else l_cal
-                    y_eval = cal_y_tr[_cf_cut:] if _use_holdout_sel else cal_y_tr
-                    best_nll = 1e18
-                    best_t = 1.0
-                    for cand_t in (0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0):
-                        q_cal = 1.0 / (1.0 + np.exp(-l_fit / cand_t))
-                        nll = float(-np.mean(y_fit * np.log(np.clip(q_cal, eps_c, 1.0 - eps_c)) + (1.0 - y_fit) * np.log(np.clip(1.0 - q_cal, eps_c, 1.0 - eps_c))))
-                        if nll < best_nll:
-                            best_nll = nll
-                            best_t = float(cand_t)
-                    q_temp_eval = 1.0 / (1.0 + np.exp(-l_eval / best_t))
-                    temp_eval_nll = float(-np.mean(y_eval * np.log(np.clip(q_temp_eval, eps_c, 1.0 - eps_c)) + (1.0 - y_eval) * np.log(np.clip(1.0 - q_temp_eval, eps_c, 1.0 - eps_c))))
-                    corr_calibrator = {"kind": "temperature", "temperature": float(best_t)}
-                    try:
-                        _platt_clf = LogisticRegression(C=1.0, max_iter=500, random_state=42)
-                        _platt_clf.fit(l_fit.reshape(-1, 1), y_fit)
-                        _platt_slope = float(_platt_clf.coef_[0][0])
-                        _p_platt_eval = np.asarray(_platt_clf.predict_proba(l_eval.reshape(-1, 1))[:, 1], dtype=np.float64)
-                        _platt_eval_nll = float(-np.mean(y_eval * np.log(np.clip(_p_platt_eval, eps_c, 1.0 - eps_c)) + (1.0 - y_eval) * np.log(np.clip(1.0 - _p_platt_eval, eps_c, 1.0 - eps_c))))
-                        if _platt_slope > 0.0 and math.isfinite(_platt_eval_nll) and _platt_eval_nll + 1e-4 < temp_eval_nll:
-                            _platt_full = LogisticRegression(C=1.0, max_iter=500, random_state=42)
-                            _platt_full.fit(l_cal.reshape(-1, 1), cal_y_tr)
-                            if float(_platt_full.coef_[0][0]) > 0.0:
-                                corr_calibrator = {"kind": "platt", "model": _platt_full}
-                    except Exception as _platt_exc:
-                        _logger.debug("CorrModel Platt calibration skipped: %s", _platt_exc)
+                    corr_calibrator, best_t = _fit_and_select_calibrator(cal_p_tr, yc_tr[cal_cut:])
                 else:
-                    corr_calibrator = {"kind": "temperature", "temperature": float(best_t)}
+                    corr_calibrator = {"kind": "temperature", "temperature": 1.0}
             except Exception as _cal_exc:
                 _logger.debug("CorrModel calibration skipped: %s", _cal_exc)
                 corr_calibrator = {"kind": "temperature", "temperature": 1.0}
-        if _cal_base_clf is not None and len(yc_tr) >= 120:
-            corr_clf = _cal_base_clf
-        else:
-            corr_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
-            corr_clf.fit(Xc_tr, yc_tr, logisticregression__sample_weight=sw_c)
+
+        corr_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
+        corr_clf.fit(Xc_tr, yc_tr, logisticregression__sample_weight=sw_c)
         corr_probs_raw_va = np.asarray(corr_clf.predict_proba(Xc_va)[:, 1], dtype=np.float64)
-        corr_probs_va = corr_probs_raw_va
-        if corr_calibrator is not None:
-            _cal_kind = str(corr_calibrator.get("kind") or "")
-            eps_c = 1e-6
-            l_va = np.log(np.clip(corr_probs_raw_va, eps_c, 1.0 - eps_c) / np.clip(1.0 - corr_probs_raw_va, eps_c, 1.0 - eps_c))
-            if _cal_kind == "platt" and corr_calibrator.get("model") is not None:
-                corr_probs_va = np.asarray(corr_calibrator["model"].predict_proba(l_va.reshape(-1, 1))[:, 1], dtype=np.float64)
-            elif _cal_kind == "temperature":
-                _temp = max(0.25, float(corr_calibrator.get("temperature") or 1.0))
-                corr_probs_va = 1.0 / (1.0 + np.exp(-l_va / _temp))
+        corr_probs_va = _apply_calibrator(corr_probs_raw_va, corr_calibrator)
         corr_auc = round(float(roc_auc_score(yc_va, corr_probs_va)), 4)
         corr_p20 = _precision_at_k(yc_va, corr_probs_va, 20)
         corr_p50 = _precision_at_k(yc_va, corr_probs_va, 50)
@@ -2002,44 +2208,70 @@ def train_brain_surrogate_models(
             elif corr_calibrator.get("kind") == "platt" and corr_calibrator.get("model") is not None:
                 corr_cal["platt_slope"] = round(float(corr_calibrator["model"].coef_[0][0]), 4)
                 corr_cal["platt_intercept"] = round(float(corr_calibrator["model"].intercept_[0]), 4)
+            elif corr_calibrator.get("kind") in ("beta", "isotonic_beta"):
+                corr_cal["beta_a"] = round(float(corr_calibrator.get("a", 1.0)), 4)
+                corr_cal["beta_b"] = round(float(corr_calibrator.get("b", 1.0)), 4)
+                corr_cal["beta_c"] = round(float(corr_calibrator.get("c", 0.0)), 4)
         corr_cal["sw_hl"] = float(sw_hl)
         corr_cal["reg_alpha"] = float(corr_reg_alpha)
         corr_cal["core_pow"] = float(corr_core_pow)
         corr_cal["lr_c"] = float(corr_lr_c)
+        corr_cal["purge_gap"] = int(purge_gap)
         corr_brier, corr_ece = _compute_brier_and_ece(yc_va, corr_probs_va)
         corr_reg_metrics = _regional_metrics(yc_va, corr_probs_va, reg_c_va)
-        corr_train_n, corr_val_n = int(c_cut), int(len(X_chk_raw) - c_cut)
+        corr_rd_metrics = _regional_delay_metrics(yc_va, corr_probs_va, reg_c_va, dly_c_va)
+        corr_train_n, corr_val_n = int(c_tr_end), int(n_chk - c_cut)
         corr_pos_val = round(float(np.mean(yc_va)), 4)
         corr_cols = list(corr_lowdim_cols)
-        corr_rate_stats = {
-            "prior_w": c_prior_w,
-            "reg_prior_w": c_reg_prior_w,
-            "tok7_prior_w": c_tok7_prior_w,
-            "sw_hl": float(sw_hl),
-            "reg_alpha": float(corr_reg_alpha),
-            "core_pow": float(corr_core_pow),
-            "lr_c": float(corr_lr_c),
-            "g_f": float(cg_f),
-            "g_a": float(cg_a),
-            "reg_f": {str(k): float(v) for k, v in c_reg_f.items()},
-            "reg_a": {str(k): float(v) for k, v in c_reg_a.items()},
-            "rds_f": {f"{k[0]}|{k[1]}": float(v) for k, v in rds_f.items()},
-            "rds_a": {f"{k[0]}|{k[1]}": float(v) for k, v in rds_a.items()},
-            "rpf_f": {f"{k[0]}|{k[1]}": float(v) for k, v in rpf_f.items()},
-            "rpf_a": {f"{k[0]}|{k[1]}": float(v) for k, v in rpf_a.items()},
-            "tok7_f": {f"{k[0]}|{k[1]}": float(v) for k, v in tok7_f_end.items()},
-            "tok7_a": {f"{k[0]}|{k[1]}": float(v) for k, v in tok7_a_end.items()},
-            "tok_all_f": {f"{k[0]}|{k[1]}": float(v) for k, v in tok_all_f.items()},
-            "tok_all_a": {f"{k[0]}|{k[1]}": float(v) for k, v in tok_all_a.items()},
-            "rdd_f": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd_f.items()},
-            "rdd_a": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd_a.items()},
-            "rdd7_f": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd7_f_end.items()},
-            "rdd7_a": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd7_a_end.items()},
-            "rdd30_f": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd30_f_end.items()},
-            "rdd30_a": {f"{k[0]}|{k[1]}|{k[2]}": float(v) for k, v in rdd30_a_end.items()},
-            "sk_f": {f"{k[0]}|{k[1]}": float(v) for k, v in sk_f.items()},
-            "sk_a": {f"{k[0]}|{k[1]}": float(v) for k, v in sk_a.items()},
-        }
+        _deploy_corr_clf = corr_clf
+        _deploy_corr_calibrator = corr_calibrator
+        corr_rate_stats = dict(_tr_rate_stats)
+        if len(Xc_va) >= 20 and len(np.unique(yc_tr)) >= 2 and len(np.unique(yc_va)) >= 2:
+            try:
+                _Xc_full, _, _full_rate_stats = _build_corr_split_matrices(n_chk, n_chk, n_chk)
+                _sw_full = _compute_corr_sample_weights(
+                    reg_chk,
+                    chk_core_sigs,
+                    sw_hl=sw_hl,
+                    reg_alpha=corr_reg_alpha,
+                    core_pow=corr_core_pow,
+                )
+                _full_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
+                _full_clf.fit(_Xc_full, yc_chk, logisticregression__sample_weight=_sw_full)
+                _deploy_corr_clf = _full_clf
+                corr_rate_stats = dict(_full_rate_stats)
+                if _oof_p_parts:
+                    _comb_p = np.concatenate(_oof_p_parts + [corr_probs_raw_va])
+                    _comb_y = np.concatenate(_oof_y_parts + [yc_va])
+                    _deploy_corr_calibrator, _ = _fit_and_select_calibrator(_comb_p, _comb_y)
+                    _dck = str(_deploy_corr_calibrator.get("kind") or "")
+                    corr_cal["calibrator_kind"] = _dck
+                    corr_cal.pop("temperature", None)
+                    corr_cal.pop("platt_slope", None)
+                    corr_cal.pop("platt_intercept", None)
+                    corr_cal.pop("beta_a", None)
+                    corr_cal.pop("beta_b", None)
+                    corr_cal.pop("beta_c", None)
+                    if _dck == "temperature":
+                        corr_cal["temperature"] = float(_deploy_corr_calibrator.get("temperature") or 1.0)
+                    elif _dck == "platt" and _deploy_corr_calibrator.get("model") is not None:
+                        corr_cal["platt_slope"] = round(float(_deploy_corr_calibrator["model"].coef_[0][0]), 4)
+                        corr_cal["platt_intercept"] = round(float(_deploy_corr_calibrator["model"].intercept_[0]), 4)
+                    elif _dck in ("beta", "isotonic_beta"):
+                        corr_cal["beta_a"] = round(float(_deploy_corr_calibrator.get("a", 1.0)), 4)
+                        corr_cal["beta_b"] = round(float(_deploy_corr_calibrator.get("b", 1.0)), 4)
+                        corr_cal["beta_c"] = round(float(_deploy_corr_calibrator.get("c", 0.0)), 4)
+                    corr_cal["full_data_refit"] = True
+            except Exception as _full_exc:
+                _logger.debug("CorrModel full-data refit fallback to Xc_tr: %s", _full_exc)
+                _deploy_corr_clf = corr_clf
+                _deploy_corr_calibrator = corr_calibrator
+        corr_clf = _deploy_corr_clf
+        corr_calibrator = _deploy_corr_calibrator
+        corr_rate_stats["sw_hl"] = float(sw_hl)
+        corr_rate_stats["reg_alpha"] = float(corr_reg_alpha)
+        corr_rate_stats["core_pow"] = float(corr_core_pow)
+        corr_rate_stats["lr_c"] = float(corr_lr_c)
     else:
         corr_calibrator = None
         yc_tr_f, yc_va_f = y_corr_all[:cut], y_corr_all[cut:]
@@ -2063,80 +2295,140 @@ def train_brain_surrogate_models(
 
     saved = False
     model_path = out_dir / "brain_surrogate_prescreener.pkl"
-    _corr_rollback_blocked = False
     _meta_prev_p = model_path.with_suffix(".json")
+    _prev_art: dict[str, Any] = {}
+    _prev_m: dict[str, Any] = {}
+    if model_path.is_file():
+        try:
+            with model_path.open("rb") as _pfh:
+                _loaded_art = _pkl.load(_pfh)
+            if isinstance(_loaded_art, dict):
+                _prev_art = _loaded_art
+        except Exception as _pa_exc:
+            _logger.debug("prev surrogate artifact load skipped: %s", _pa_exc)
+    if _meta_prev_p.is_file():
+        try:
+            _loaded_meta = _json.loads(_meta_prev_p.read_text(encoding="utf-8"))
+            if isinstance(_loaded_meta, dict):
+                _prev_m = _loaded_meta
+        except Exception as _pm_exc:
+            _logger.debug("prev surrogate meta load skipped: %s", _pm_exc)
+
+    pass_accept = bool(pass_clf is not None and pass_auc > float(min_auc_to_save))
+    corr_accept = True
     if corr_conditional_used:
-        if float(corr_ece) > 0.25:
-            _corr_rollback_blocked = True
-        elif _meta_prev_p.is_file():
-            try:
-                _prev_m = _json.loads(_meta_prev_p.read_text(encoding="utf-8"))
-                _prev_ca = float(_prev_m.get("corr_auc") or 0.0)
-                _prev_ece = _prev_m.get("corr_ece")
-                _prev_brier = _prev_m.get("corr_brier")
-                if _prev_ca > 0.0 and float(corr_auc) < (_prev_ca - 0.02):
-                    _corr_rollback_blocked = True
-                elif _prev_ece is not None and float(corr_ece) > max(0.15, float(_prev_ece) + 0.05):
-                    _corr_rollback_blocked = True
-                elif _prev_brier is not None and float(corr_brier) > float(_prev_brier) + 0.03:
-                    _corr_rollback_blocked = True
-            except Exception as _rb_exc:
-                _logger.warning("corr_auc/ece rollback check failed closed: %s", _rb_exc)
-                _corr_rollback_blocked = True
-    if pass_clf is not None and pass_auc > float(min_auc_to_save) and (not _corr_rollback_blocked):
+        if float(corr_auc) < 0.65 or float(corr_ece) > 0.18:
+            corr_accept = False
+        elif _prev_m:
+            _prev_ece_raw = _prev_m.get("corr_ece")
+            _prev_ece = float(_prev_ece_raw) if _prev_ece_raw is not None else None
+            _prev_brier_raw = _prev_m.get("corr_brier")
+            _prev_brier = float(_prev_brier_raw) if _prev_brier_raw is not None else None
+            if _prev_ece is not None and _prev_ece > 0.12:
+                corr_accept = True
+            elif _prev_brier is not None and float(corr_brier) <= (_prev_brier + 0.005):
+                corr_accept = True
+            elif _prev_ece is not None and float(corr_ece) <= (_prev_ece + 0.015):
+                corr_accept = True
+            else:
+                corr_accept = False
+
+    _use_pass_new = pass_accept or (not _prev_art.get("pass_model"))
+    _use_corr_new = corr_accept or (not _prev_art.get("corr_model"))
+    _save_any = bool(pass_accept or corr_accept)
+    if _save_any and (_use_pass_new or _use_corr_new):
         out_dir.mkdir(parents=True, exist_ok=True)
         tmp_p = model_path.with_suffix(".pkl.tmp")
+        _eff_pass_model = pass_clf if _use_pass_new else _prev_art.get("pass_model")
+        _eff_pass_cols = pass_cols if _use_pass_new else (_prev_art.get("pass_feature_columns") or cols)
+        _eff_pass_rs = pass_rate_stats if _use_pass_new else _prev_art.get("pass_rate_stats")
+        _eff_pass_auc = pass_auc if _use_pass_new else float(_prev_art.get("pass_auc") or _prev_m.get("pass_auc") or 0.0)
+        _eff_pass_brier = pass_brier if _use_pass_new else _prev_art.get("pass_brier", _prev_m.get("pass_brier"))
+        _eff_pass_ece = pass_ece if _use_pass_new else _prev_art.get("pass_ece", _prev_m.get("pass_ece"))
+        _eff_pass_p20 = pass_p20 if _use_pass_new else _prev_m.get("pass_p_at_20", 0.0)
+        _eff_pass_p50 = pass_p50 if _use_pass_new else _prev_m.get("pass_p_at_50", 0.0)
+
+        _eff_corr_model = corr_clf if _use_corr_new else _prev_art.get("corr_model")
+        _eff_corr_cols = corr_cols if _use_corr_new else (_prev_art.get("corr_feature_columns") or cols)
+        _eff_corr_rs = corr_rate_stats if _use_corr_new else _prev_art.get("corr_rate_stats")
+        _eff_corr_cal_obj = corr_calibrator if _use_corr_new else _prev_art.get("corr_calibrator")
+        _eff_corr_auc = corr_auc if _use_corr_new else float(_prev_art.get("corr_auc") or _prev_m.get("corr_auc") or 0.0)
+        _eff_corr_brier = corr_brier if _use_corr_new else _prev_art.get("corr_brier", _prev_m.get("corr_brier"))
+        _eff_corr_ece = corr_ece if _use_corr_new else _prev_art.get("corr_ece", _prev_m.get("corr_ece"))
+        _eff_corr_cal = corr_cal if _use_corr_new else (_prev_art.get("corr_calibration") or _prev_m.get("corr_calibration") or corr_cal)
+        _eff_corr_thr = corr_cal["recommended_corr_threshold"] if _use_corr_new else (_prev_art.get("recommended_corr_threshold") or _prev_m.get("recommended_corr_threshold") or corr_cal["recommended_corr_threshold"])
+        _eff_corr_reg_m = corr_reg_metrics if _use_corr_new else (_prev_art.get("corr_regional_metrics") or (_prev_m.get("regional_metrics") or {}).get("corr") or corr_reg_metrics)
+        _eff_corr_rd_m = corr_rd_metrics if _use_corr_new else (_prev_art.get("corr_region_delay_metrics") or _prev_m.get("regional_delay_metrics") or corr_rd_metrics)
+        _eff_oof_c_auc = oof_corr_auc if _use_corr_new else float(_prev_art.get("oof_corr_auc") or _prev_m.get("oof_corr_auc") or 0.0)
+        _eff_oof_c_brier = oof_corr_brier if _use_corr_new else _prev_art.get("oof_corr_brier", _prev_m.get("oof_corr_brier"))
+        _eff_oof_c_ece = oof_corr_ece if _use_corr_new else _prev_art.get("oof_corr_ece", _prev_m.get("oof_corr_ece"))
+        _eff_corr_p20 = corr_p20 if _use_corr_new else _prev_m.get("corr_p_at_20", 0.0)
+        _eff_corr_p50 = corr_p50 if _use_corr_new else _prev_m.get("corr_p_at_50", 0.0)
+        _eff_corr_cond = bool(corr_conditional_used) if _use_corr_new else bool(_prev_art.get("corr_model_conditional", _prev_m.get("corr_model_conditional", False)))
+        _eff_corr_split = {"train": corr_train_n, "val": corr_val_n} if _use_corr_new else (_prev_art.get("corr_chronological_split") or {"train": int(_prev_m.get("corr_train_rows") or 0), "val": int(_prev_m.get("corr_val_rows") or 0)})
+
         art = {
             "feature_columns": cols,
-            "pass_feature_columns": pass_cols,
-            "corr_feature_columns": corr_cols,
-            "pass_rate_stats": pass_rate_stats,
-            "corr_rate_stats": corr_rate_stats,
-            "pass_model": pass_clf,
-            "corr_model": corr_clf,
-            "corr_calibrator": corr_calibrator,
-            "pass_auc": pass_auc,
-            "corr_auc": corr_auc,
-            "corr_model_conditional": bool(corr_conditional_used),
-            "recommended_corr_threshold": corr_cal["recommended_corr_threshold"],
-            "corr_calibration": corr_cal,
-            "pass_brier": pass_brier,
-            "pass_ece": pass_ece,
-            "corr_brier": corr_brier,
-            "corr_ece": corr_ece,
-            "corr_regional_metrics": corr_reg_metrics,
-            "chronological_split": {"train": int(cut), "val": int(len(X_arr) - cut)},
-            "corr_chronological_split": {"train": corr_train_n, "val": corr_val_n},
+            "pass_feature_columns": _eff_pass_cols,
+            "corr_feature_columns": _eff_corr_cols,
+            "pass_rate_stats": _eff_pass_rs,
+            "corr_rate_stats": _eff_corr_rs,
+            "pass_model": _eff_pass_model,
+            "corr_model": _eff_corr_model,
+            "corr_calibrator": _eff_corr_cal_obj,
+            "pass_auc": _eff_pass_auc,
+            "corr_auc": _eff_corr_auc,
+            "corr_model_conditional": _eff_corr_cond,
+            "recommended_corr_threshold": _eff_corr_thr,
+            "corr_calibration": _eff_corr_cal,
+            "pass_brier": _eff_pass_brier,
+            "pass_ece": _eff_pass_ece,
+            "corr_brier": _eff_corr_brier,
+            "corr_ece": _eff_corr_ece,
+            "oof_corr_auc": _eff_oof_c_auc,
+            "oof_corr_brier": _eff_oof_c_brier,
+            "oof_corr_ece": _eff_oof_c_ece,
+            "corr_regional_metrics": _eff_corr_reg_m,
+            "corr_region_delay_metrics": _eff_corr_rd_m,
+            "chronological_split": {"train": int(cut), "val": int(len(X_arr) - cut)} if _use_pass_new else (_prev_art.get("chronological_split") or {"train": int(_prev_m.get("train_rows") or 0), "val": int(_prev_m.get("val_rows") or 0)}),
+            "corr_chronological_split": _eff_corr_split,
         }
         with tmp_p.open("wb") as fh:
             _pkl.dump(art, fh)
         tmp_p.replace(model_path)
         meta = {
-            "train_rows": int(cut),
-            "val_rows": int(len(X_arr) - cut),
-            "corr_model_conditional": bool(corr_conditional_used),
-            "corr_train_rows": corr_train_n,
-            "corr_val_rows": corr_val_n,
-            "pass_pos_rate_val": round(float(np.mean(yp_va)), 4),
-            "corr_pos_rate_val": corr_pos_val,
-            "pass_auc": pass_auc,
-            "pass_p_at_20": pass_p20,
-            "pass_p_at_50": pass_p50,
-            "pass_brier": pass_brier,
-            "pass_ece": pass_ece,
-            "corr_auc": corr_auc,
-            "corr_p_at_20": corr_p20,
-            "corr_p_at_50": corr_p50,
-            "corr_brier": corr_brier,
-            "corr_ece": corr_ece,
-            "recommended_corr_threshold": corr_cal["recommended_corr_threshold"],
-            "corr_calibration": corr_cal,
+            "train_rows": int(art["chronological_split"]["train"]),
+            "val_rows": int(art["chronological_split"]["val"]),
+            "corr_model_conditional": _eff_corr_cond,
+            "corr_train_rows": int(_eff_corr_split["train"]),
+            "corr_val_rows": int(_eff_corr_split["val"]),
+            "pass_pos_rate_val": round(float(np.mean(yp_va)), 4) if _use_pass_new else _prev_m.get("pass_pos_rate_val", 0.0),
+            "corr_pos_rate_val": corr_pos_val if _use_corr_new else _prev_m.get("corr_pos_rate_val", 0.0),
+            "pass_auc": _eff_pass_auc,
+            "pass_p_at_20": _eff_pass_p20,
+            "pass_p_at_50": _eff_pass_p50,
+            "pass_brier": _eff_pass_brier,
+            "pass_ece": _eff_pass_ece,
+            "corr_auc": _eff_corr_auc,
+            "corr_p_at_20": _eff_corr_p20,
+            "corr_p_at_50": _eff_corr_p50,
+            "corr_brier": _eff_corr_brier,
+            "corr_ece": _eff_corr_ece,
+            "oof_corr_auc": _eff_oof_c_auc,
+            "oof_corr_brier": _eff_oof_c_brier,
+            "oof_corr_ece": _eff_oof_c_ece,
+            "recommended_corr_threshold": _eff_corr_thr,
+            "corr_calibration": _eff_corr_cal,
+            "calibrator_kind": str((_eff_corr_cal or {}).get("calibrator_kind") or (corr_calibrator.get("kind") if isinstance(corr_calibrator, dict) else "")),
+            "pass_saved": bool(pass_accept),
+            "corr_saved": bool(corr_accept),
             "regional_metrics": {
-                "pass": pass_reg_metrics,
-                "corr": corr_reg_metrics,
+                "pass": pass_reg_metrics if _use_pass_new else (_prev_m.get("regional_metrics") or {}).get("pass", {}),
+                "corr": _eff_corr_reg_m,
             },
-            "top_features_pass": pass_imp,
-            "top_features_corr": corr_imp,
+            "regional_delay_metrics": _eff_corr_rd_m,
+            "top_features_pass": pass_imp if _use_pass_new else _prev_m.get("top_features_pass", []),
+            "top_features_corr": corr_imp if _use_corr_new else _prev_m.get("top_features_corr", []),
         }
         model_path.with_suffix(".json").write_text(_json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         saved = True
@@ -2144,6 +2436,9 @@ def train_brain_surrogate_models(
     return {
         "ok": True,
         "saved": saved,
+        "pass_saved": bool(pass_accept),
+        "corr_saved": bool(corr_accept),
+        "calibrator_kind": str((corr_cal or {}).get("calibrator_kind") or (corr_calibrator.get("kind") if isinstance(corr_calibrator, dict) else "")),
         "model_path": str(model_path) if saved else "",
         "total_rows": int(len(X_arr)),
         "train_rows": int(cut),
@@ -2162,6 +2457,9 @@ def train_brain_surrogate_models(
         "corr_p_at_50": corr_p50,
         "corr_brier": corr_brier,
         "corr_ece": corr_ece,
+        "oof_corr_auc": oof_corr_auc,
+        "oof_corr_brier": oof_corr_brier,
+        "oof_corr_ece": oof_corr_ece,
         "corr_pos_rate_val": corr_pos_val,
         "recommended_corr_threshold": corr_cal["recommended_corr_threshold"],
         "val_corr_recall": corr_cal["val_corr_recall"],
@@ -2171,6 +2469,7 @@ def train_brain_surrogate_models(
             "pass": pass_reg_metrics,
             "corr": corr_reg_metrics,
         },
+        "regional_delay_metrics": corr_rd_metrics,
         "top_features_pass": pass_imp,
         "top_features_corr": corr_imp,
     }
@@ -2305,6 +2604,28 @@ def score_alpha_with_surrogate(
                 _all_t_s = {t for t in _SURROGATE_TOKEN_RE.findall(str(expression or "").lower()) if t not in stop_toks and len(t) >= 3}
                 _npv_s = _all_t_s - _SURROGATE_RAW_PV
                 f_map["non_pv_density"] = float(len(_npv_s)) / max(1.0, float(len(_all_t_s)))
+            if "core_sig_corr_rate_tr" in corr_cols or "core_sig_cnt_log1p" in corr_cols:
+                _cs_s = _surrogate_core_signature(expression)
+                _cs_k = f"{reg_u}|{_cs_s}"
+                _cs_cnt_v = float((crs.get("cs_a") or {}).get(_cs_k, 0.0))
+                f_map["core_sig_corr_rate_tr"] = (float((crs.get("cs_f") or {}).get(_cs_k, 0.0)) + 5.0 * rr_c) / (_cs_cnt_v + 5.0)
+                f_map["core_sig_cnt_log1p"] = float(math.log1p(_cs_cnt_v))
+            if "rd_7d_corr_rate_tr" in corr_cols:
+                _di_rd = int(delay if delay is not None else 1)
+                _rd_k = f"{reg_u}|{_di_rd}"
+                _rd_base_s = (float((crs.get("rd_f") or {}).get(_rd_k, 0.0)) + 10.0 * rr_c) / (float((crs.get("rd_a") or {}).get(_rd_k, 0.0)) + 10.0)
+                _rd7_fm = crs.get("rd7_f")
+                _rd7_am = crs.get("rd7_a")
+                if isinstance(_rd7_fm, dict) and isinstance(_rd7_am, dict):
+                    f_map["rd_7d_corr_rate_tr"] = (float(_rd7_fm.get(_rd_k, 0.0)) + 8.0 * _rd_base_s) / (float(_rd7_am.get(_rd_k, 0.0)) + 8.0)
+                else:
+                    f_map["rd_7d_corr_rate_tr"] = _rd_base_s
+            if "has_outer_ortho_ast" in corr_cols:
+                try:
+                    from worldquant_brain.corr_immune import has_outer_orthogonalization_ast as _ho_inf
+                    f_map["has_outer_ortho_ast"] = 1.0 if _ho_inf(expression) else 0.0
+                except Exception:
+                    f_map["has_outer_ortho_ast"] = 0.0
         vec_pass = np.array([[float(f_map.get(c, 0.0)) for c in pass_cols]], dtype=np.float64)
         vec_corr = np.array([[float(f_map.get(c, 0.0)) for c in corr_cols]], dtype=np.float64)
         p_pass = float(art["pass_model"].predict_proba(vec_pass)[0, 1]) if art.get("pass_model") is not None else 0.5
@@ -2317,6 +2638,22 @@ def score_alpha_with_surrogate(
                 _temp = max(0.25, float(_cal_obj.get("temperature") or 1.0))
                 _lv = float(np.log(_ep / (1.0 - _ep)))
                 p_corr = float(1.0 / (1.0 + np.exp(-_lv / _temp)))
+            elif _kind == "beta":
+                _ep = min(max(p_corr, 1e-6), 1.0 - 1e-6)
+                _ba = max(0.05, float(_cal_obj.get("a", 1.0)))
+                _bb = max(0.05, float(_cal_obj.get("b", 1.0)))
+                _bc = float(_cal_obj.get("c", 0.0))
+                _zv = max(-30.0, min(30.0, _ba * math.log(_ep) - _bb * math.log(1.0 - _ep) + _bc))
+                p_corr = float(1.0 / (1.0 + math.exp(-_zv)))
+            elif _kind == "isotonic_beta" and _cal_obj.get("iso_model") is not None:
+                _ep = min(max(p_corr, 1e-6), 1.0 - 1e-6)
+                _p_iso_i = float(_cal_obj["iso_model"].predict([_ep])[0])
+                _ba = max(0.05, float(_cal_obj.get("a", 1.0)))
+                _bb = max(0.05, float(_cal_obj.get("b", 1.0)))
+                _bc = float(_cal_obj.get("c", 0.0))
+                _zv = max(-30.0, min(30.0, _ba * math.log(_ep) - _bb * math.log(1.0 - _ep) + _bc))
+                _p_b_i = float(1.0 / (1.0 + math.exp(-_zv)))
+                p_corr = 0.80 * _p_iso_i + 0.20 * _p_b_i
             elif _kind == "isotonic" and _cal_obj.get("model") is not None:
                 p_corr = float(_cal_obj["model"].predict([p_corr])[0])
             elif _kind == "platt" and _cal_obj.get("model") is not None:
@@ -2339,8 +2676,8 @@ def score_alpha_with_surrogate(
             try:
                 if float(_glob_ece) > 0.25:
                     _corr_gate_trusted = False
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _exc_l2679:
+                _logger.debug("Suppressed %s at local_alpha_prescreener.py:2679: %s", type(_exc_l2679).__name__, _exc_l2679)
         if isinstance(_reg_m, dict):
             _rn = int(_reg_m.get("n") or 0)
             _rauc = _reg_m.get("auc")

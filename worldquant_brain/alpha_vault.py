@@ -150,14 +150,14 @@ class AlphaVault:
                         missing_h = ro_conn.execute("SELECT 1 FROM alphas WHERE expression_hash IS NULL OR expression_hash = '' LIMIT 1").fetchone()
                         if not missing_h:
                             return
-            except sqlite3.Error:
-                pass
+            except sqlite3.Error as _exc_l153:
+                _logger.debug("Suppressed %s at alpha_vault.py:153: %s", type(_exc_l153).__name__, _exc_l153)
             finally:
                 if ro_conn is not None:
                     try:
                         ro_conn.close()
-                    except sqlite3.Error:
-                        pass
+                    except sqlite3.Error as _exc_l159:
+                        _logger.debug("Suppressed %s at alpha_vault.py:159: %s", type(_exc_l159).__name__, _exc_l159)
         try:
             with self._managed_conn(immediate_write=True) as conn:
                 cursor = conn.cursor()

@@ -531,20 +531,11 @@ def format_elite_list_block(brain_pending: dict[str, Any], *, limit: int = 5) ->
     mstats = brain_pending.get("miner_stats") if isinstance(brain_pending.get("miner_stats"), dict) else {}
     lfs = mstats.get("last_flush_summary") if isinstance(mstats.get("last_flush_summary"), dict) else {}
     lfs_dbg = lfs.get("debug") if isinstance(lfs.get("debug"), dict) else {}
-    if str(lfs_dbg.get("stage") or "") == "VIABLE_EMPTY" and _safe_int(lfs.get("attempted"), 0) == 0:
-        return "• ⭐ 菁英列表：0 支可送（高分候選已被相關性/門檻過濾）"
     rows = brain_pending.get("pending_alphas") if isinstance(brain_pending.get("pending_alphas"), list) else []
-    elites = [
-        r for r in rows
-        if isinstance(r, dict)
-        and not _is_corr_blocked_pending(r)
-        and _safe_float(r.get("sharpe"), 0.0) >= 1.58
-        and _safe_float(r.get("fitness"), 0.0) >= 1.00
-    ]
-    elites.sort(
-        key=lambda r: (_safe_float(r.get("score"), 0.0), _safe_float(r.get("fitness"), 0.0), _safe_float(r.get("sharpe"), 0.0)),
-        reverse=True,
-    )
+    from worldquant_brain.telemetry_contract import filter_submit_ready_elites, is_viable_empty_queue
+    if is_viable_empty_queue(str(lfs_dbg.get("stage") or ""), rows) and _safe_int(lfs.get("attempted"), 0) == 0:
+        return "• ⭐ 菁英列表：0 支可送（高分候選已被相關性/門檻過濾）"
+    elites = filter_submit_ready_elites(rows, max_abs_corr=0.68, min_sharpe=1.58, min_fitness=1.00)
     if not elites:
         return "• ⭐ 菁英列表：目前無達標可送菁英（Sharpe>=1.58 且 Fitness>=1.00）"
     diversified = interleave_candidates_by_region(elites)

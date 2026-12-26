@@ -215,10 +215,14 @@ def run_brain_feedback_cycle(
     new_rows = max(0, total_rows - prev_rows)
     model_missing = not pkl_path.is_file()
     prev_corr_auc = _safe_float(prev_meta.get("corr_auc"), 0.0)
-    corr_degraded = bool(prev_corr_auc > 0.0 and prev_corr_auc < 0.68)
+    prev_corr_ece = _safe_float(prev_meta.get("corr_ece"), 0.0) if prev_meta.get("corr_ece") is not None else 0.0
+    corr_degraded = bool((prev_corr_auc > 0.0 and prev_corr_auc < 0.68) or prev_corr_ece > 0.12)
     should_retrain = bool(total_rows >= 100 and (force_retrain or model_missing or corr_degraded or new_rows >= max(1, int(min_new_rows))))
 
     retrained = False
+    pass_saved = False
+    corr_saved = False
+    calibrator_kind = str((prev_meta.get("calibrator_kind") or (prev_meta.get("corr_calibration") or {}).get("calibrator_kind") or ""))
     model_summary = prev_meta
     train_error = ""
     if should_retrain:
@@ -226,8 +230,17 @@ def run_brain_feedback_cycle(
             res = train_brain_surrogate_models(db_path, model_dir=models_dir)
             if res.get("ok"):
                 retrained = bool(res.get("saved"))
+                pass_saved = bool(res.get("pass_saved", retrained))
+                corr_saved = bool(res.get("corr_saved", retrained))
                 if retrained:
-                    model_summary = res
+                    _persisted_meta = _read_json_dict(meta_path) if meta_path.is_file() else {}
+                    if _persisted_meta:
+                        model_summary = dict(_persisted_meta)
+                        model_summary["pass_saved"] = pass_saved
+                        model_summary["corr_saved"] = corr_saved
+                    else:
+                        model_summary = res
+                    calibrator_kind = str(model_summary.get("calibrator_kind") or (model_summary.get("corr_calibration") or {}).get("calibrator_kind") or calibrator_kind)
                 elif not model_summary:
                     model_summary = res
         except Exception as _tr_exc:
@@ -279,6 +292,9 @@ def run_brain_feedback_cycle(
     return {
         "ok": True,
         "retrained": retrained,
+        "pass_saved": pass_saved,
+        "corr_saved": corr_saved,
+        "calibrator_kind": calibrator_kind,
         "should_retrain": should_retrain,
         "total_rows": total_rows,
         "prev_rows": prev_rows,
@@ -306,6 +322,22 @@ def run_brain_feedback_cycle(
             if model_summary.get("corr_ece") is not None
             else None
         ),
+        "oof_corr_auc": (
+            round(_safe_float(model_summary.get("oof_corr_auc"), 0.0), 4)
+            if model_summary.get("oof_corr_auc") is not None
+            else None
+        ),
+        "oof_corr_brier": (
+            round(_safe_float(model_summary.get("oof_corr_brier"), 0.0), 4)
+            if model_summary.get("oof_corr_brier") is not None
+            else None
+        ),
+        "oof_corr_ece": (
+            round(_safe_float(model_summary.get("oof_corr_ece"), 0.0), 4)
+            if model_summary.get("oof_corr_ece") is not None
+            else None
+        ),
+        "corr_region_delay_metrics": dict(model_summary.get("regional_delay_metrics") or model_summary.get("corr_region_delay_metrics") or {}),
         "corr_model_conditional": bool(model_summary.get("corr_model_conditional", False)),
         "pass_p_at_20": round(_safe_float(model_summary.get("pass_p_at_20"), 0.0), 4),
         "pass_p_at_50": round(_safe_float(model_summary.get("pass_p_at_50"), 0.0), 4),
@@ -371,7 +403,7 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path, *, min_boost_prof
     active_syms: set[str] = set()
     profile_trades_by_sym: dict[str, int] = {}
     for p in profiles:
-        if isinstance(p, Mapping) and str(p.get("verdict") or "PROMOTE").strip().upper() == "PROMOTE":
+        if isinstance(p, Mapping) and str(p.get("verdict") or "PROMOTE").strip().upper() in ("PROMOTE", "PAPER_ONLY"):
             ns = _normalize_symbol(str(p.get("symbol") or ""))
             if ns:
                 active_syms.add(ns)
@@ -380,8 +412,8 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path, *, min_boost_prof
                     try:
                         tr_i = int(raw_tr)
                         profile_trades_by_sym[ns] = max(profile_trades_by_sym.get(ns, 0), tr_i)
-                    except (TypeError, ValueError):
-                        pass
+                    except (TypeError, ValueError) as _exc_l415:
+                        _logger.debug("Suppressed %s at continuous_feedback_engine.py:415: %s", type(_exc_l415).__name__, _exc_l415)
 
     rp_weights = _symbol_weights_from_risk_parity(rp_data)
     port_sharpe = _safe_float(rp_data.get("portfolio_sharpe"), 0.0)
@@ -416,6 +448,9 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path, *, min_boost_prof
                 elif net > 0.0 and pf >= 1.20 and wr >= 0.45:
                     boost = min(0.20, 0.08 + (pf - 1.20) * 0.10)
                     mult += boost
+        if daily_corr is not None and float(daily_corr) >= 0.45:
+            _corr_damp = max(0.60, 1.0 - (float(daily_corr) - 0.45) * 0.80)
+            mult *= _corr_damp
         multipliers[nsym] = round(max(_MULT_MIN, min(_MULT_MAX, mult)), 4)
 
     return {
@@ -602,7 +637,23 @@ def run_continuous_feedback_cycle(
 
             sys_db = st_dir / "system_state.db"
             if sys_db.is_file():
-                drift_rep = compute_implementation_shortfall(sys_db)
+                _ap_syms = list((payload.get("crypto") or {}).get("symbol_live_stats", {}).keys())
+                _ap_p = root / "data_persistence" / "approved_crypto_profiles.json"
+                if _ap_p.is_file():
+                    _ap_j = _read_json_dict(_ap_p)
+                    _ap_list = [
+                        str(p.get("symbol") or "").strip()
+                        for p in (_ap_j.get("profiles") or [])
+                        if isinstance(p, Mapping) and str(p.get("verdict") or "").upper() in ("PROMOTE", "PAPER_ONLY")
+                    ]
+                    if _ap_list:
+                        _ap_syms = _ap_list
+                _since_env = str(os.getenv("CRYPTO_DRIFT_SINCE_UTC", "2026-12-23T00:00:00") or "2026-12-23T00:00:00").strip()
+                drift_rep = compute_implementation_shortfall(
+                    sys_db,
+                    since_utc=_since_env or None,
+                    symbols=_ap_syms or None,
+                )
                 if drift_rep.get("ok"):
                     is_stats = drift_rep.get("implementation_shortfall") or {}
                     payload["crypto"]["execution_drift"] = {

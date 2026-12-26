@@ -134,8 +134,9 @@ try {
                 $hotCookiePath = Join-Path $localStateDir "brain_session_cookies.json"
                 if (-not (Test-Path $hotCookiePath)) { $hotCookiePath = Join-Path $localStateDir "brain_cookies.json" }
                 if (Test-Path $hotCookiePath) {
-                    $hcAge = ($nowUtc - [DateTimeOffset](Get-Item $hotCookiePath).LastWriteTimeUtc).TotalSeconds
-                    if ($hcAge -lt 14400) { $hotCookieFresh = $true }
+                    $hcMtimeUtc = [DateTimeOffset](Get-Item $hotCookiePath).LastWriteTimeUtc
+                    $hcAge = ($nowUtc - $hcMtimeUtc).TotalSeconds
+                    if ($hcAge -lt 14400 -and ($null -eq $bioDt -or $hcMtimeUtc -gt $bioDt)) { $hotCookieFresh = $true }
                 }
                 if ($bioReq -and ($bioUtcDate -eq "" -or $bioUtcDate -eq $todayUtcDate) -and (-not $hotCookieFresh)) {
                     $skipAuth = $true
@@ -245,17 +246,17 @@ try {
                     }
                 } catch {}
             }
+            $brainStatusAge = ((Get-Date) - (Get-Item $brainStatusFile).LastWriteTime).TotalSeconds
             if (-not $brainCooldownActive) {
                 try {
                     $bStatusObj = Get-Content -Path $brainStatusFile -Raw -Encoding UTF8 | ConvertFrom-Json
                     $bLastErr = [string]($bStatusObj.miner_stats.last_batch_error)
-                    if ($bLastErr -match "DAILY_SIM_LIMIT_STANDBY|AUTH_STANDBY_WAITING_RESET") {
+                    if (($bLastErr -match "DAILY_SIM_LIMIT_STANDBY|AUTH_STANDBY_WAITING_RESET") -and $brainStatusAge -lt 64800) {
                         $brainCooldownActive = $true
                     }
                 } catch {}
             }
             if (-not $brainCooldownActive) {
-                $brainStatusAge = ((Get-Date) - (Get-Item $brainStatusFile).LastWriteTime).TotalSeconds
                 $minerUptimeSec = ((Get-Date) - $activeProc.CreationDate).TotalSeconds
                 if ($brainStatusAge -gt 1800 -and $minerUptimeSec -gt 600) {
                     Write-Audit "P462_STALE_BRAIN_MINER brain_pending_status.json (age=$([int]$brainStatusAge)s > 1800s, uptime=$([int]$minerUptimeSec)s) -> recycling hung Quant_BrainMiner"
@@ -371,6 +372,7 @@ try {
         $chosenSymbols = "ETH/USDT,XRP/USDT"
         $chosenTfs = "ETH/USDT:4h,XRP/USDT:4h"
         $chosenSymProfiles = ""
+        $chosenSecProfiles = ""
         $approvedJsonPath = "$dir\data_persistence\approved_crypto_profiles.json"
         if (Test-Path $approvedJsonPath) {
             try {
@@ -431,13 +433,14 @@ try {
             if (-not $env:CRYPTO_TREND_SLEEVE_BUDGET_RATIO) { $env:CRYPTO_TREND_SLEEVE_BUDGET_RATIO = "0.75" }
             if (-not $env:CRYPTO_VT_VOL_ESTIMATOR) { $env:CRYPTO_VT_VOL_ESTIMATOR = "yz" }
             if (-not $env:CRYPTO_DPEG_PASSIVE_REPRICE_ENABLED) { $env:CRYPTO_DPEG_PASSIVE_REPRICE_ENABLED = "true" }
+            if (-not $env:CRYPTO_MULTI_SLEEVE_NETTING_ENABLED) { $env:CRYPTO_MULTI_SLEEVE_NETTING_ENABLED = "true" }
         }
         $env:PYTHONIOENCODING = "utf-8"
         $env:PYTHONUTF8 = "1"
         $botOut = Join-Path $localLogsDir "headless_crypto_bot_stdout.log"
         $botErr = Join-Path $localLogsDir "headless_crypto_bot_err.log"
         $p = Start-Process -FilePath $pyExe -ArgumentList "-B -u `"$dir\scripts\headless_crypto_bot.py`"" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $botOut -RedirectStandardError $botErr -PassThru
-        Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=$chosenProfile syms=$chosenSymbols tf=$chosenTfs sleeve=$($env:CRYPTO_TREND_SLEEVE_TESTNET_ENABLED) vol=$($env:CRYPTO_VT_VOL_ESTIMATOR) dpeg=$($env:CRYPTO_DPEG_PASSIVE_REPRICE_ENABLED)"
+        Write-Audit "STARTED headless_crypto_bot.py PID=$($p.Id) profile=$chosenProfile syms=$chosenSymbols tf=$chosenTfs sleeve=$($env:CRYPTO_TREND_SLEEVE_TESTNET_ENABLED) vol=$($env:CRYPTO_VT_VOL_ESTIMATOR) dpeg=$($env:CRYPTO_DPEG_PASSIVE_REPRICE_ENABLED) netting=$($env:CRYPTO_MULTI_SLEEVE_NETTING_ENABLED)"
     } elseif ($cryptoProcs.Count -gt 1) {
         $cryptoProcs | Select-Object -Skip 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Write-Audit "DEDUP headless_crypto_bot.py (kept oldest stable PID=$($cryptoProcs[0].ProcessId))"
@@ -588,26 +591,30 @@ if (-not $isDryRun) {
     try {
         $authLock = Join-Path $localStateDir "brain_auth_state.json.lock"
         if ((Test-Path $authLock) -and (((Get-Date) - (Get-Item $authLock).LastWriteTime).TotalMinutes -gt 30)) {
+            $minerLiveForLock = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^python' -and $_.CommandLine -match 'headless_brain_miner\.py' })
             $lockExclOk = $false
-            try {
-                $lfs = [System.IO.File]::Open($authLock, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-                $lfs.Dispose()
-                $lockExclOk = $true
-            } catch {
-                $lockExclOk = $false
+            if ($minerLiveForLock.Count -eq 0) {
+                try {
+                    $lfs = [System.IO.File]::Open($authLock, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+                    $lfs.Dispose()
+                    $lockExclOk = $true
+                } catch {
+                    $lockExclOk = $false
+                }
             }
-            if ($lockExclOk) {
+            if ($lockExclOk -and $minerLiveForLock.Count -eq 0) {
                 Remove-Item -Path $authLock -Force -ErrorAction SilentlyContinue
-                Write-Audit "CLEANED stale brain_auth_state.json.lock"
+                Write-Audit "CLEANED stale brain_auth_state.json.lock (0 live miners)"
             }
         }
-        $syncPauseLock = "C:\quant_envs\runtime\sync_pause.lock"
+        $syncPauseLock = Join-Path $localRuntimeDir "sync_pause.lock"
         if ((Test-Path $syncPauseLock) -and (((Get-Date) - (Get-Item $syncPauseLock).LastWriteTime).TotalHours -gt 2)) {
             Remove-Item -Path $syncPauseLock -Force -ErrorAction SilentlyContinue
             Write-Audit "CLEANED stale sync_pause.lock (>2h)"
         }
         $chaoBiName = ([char]0x7092) + ([char]0x5e63)
         $hbLocks = @("$dir\data_persistence\crypto_bot_heartbeat.lock", "C:\quant\$chaoBiName\data_persistence\crypto_bot_heartbeat.lock", (Join-Path $localStateDir "crypto_bot_heartbeat.lock"))
+        $cryptoLiveForLock = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^python' -and $_.CommandLine -match 'headless_crypto_bot\.py' })
         foreach ($hl in $hbLocks) {
             if (-not (Test-Path $hl)) { continue }
             $lockPid = 0
@@ -631,10 +638,22 @@ if (-not $isDryRun) {
                 $isAlive = $true
             } elseif ($lockPid -gt 0) {
                 $isAlive = $null -ne (Get-Process -Id $lockPid -ErrorAction SilentlyContinue)
+            } elseif ($cryptoLiveForLock.Count -gt 0) {
+                $isAlive = $true
             }
-            if (-not $isAlive -and (((Get-Date) - (Get-Item $hl).LastWriteTime).TotalMinutes -gt 2)) {
+            $hlExclOk = $false
+            if (-not $isAlive -and $cryptoLiveForLock.Count -eq 0) {
+                try {
+                    $hfs = [System.IO.File]::Open($hl, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+                    $hfs.Dispose()
+                    $hlExclOk = $true
+                } catch {
+                    $hlExclOk = $false
+                }
+            }
+            if (-not $isAlive -and $cryptoLiveForLock.Count -eq 0 -and $hlExclOk -and (((Get-Date) - (Get-Item $hl).LastWriteTime).TotalMinutes -gt 2)) {
                 Remove-Item -Path $hl -Force -ErrorAction SilentlyContinue
-                Write-Audit "CLEANED orphan crypto_bot_heartbeat.lock ($hl, dead PID=$lockPid)"
+                Write-Audit "CLEANED orphan crypto_bot_heartbeat.lock ($hl, dead PID=$lockPid, 0 live bots)"
             }
         }
     } catch {

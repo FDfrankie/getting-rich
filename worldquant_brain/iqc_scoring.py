@@ -6,6 +6,8 @@ trusted backend sources (never from unverified UI payloads), and this scorer NEV
 PreSubmissionGate.
 """
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import hashlib
 import json
@@ -50,8 +52,8 @@ class IQCScoringPolicy:
             try:
                 if int(delay) == 0:
                     return cls(minimum_sharpe=2.0)
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _exc_l53:
+                _logger.debug("Suppressed %s at iqc_scoring.py:53: %s", type(_exc_l53).__name__, _exc_l53)
         return cls(minimum_sharpe=1.25)
 
 

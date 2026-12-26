@@ -1,5 +1,7 @@
 """Resolve non-synced local SQLite state paths (avoiding Google Drive disk I/O locks) with safe backup."""
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import math
 import os
@@ -73,8 +75,8 @@ def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) 
         if tmp_path.exists():
             try:
                 tmp_path.unlink()
-            except OSError:
-                pass
+            except OSError as _exc_l76:
+                _logger.debug("Suppressed %s at state_paths.py:76: %s", type(_exc_l76).__name__, _exc_l76)
 
 
 _P394_STATE_PATHS_GUARD = True

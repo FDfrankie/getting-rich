@@ -563,16 +563,10 @@ class TelemetryReaderMixin:
             raw = json.loads(bf.read_text(encoding="utf-8-sig"))
         except Exception:
             return 0
-        if isinstance(raw, list):
-            cnt = len(raw)
-        elif isinstance(raw, dict):
-            cands = raw.get("candidates")
-            if isinstance(cands, list):
-                cnt = len(cands)
-            else:
-                cnt = int(raw.get("total_candidates") or raw.get("pending_count") or raw.get("count") or 0)
-        else:
-            cnt = 0
+        from worldquant_brain.telemetry_contract import extract_ai_pool_batch_items
+        _items, cnt = extract_ai_pool_batch_items(raw)
+        if cnt == 0 and isinstance(raw, dict):
+            cnt = int(raw.get("total_candidates") or raw.get("pending_count") or raw.get("count") or 0)
         cache[key] = (sig[0], sig[1], cnt)
         return cnt
 
@@ -740,12 +734,40 @@ class TelemetryReaderMixin:
                 telemetry_age_min = None
 
         _cum_totals = (pend.get("miner_stats_cumulative") or {}).get("totals") if isinstance(pend.get("miner_stats_cumulative"), dict) else {}
-        if isinstance(miner_stats, dict) and miner_stats.get("completed") is not None:
+        if isinstance(_cum_totals, dict) and _cum_totals.get("completed") is not None:
+            _cum_done = int(_safe_finite_float(_cum_totals.get("completed")) or 0)
+            _cum_acc = int(_safe_finite_float(_cum_totals.get("accepted")) or 0)
+            _cum_qf = int(_safe_finite_float(_cum_totals.get("quota_free_sims")) or 0)
+        elif isinstance(miner_stats, dict) and miner_stats.get("completed") is not None:
             _cum_done = int(_safe_finite_float(miner_stats.get("completed")) or 0)
             _cum_acc = int(_safe_finite_float(miner_stats.get("accepted")) or 0)
+            _cum_qf = int(_safe_finite_float(miner_stats.get("quota_free_sims")) or 0)
         else:
-            _cum_done = int(_safe_finite_float((_cum_totals or {}).get("completed")) or 0)
-            _cum_acc = int(_safe_finite_float((_cum_totals or {}).get("accepted")) or 0)
+            _cum_done = 0
+            _cum_acc = 0
+            _cum_qf = 0
+        _pend_list = pend.get("pending_alphas") if isinstance(pend.get("pending_alphas"), list) else []
+        _elite_cnt = 0
+        _pp_cnt = 0
+        for _pa in _pend_list:
+            if not isinstance(_pa, dict):
+                continue
+            if bool(_pa.get("corr_blocked")):
+                continue
+            _pa_corr_blk = False
+            for _ck in ("prod_correlation", "self_correlation", "local_self_correlation"):
+                _cv = _safe_finite_float(_pa.get(_ck))
+                if _cv is not None and abs(_cv) >= 0.68:
+                    _pa_corr_blk = True
+                    break
+            if _pa_corr_blk:
+                continue
+            _pa_sh = _safe_finite_float(_pa.get("sharpe")) or 0.0
+            _pa_fit = _safe_finite_float(_pa.get("fitness")) or 0.0
+            if _pa_sh >= 1.58 and _pa_fit >= 1.00:
+                _elite_cnt += 1
+            elif _pa_sh >= 1.00 and _pa_fit >= 0.50:
+                _pp_cnt += 1
         payload: dict[str, Any] = {
             "success": True,
             "tier": str(acct.get("level") or "GOLD").upper(),
@@ -784,6 +806,9 @@ class TelemetryReaderMixin:
             },
             "power_pool": {
                 "pending_count": int(_safe_finite_float(pend.get("pending_count")) or 0),
+                "consultant_elites_count": _elite_cnt,
+                "power_pool_candidates_count": _pp_cnt,
+                "quota_free_sims_total": _cum_qf,
                 "superalpha_ready_count": int(_safe_finite_float(pend.get("superalpha_ready_count")) or 0),
                 "superalpha_baskets_count": int(_safe_finite_float(pend.get("superalpha_basket_count")) or 0),
                 "consultant_reserve_count": int(_safe_finite_float(pend.get("consultant_reserve_count")) or 0),
@@ -1496,6 +1521,14 @@ class TelemetryReaderMixin:
         except Exception as exc:
             _logger.debug("get_crypto_portfolio_overview pnl read warning: %s", exc)
 
+        hb_raw: dict[str, Any] = {}
+        try:
+            hb_p = self._resolve_freshest_snapshot("crypto_bot_heartbeat.json", data_dir=dp)
+            if hb_p.is_file():
+                hb_raw = json.loads(hb_p.read_text(encoding="utf-8", errors="ignore"))
+        except Exception as exc:
+            _logger.debug("get_crypto_portfolio_overview hb read warning: %s", exc)
+
         recon = dict(pnl_st.get("reconciliation") or {})
         live_mismatches = int(recon.get("partial_fill_qty_mismatches") or 0)
         reconciled_partial_fills = int(recon.get("reconciled_partial_fills_count") or 0)
@@ -1669,6 +1702,8 @@ class TelemetryReaderMixin:
                 "exchange_window": int(recon.get("exchange_records_window") or 0),
                 "window_scope_note": str(recon.get("window_scope_note") or ""),
             },
+            "pnl_attribution": dict(pnl_st.get("pnl_attribution") or {}) if isinstance(pnl_st.get("pnl_attribution"), dict) else {},
+            "regime_allocation": dict(hb_raw.get("regime_allocation") or {}) if isinstance(hb_raw, dict) and isinstance(hb_raw.get("regime_allocation"), dict) else {},
             "updated_at_taipei": str(pnl_st.get("updated_at_taipei") or approved.get("generated_at_taipei") or ""),
         }
         with self._TELEMETRY_CACHE_LOCK:

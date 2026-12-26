@@ -189,11 +189,6 @@ def release_single_instance_lock(lock_fh: Any) -> None:
             lock_fh.close()
         except Exception as exc:
             logging.getLogger("HeadlessCryptoBot").debug("Lock close warning: %s", exc)
-        if lp_name:
-            try:
-                Path(lp_name).unlink(missing_ok=True)
-            except Exception as exc:
-                logging.getLogger("HeadlessCryptoBot").debug("Lock unlink warning: %s", exc)
 
 
 def evaluate_microstructure_entry_guard(
@@ -316,6 +311,24 @@ def build_pnl_snapshot(
     else:
         pnl_usdt = total_equity - initial_total_equity
     pnl_pct = (pnl_usdt / initial_total_equity * 100.0) if initial_total_equity > 0 else 0.0
+    _eq_agg = {"maker_fills": 0, "taker_fills": 0, "cancels": 0, "replaces": 0, "adverse_pauses": 0, "is_bps_sum": 0.0, "is_bps_count": 0}
+    for _bt_obj in (getattr(manager, "bots", None) or {}).values():
+        _eq_st = getattr(_bt_obj, "_exec_quality_stats", None)
+        if isinstance(_eq_st, dict):
+            for _ek in ("maker_fills", "taker_fills", "cancels", "replaces", "adverse_pauses", "is_bps_count"):
+                _eq_agg[_ek] += int(_eq_st.get(_ek, 0) or 0)
+            _eq_agg["is_bps_sum"] += float(_eq_st.get("is_bps_sum", 0.0) or 0.0)
+    _eq_tot = _eq_agg["maker_fills"] + _eq_agg["taker_fills"]
+    _exec_quality_snap = {
+        "maker_fills": _eq_agg["maker_fills"],
+        "taker_fills": _eq_agg["taker_fills"],
+        "maker_ratio_pct": round((_eq_agg["maker_fills"] / _eq_tot * 100.0) if _eq_tot > 0 else 0.0, 2),
+        "cancels": _eq_agg["cancels"],
+        "replaces": _eq_agg["replaces"],
+        "adverse_pauses": _eq_agg["adverse_pauses"],
+        "mean_is_bps": round((_eq_agg["is_bps_sum"] / _eq_agg["is_bps_count"]) if _eq_agg["is_bps_count"] > 0 else 0.0, 4),
+    }
+    _regime_alloc = getattr(manager, "_last_regime_allocation", None)
     return {
         "updated_at_utc": datetime.now(timezone.utc).isoformat(),
         "pid": os.getpid(),
@@ -325,6 +338,8 @@ def build_pnl_snapshot(
         "total_equity_usdt": round(total_equity, 2),
         "pnl_usdt": round(pnl_usdt, 2),
         "pnl_pct": round(pnl_pct, 4),
+        "execution_quality": _exec_quality_snap,
+        "regime_allocation": dict(_regime_alloc) if isinstance(_regime_alloc, dict) else {},
         "symbols": per_symbol,
     }
 
@@ -568,7 +583,7 @@ def _should_consume_crypto_restart_flag(proc_start_ts: float, flag_paths: list[P
                 _logger.debug("Suppressed %s at headless_crypto_bot.py:536: %s", type(_silent_exc).__name__, _silent_exc)
             if req_ts > proc_start_ts:
                 triggered = True
-            fp.unlink(missing_ok=True)
+                fp.unlink(missing_ok=True)
         except Exception as _silent_exc:
             _logger.debug("Suppressed %s at headless_crypto_bot.py:541: %s", type(_silent_exc).__name__, _silent_exc)
     return triggered
@@ -1036,15 +1051,15 @@ def _reap_unmanaged_orphan_positions(
                         _fv = float(res.get("filled") or 0.0)
                         if _fv > 0.0:
                             fill_qty = _fv
-                    except (TypeError, ValueError):
-                        pass
+                    except (TypeError, ValueError) as _exc_l1054:
+                        _logger.debug("Suppressed %s at headless_crypto_bot.py:1054: %s", type(_exc_l1054).__name__, _exc_l1054)
                 if res.get("average") or res.get("price"):
                     try:
                         _fp = float(res.get("average") or res.get("price") or 0.0)
                         if _fp > 0.0:
                             fill_px = _fp
-                    except (TypeError, ValueError):
-                        pass
+                    except (TypeError, ValueError) as _exc_l1061:
+                        _logger.debug("Suppressed %s at headless_crypto_bot.py:1061: %s", type(_exc_l1061).__name__, _exc_l1061)
                 if str(res.get("status") or "").strip().lower() in ("partially_filled", "partial"):
                     fill_status = "PARTIALLY_FILLED"
             if ex_oid and hasattr(adapter, "fetch_order"):
@@ -1266,6 +1281,7 @@ def _run_headless_crypto_loop(
 
     _export_interval = max(60.0, float(os.getenv("CRYPTO_PNL_EXPORT_INTERVAL_SEC", "300") or "300"))
     _last_export_ts = 0.0
+    _last_leg3_refresh_ts = 0.0
     _export_running = {"active": False}
     _export_lock = threading.Lock()
     _statarb_runner = None
@@ -1417,9 +1433,16 @@ def _run_headless_crypto_loop(
         if _last_export_ts == 0.0 or (now_mono - _last_export_ts) >= _export_interval:
             _last_export_ts = now_mono
             def _bg_export_pnl() -> None:
+                nonlocal _last_leg3_refresh_ts
                 try:
                     from scripts.export_crypto_pnl_to_drive import export_crypto_pnl_to_drive
                     export_crypto_pnl_to_drive()
+                    from crypto_trading.execution_drift_monitor import refresh_execution_drift_report
+                    refresh_execution_drift_report(runtime_telemetry=(last_snap or {}).get("execution_quality"))
+                    if not os.getenv("PYTEST_CURRENT_TEST") and (_last_leg3_refresh_ts == 0.0 or (time.monotonic() - _last_leg3_refresh_ts) >= 1800.0):
+                        from crypto_trading.leg3_shadow_observer import update_leg3_shadow_log
+                        update_leg3_shadow_log(BASE_DIR)
+                        _last_leg3_refresh_ts = time.monotonic()
                 except Exception as _exp_exc:
                     _emit_log(bot_logger, "warning", f"[CRYPTO_PNL_EXPORT_WARN] {_exp_exc}")
                 finally:

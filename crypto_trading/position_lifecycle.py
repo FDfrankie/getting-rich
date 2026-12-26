@@ -1,5 +1,7 @@
 """Position lifecycle state-machine mixin for CryptoTradingBot (cooldowns, stops, SL/TP/trailing)."""
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import math
 from typing import Any
@@ -17,6 +19,10 @@ class PositionLifecycleMixin:
 
     def _reset_flat_state(self) -> None:
         """Reset all position-scoped fields cleanly when position reaches FLAT."""
+        if float(getattr(self, "entry_price", 0.0) or 0.0) > 0.0:
+            self._last_known_entry_price = float(self.entry_price)
+        if str(getattr(self, "position_side", "FLAT") or "FLAT").upper() in ("LONG", "SHORT"):
+            self._last_known_position_side = str(self.position_side).upper()
         self.position = 0.0
         self.position_side = "FLAT"
         self.entry_price = 0.0
@@ -454,8 +460,8 @@ class PositionLifecycleMixin:
                 if math.isfinite(tl) and (current_price + 0.35 * atr) < tl < self.entry_price:
                     cand_sl = tl + 0.25 * atr
                     self.active_stop_loss = min(self.active_stop_loss, cand_sl) if self.active_stop_loss > 0.0 else cand_sl
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc_l461:
+            _logger.debug("Suppressed %s at position_lifecycle.py:461: %s", type(_exc_l461).__name__, _exc_l461)
 
 
 __all__ = ["PositionLifecycleMixin"]

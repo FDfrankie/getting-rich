@@ -339,3 +339,41 @@ def validate_model_manifest(
     if not _safe_sha256_match(actual_hash, expected_hash):
         return ManifestDecision(False, "ARTIFACT_HASH_MISMATCH", actual_hash, manifest)
     return ManifestDecision(True, "APPROVED", "manifest and artifact verified", manifest)
+
+
+def validate_multi_sleeve_promotion_gate(
+    metrics: dict[str, Any],
+    *,
+    min_sharpe_2x: float = 0.60,
+    max_cscv_pbo: float = 0.25,
+    max_abs_corr: float = 0.25,
+    min_dsr: float = 0.50,
+    require_testnet_only: bool = True,
+) -> dict[str, Any]:
+    reasons: list[str] = []
+    if not isinstance(metrics, dict):
+        return {"approved": False, "mode": "SHADOW_ONLY", "reasons": ["INVALID_METRICS_PAYLOAD"]}
+    try:
+        sh2 = float(metrics.get("sharpe_2x", 0.0) or 0.0)
+        pbo = float(metrics.get("cscv_pbo", 1.0) if metrics.get("cscv_pbo") is not None else 1.0)
+        corr = abs(float(metrics.get("corr_vs_trend", 1.0) if metrics.get("corr_vs_trend") is not None else 1.0))
+        dsr = float(metrics.get("dsr_2x", metrics.get("dsr", 0.0)) or 0.0)
+    except (TypeError, ValueError):
+        return {"approved": False, "mode": "SHADOW_ONLY", "reasons": ["NON_NUMERIC_METRICS"]}
+    if not (math.isfinite(sh2) and sh2 > float(min_sharpe_2x)):
+        reasons.append(f"SHARPE_2X_LOW({sh2:.3f}<={min_sharpe_2x:.2f})")
+    if not (math.isfinite(pbo) and pbo < float(max_cscv_pbo)):
+        reasons.append(f"CSCV_PBO_HIGH({pbo:.3f}>={max_cscv_pbo:.2f})")
+    if not (math.isfinite(corr) and corr < float(max_abs_corr)):
+        reasons.append(f"CORR_TOO_HIGH({corr:.3f}>={max_abs_corr:.2f})")
+    if not (math.isfinite(dsr) and dsr > float(min_dsr)):
+        reasons.append(f"DSR_LOW({dsr:.3f}<={min_dsr:.2f})")
+    if require_testnet_only and metrics.get("live_order_entry_approved") is True:
+        reasons.append("LIVE_ORDER_ENTRY_MUST_REMAIN_FALSE")
+    approved = len(reasons) == 0
+    return {
+        "approved": approved,
+        "mode": "BINANCE_TESTNET_PAPER_ONLY" if approved else "SHADOW_ONLY",
+        "live_order_entry_approved": False,
+        "reasons": reasons,
+    }

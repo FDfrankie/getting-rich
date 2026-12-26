@@ -1,4 +1,6 @@
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import argparse
 import json
@@ -223,8 +225,8 @@ def _detect_tracks(root: Path, *, now: datetime) -> list[dict[str, Any]]:
     if loc_pnl is not None and (not _already_adj) and _adj_raw != 0.0:
         try:
             loc_pnl = float(loc_pnl) + _adj_raw
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc_l226:
+            _logger.debug("Suppressed %s at auto_health_and_agy_queue.py:226: %s", type(_exc_l226).__name__, _exc_l226)
     try:
         drift = abs(float(ex_pnl) - float(loc_pnl)) if ex_pnl is not None and loc_pnl is not None else 0.0
     except (TypeError, ValueError):

@@ -143,6 +143,24 @@ def _auth_state_path(state_dir: Path) -> Path:
     return Path(raw) if raw else (state_dir / "brain_auth_state.json")
 
 
+def _is_stale_persona_notice_item(item: Mapping[str, Any]) -> bool:
+    cat = str(item.get("category") or "").strip().lower()
+    txt = str(item.get("text") or "").lower()
+    if cat in ("persona_fail", "persona_timeout", "biometrics_required", "persona_required", "persona_prompt"):
+        return True
+    return any(
+        tok in txt
+        for tok in (
+            "[brain 生物辨識到期]",
+            "[brain 4h 續期提醒]",
+            "biometrics_required",
+            "proactive_4h_ttl_pre_expiry",
+            "請於 3 分鐘內完成 persona 驗證",
+            "完成 persona 驗證",
+        )
+    )
+
+
 def _clear_stale_persona_notices(state_dir: Path) -> None:
     try:
         np = state_dir / "line_pending_notices.json"
@@ -150,16 +168,7 @@ def _clear_stale_persona_notices(state_dir: Path) -> None:
             return
         cur = _load_json_safe(np)
         items = cur.get("notices") if isinstance(cur.get("notices"), list) else []
-        kept = [
-            x
-            for x in items
-            if isinstance(x, dict)
-            and str(x.get("category") or "") not in ("persona_fail", "persona_timeout", "biometrics_required")
-            and "[brain 生物辨識到期]" not in str(x.get("text") or "").lower()
-            and "[brain 4h 續期提醒]" not in str(x.get("text") or "").lower()
-            and "biometrics_required" not in str(x.get("text") or "").lower()
-            and "proactive_4h_ttl_pre_expiry" not in str(x.get("text") or "").lower()
-        ]
+        kept = [x for x in items if isinstance(x, dict) and not _is_stale_persona_notice_item(x)]
         if len(kept) != len(items):
             _write_json_atomic(
                 np,
@@ -185,6 +194,11 @@ def _persist_session_and_clear_biometrics(sess: requests.Session, state_dir: Pat
     st["auth_429_blocked_until_utc"] = None
     st["last_signin_utc"] = datetime.now(timezone.utc).isoformat()
     st["updated_at_utc"] = st["last_signin_utc"]
+    st["last_signin_epoch"] = 0.0
+    st["signin_attempts_today"] = 0
+    st["auth_attempts_today"] = 0
+    st["last_auth_attempt_utc"] = None
+    st["last_error"] = None
     st.pop("persona_url", None)
     _write_json_atomic(auth_p, st)
     _clear_stale_persona_notices(state_dir)
@@ -557,8 +571,8 @@ def _format_last_signin(auth: dict[str, Any]) -> str:
         ep = float(auth.get("last_signin_epoch") or 0.0)
         if ep > 0.0:
             return datetime.fromtimestamp(ep, tz=TAIPEI_TZ).strftime("%Y-%m-%d %H:%M UTC+8")
-    except (TypeError, ValueError, OSError):
-        pass
+    except (TypeError, ValueError, OSError) as _exc_l574:
+        _logger.debug("Suppressed %s at line_bot_handler.py:574: %s", type(_exc_l574).__name__, _exc_l574)
     attempt = str(auth.get("last_auth_attempt_utc") or "").strip()
     return attempt[:19] if attempt else "未知"
 
@@ -1034,52 +1048,26 @@ def _filter_consultant_elites(brain_pending: dict[str, Any]) -> list[dict[str, A
         attempted_zero = int(float(lfs.get("attempted") or 0)) == 0
     except (TypeError, ValueError):
         attempted_zero = True
-    if str(lfs_dbg.get("stage") or "") == "VIABLE_EMPTY" and attempted_zero:
-        return []
     p_list = brain_pending.get("pending_alphas") if isinstance(brain_pending.get("pending_alphas"), list) else []
-    elites: list[dict[str, Any]] = []
-    for it in p_list:
-        if not isinstance(it, dict):
-            continue
-        if bool(it.get("corr_blocked")):
-            continue
-        corr_blocked = False
-        for ck in ("prod_correlation", "self_correlation", "local_self_correlation"):
-            cv = it.get(ck)
-            if cv is not None:
-                try:
-                    cvf = float(cv)
-                    if math.isfinite(cvf) and abs(cvf) >= 0.68:
-                        corr_blocked = True
-                        break
-                except (TypeError, ValueError):
-                    pass
-        if corr_blocked:
-            continue
-        try:
-            sh = float(it.get("sharpe") or 0.0)
-            ft = float(it.get("fitness") or 0.0)
-            if math.isfinite(sh) and math.isfinite(ft) and sh >= 1.58 and ft >= 1.0:
-                elites.append(it)
-        except (TypeError, ValueError):
-            continue
-    def _sort_key(row: dict[str, Any]) -> tuple[float, float, float]:
-        vals: list[float] = []
-        for k in ("score", "fitness", "sharpe"):
-            try:
-                fv = float(row.get(k) or 0.0)
-                vals.append(fv if math.isfinite(fv) else 0.0)
-            except (TypeError, ValueError):
-                vals.append(0.0)
-        return (vals[0], vals[1], vals[2])
-    elites.sort(key=_sort_key, reverse=True)
-    return elites
+    from worldquant_brain.telemetry_contract import filter_submit_ready_elites, is_viable_empty_queue
+    if is_viable_empty_queue(str(lfs_dbg.get("stage") or ""), p_list) and attempted_zero:
+        return []
+    return filter_submit_ready_elites(p_list, max_abs_corr=0.68, min_sharpe=1.58, min_fitness=1.0)
 
 
 def _append_recent_notices_preserving_overflow(msg: str, state_dir: Path, *, limit: int = 3) -> str:
     notices = pop_pending_line_notices(state_dir)
     if not notices:
         return msg
+    auth_state = _load_json_safe(_auth_state_path(state_dir))
+    has_persona_ok = any(
+        isinstance(x, dict) and (str(x.get("category") or "").lower() == "persona_ok" or "persona 驗證成功" in str(x.get("text") or "").lower())
+        for x in notices
+    )
+    if has_persona_ok or not bool(auth_state.get("biometrics_required", False)):
+        notices = [x for x in notices if isinstance(x, dict) and not _is_stale_persona_notice_item(x)]
+        if not notices:
+            return msg
     shown = notices[-limit:]
     overflow = notices[:-limit] if len(notices) > limit else []
     if overflow:
@@ -1850,16 +1838,10 @@ def _count_batch_candidates_fast(bf: Path, *, use_cache: bool = False) -> int:
         raw = json.loads(bf.read_text(encoding="utf-8-sig"))
     except Exception:
         return 0
-    if isinstance(raw, list):
-        cnt = len(raw)
-    elif isinstance(raw, dict):
-        cands = raw.get("candidates")
-        if isinstance(cands, list):
-            cnt = len(cands)
-        else:
-            cnt = int(raw.get("total_candidates") or raw.get("pending_count") or raw.get("count") or 0)
-    else:
-        cnt = 0
+    from worldquant_brain.telemetry_contract import extract_ai_pool_batch_items
+    _items, cnt = extract_ai_pool_batch_items(raw)
+    if cnt == 0 and isinstance(raw, dict):
+        cnt = int(raw.get("total_candidates") or raw.get("pending_count") or raw.get("count") or 0)
     if use_cache:
         _MASTER_POOL_COUNT_CACHE[cache_k] = (sig[0], sig[1], cnt)
     return cnt
@@ -1936,11 +1918,25 @@ def _load_cloud_ai_pool_summary(
                 active_non_master_total += _count_batch_candidates_fast(bf, use_cache=False)
 
     dispatched_since_master = 0
-    db_candidates: list[Path] = []
-    if state_dir is not None:
-        db_candidates.append(state_dir / "alpha_vault.db")
-    db_candidates.append(root / "data_persistence" / "alpha_vault.db")
-    db_path = next((p for p in db_candidates if p.is_file()), None)
+    db_path: Path | None = None
+    try:
+        from data_persistence.state_paths import resolve_sqlite_path
+        cand_db = resolve_sqlite_path(
+            "ALPHA_VAULT_DB_PATH",
+            "alpha_vault.db",
+            root / "data_persistence" / "alpha_vault.db",
+            local_state_dir=state_dir,
+        )
+        if cand_db and Path(cand_db).is_file():
+            db_path = Path(cand_db)
+    except Exception:
+        db_path = None
+    if db_path is None:
+        db_candidates: list[Path] = []
+        if state_dir is not None:
+            db_candidates.append(state_dir / "alpha_vault.db")
+        db_candidates.append(root / "data_persistence" / "alpha_vault.db")
+        db_path = next((p for p in db_candidates if p.is_file()), None)
     if db_path is not None:
         conn = None
         try:
@@ -1950,26 +1946,34 @@ def _load_cloud_ai_pool_summary(
             ).fetchone()
             if has_tbl:
                 row_tot = conn.execute("SELECT COUNT(*) FROM ai_tuned_ingest_history").fetchone()
-                row_win = conn.execute(
-                    "SELECT COUNT(*) FROM ai_tuned_ingest_history WHERE ingested_at >= ?",
-                    (win_start_utc_iso,),
-                ).fetchone()
                 out["total_dispatched"] = int(row_tot[0] or 0) if row_tot else 0
-                out["window_dispatched"] = int(row_win[0] or 0) if row_win else 0
-                if master_mtime_utc_iso is not None:
-                    row_m = conn.execute(
-                        "SELECT COUNT(*) FROM ai_tuned_ingest_history WHERE ingested_at >= ?",
-                        (master_mtime_utc_iso,),
-                    ).fetchone()
-                    dispatched_since_master = int(row_m[0] or 0) if row_m else 0
+                win_start_dt = datetime.fromisoformat(win_start_utc_iso.replace("Z", "+00:00")).astimezone(timezone.utc)
+                master_dt = datetime.fromisoformat(master_mtime_utc_iso.replace("Z", "+00:00")).astimezone(timezone.utc) if master_mtime_utc_iso else None
+                for (raw_ts,) in conn.execute("SELECT ingested_at FROM ai_tuned_ingest_history WHERE ingested_at IS NOT NULL").fetchall():
+                    try:
+                        s_ts = str(raw_ts).strip()
+                        if s_ts.endswith("Z"):
+                            s_ts = s_ts[:-1] + "+00:00"
+                        dt_row = datetime.fromisoformat(s_ts)
+                        if dt_row.tzinfo is None:
+                            dt_row = dt_row.replace(tzinfo=timezone.utc)
+                        else:
+                            dt_row = dt_row.astimezone(timezone.utc)
+                        if dt_row >= win_start_dt:
+                            out["window_dispatched"] += 1
+                        if master_dt is not None and dt_row >= master_dt:
+                            dispatched_since_master += 1
+                    except Exception:
+                        continue
         except Exception as _srm_exc:
-            _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 1812, _srm_exc)
+            out["db_error"] = f"{type(_srm_exc).__name__}: {str(_srm_exc)[:120]}"
+            _logger.warning("_load_cloud_ai_pool_summary DB read error on %s: %s", db_path, _srm_exc)
         finally:
             if conn is not None:
                 try:
                     conn.close()
                 except Exception as _srm_exc:
-                    _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 1818, _srm_exc)
+                    _logger.debug("Suppressed %s at line_bot_handler.py close: %s", type(_srm_exc).__name__, _srm_exc)
 
     if out["master_total"] > 0:
         out["master_pending"] = max(0, out["master_total"] + active_non_master_total - dispatched_since_master)
@@ -2108,6 +2112,16 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
                 f"• Crypto 已實現損益：{_sq_pnl_e:+.2f} USDT"
                 f"（勝率 {sq.get('win_rate_pct', 0.0)}% / {sq.get('total_closes', 0)} 筆｜手續費 {_num_or(sq.get('total_fees_usdt'), 0.0):.2f}）"
             )
+    _pa = crypto_st.get("pnl_attribution") if isinstance(crypto_st, dict) else {}
+    if isinstance(_pa, dict) and _pa.get("ok") and isinstance(_pa.get("cumulative"), dict):
+        _cf = _pa["cumulative"].get("factors") or {}
+        crypto_pnl_block += (
+            f"\n• Crypto 歸因：Beta {_num_or(_cf.get('directional_beta_pnl_usdt'), 0.0):+.2f}"
+            f" / Alpha {_num_or(_cf.get('cross_sectional_alpha_pnl_usdt'), 0.0):+.2f}"
+            f" / 資費 {_num_or(_cf.get('funding_carry_pnl_usdt'), 0.0):+.2f}"
+            f" / 手續費 {_num_or(_cf.get('fee_drag_pnl_usdt'), 0.0):+.2f}"
+            f" / 滑點 {_num_or(_cf.get('implementation_shortfall_pnl_usdt'), 0.0):+.2f} USDT"
+        )
 
     brain_earn = fetch_brain_earnings_summary(state_dir=state_dir, allow_network=(state_dir is not None))
     earn_block = "\n".join(_format_brain_earnings_lines(brain_earn))
@@ -2372,6 +2386,14 @@ def handle_line_text_command(
         if include_pending and out_msgs and len(out_msgs) < 5:
             try:
                 pending = pop_pending_line_notices(sdir)
+                if pending:
+                    auth_state = _load_json_safe(_auth_state_path(sdir))
+                    has_persona_ok = any(
+                        isinstance(x, dict) and (str(x.get("category") or "").lower() == "persona_ok" or "persona 驗證成功" in str(x.get("text") or "").lower())
+                        for x in pending
+                    )
+                    if has_persona_ok or not bool(auth_state.get("biometrics_required", False)):
+                        pending = [x for x in pending if isinstance(x, dict) and not _is_stale_persona_notice_item(x)]
                 if pending:
                     summary_lines = ["🔔 背景任務執行結果（免額度回覆）："]
                     for it in pending:

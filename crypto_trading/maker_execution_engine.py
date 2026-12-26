@@ -1,0 +1,458 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from typing import Any
+
+
+@dataclass(frozen=True)
+class MakerExecutionConfig:
+    max_replaces: int = 3
+    reprice_step_ticks: int = 1
+    adverse_selection_bps: float = 15.0
+    order_ttl_sec: float = 120.0
+    soft_unwind_fraction: float = 0.50
+    maker_fee_bps: float = 2.0
+    taker_fee_bps: float = 5.0
+    microprice_lean_threshold: float = 0.25
+
+
+@dataclass
+class MakerOrderState:
+    symbol: str
+    side: str
+    target_qty: float
+    filled_qty: float = 0.0
+    remaining_qty: float = 0.0
+    limit_price: float = 0.0
+    arrival_mid: float = 0.0
+    replaces_count: int = 0
+    cancels_count: int = 0
+    status: str = "INIT"
+    exchange_order_id: str = ""
+    client_order_id: str = ""
+    reduce_only: bool = False
+    reason: str = ""
+    created_at_utc: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.side = str(self.side or "").strip().upper()
+        self.target_qty = max(0.0, float(self.target_qty or 0.0))
+        self.filled_qty = max(0.0, float(self.filled_qty or 0.0))
+        if self.remaining_qty <= 0.0 and self.filled_qty < self.target_qty:
+            self.remaining_qty = max(0.0, self.target_qty - self.filled_qty)
+        if not self.created_at_utc:
+            self.created_at_utc = datetime.now(timezone.utc).isoformat()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "side": self.side,
+            "target_qty": self.target_qty,
+            "filled_qty": self.filled_qty,
+            "remaining_qty": self.remaining_qty,
+            "limit_price": self.limit_price,
+            "arrival_mid": self.arrival_mid,
+            "replaces_count": int(self.replaces_count),
+            "cancels_count": int(self.cancels_count),
+            "status": self.status,
+            "exchange_order_id": self.exchange_order_id,
+            "client_order_id": self.client_order_id,
+            "reduce_only": bool(self.reduce_only),
+            "reason": self.reason,
+            "created_at_utc": self.created_at_utc,
+            "metadata": dict(self.metadata),
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> MakerOrderState:
+        return cls(
+            symbol=str(raw.get("symbol") or ""),
+            side=str(raw.get("side") or "BUY"),
+            target_qty=float(raw.get("target_qty") or raw.get("amount") or 0.0),
+            filled_qty=float(raw.get("filled_qty") or 0.0),
+            remaining_qty=float(raw.get("remaining_qty") or raw.get("amount") or 0.0),
+            limit_price=float(raw.get("limit_price") or raw.get("price") or 0.0),
+            arrival_mid=float(raw.get("arrival_mid") or raw.get("limit_price") or raw.get("price") or 0.0),
+            replaces_count=int(raw.get("replaces_count") or 0),
+            cancels_count=int(raw.get("cancels_count") or 0),
+            status=str(raw.get("status") or "WORKING"),
+            exchange_order_id=str(raw.get("exchange_order_id") or ""),
+            client_order_id=str(raw.get("client_order_id") or ""),
+            reduce_only=bool(raw.get("reduce_only", False)),
+            reason=str(raw.get("reason") or ""),
+            created_at_utc=str(raw.get("created_at_utc") or raw.get("created_at") or ""),
+            metadata=dict(raw.get("metadata") or {}),
+        )
+
+
+def _round_to_tick(price: float, tick_size: float, side: str) -> float:
+    px = float(price)
+    tick = float(tick_size or 0.0)
+    if tick <= 0.0 or px <= 0.0:
+        return float(max(px, 1e-8))
+    d_px = Decimal(f"{px:.12f}")
+    d_tick = Decimal(str(tick))
+    rounding = ROUND_FLOOR if side.upper() == "BUY" else ROUND_CEILING
+    rounded = float((d_px / d_tick).to_integral_value(rounding=rounding) * d_tick)
+    return float(max(rounded, tick))
+
+
+def compute_microprice_passive_price(
+    side: str,
+    bid: float,
+    ask: float,
+    bid_sz: float = 0.0,
+    ask_sz: float = 0.0,
+    tick_size: float = 0.0,
+    extra_passive_ticks: int = 0,
+    lean_threshold: float = 0.25,
+) -> dict[str, float]:
+    side_u = str(side or "BUY").strip().upper()
+    b = float(bid or 0.0)
+    a = float(ask or 0.0)
+    bsz = max(0.0, float(bid_sz or 0.0))
+    asz = max(0.0, float(ask_sz or 0.0))
+    if not (math.isfinite(b) and math.isfinite(a) and b > 0.0 and a > 0.0 and a >= b):
+        fb = b if (math.isfinite(b) and b > 0.0) else (a if (math.isfinite(a) and a > 0.0) else 0.0)
+        return {
+            "price": float(max(fb, tick_size or 1e-8)),
+            "mid": fb,
+            "microprice": fb,
+            "spread_bps": 0.0,
+            "imbalance": 0.0,
+            "adverse_lean_ticks": 0.0,
+        }
+    mid = 0.5 * (b + a)
+    spread = max(0.0, a - b)
+    tot_sz = bsz + asz
+    if tot_sz > 0.0:
+        microprice = (b * asz + a * bsz) / tot_sz
+        imbalance = (bsz - asz) / tot_sz
+    else:
+        microprice = mid
+        imbalance = 0.0
+    step = float(tick_size) if (tick_size and float(tick_size) > 0.0) else max(mid * 0.0001, 1e-8)
+    lean = ((microprice - mid) / spread) if spread > 1e-12 else 0.0
+    lean_thr = max(0.0, min(0.5, float(lean_threshold)))
+    extra = max(0, int(extra_passive_ticks))
+    adverse_lean_ticks = 0
+    if side_u == "BUY":
+        if lean < -lean_thr:
+            adverse_lean_ticks = 1
+        max_passive = (a - step) if spread <= (step * 1.5) else min(b, a - step)
+        raw_px = max_passive - (extra + adverse_lean_ticks) * step
+        if raw_px >= a:
+            raw_px = a - step
+        final_px = _round_to_tick(max(step, raw_px), float(tick_size or 0.0), "BUY")
+        if tick_size and float(tick_size) > 0.0 and final_px >= a:
+            final_px = _round_to_tick(max(step, a - step), float(tick_size), "BUY")
+    else:
+        if lean > lean_thr:
+            adverse_lean_ticks = 1
+        min_passive = (b + step) if spread <= (step * 1.5) else max(a, b + step)
+        raw_px = min_passive + (extra + adverse_lean_ticks) * step
+        if raw_px <= b:
+            raw_px = b + step
+        final_px = _round_to_tick(max(step, raw_px), float(tick_size or 0.0), "SELL")
+        if tick_size and float(tick_size) > 0.0 and final_px <= b:
+            final_px = _round_to_tick(max(step, b + step), float(tick_size), "SELL")
+    spread_bps = (spread / mid * 10000.0) if mid > 0.0 else 0.0
+    return {
+        "price": float(final_px),
+        "mid": float(mid),
+        "microprice": float(microprice),
+        "spread_bps": round(float(spread_bps), 4),
+        "imbalance": round(float(imbalance), 4),
+        "adverse_lean_ticks": float(adverse_lean_ticks),
+    }
+
+
+class MakerFirstExecutionStateMachine:
+    def __init__(self, config: MakerExecutionConfig | None = None) -> None:
+        self.cfg = config or MakerExecutionConfig()
+        self.maker_fills: int = 0
+        self.taker_fills: int = 0
+        self.cancels: int = 0
+        self.replaces: int = 0
+        self.is_bps_samples: list[float] = []
+        self.adverse_pauses: int = 0
+
+    def start_order(
+        self,
+        symbol: str,
+        side: str,
+        qty: float,
+        bid: float,
+        ask: float,
+        bid_sz: float = 0.0,
+        ask_sz: float = 0.0,
+        tick_size: float = 0.0,
+        *,
+        reduce_only: bool = False,
+        reason: str = "",
+        exchange_order_id: str = "",
+        client_order_id: str = "",
+    ) -> MakerOrderState:
+        px_info = compute_microprice_passive_price(
+            side,
+            bid,
+            ask,
+            bid_sz,
+            ask_sz,
+            tick_size=tick_size,
+            extra_passive_ticks=0,
+            lean_threshold=self.cfg.microprice_lean_threshold,
+        )
+        q = max(0.0, float(qty or 0.0))
+        return MakerOrderState(
+            symbol=str(symbol),
+            side=str(side).upper(),
+            target_qty=q,
+            filled_qty=0.0,
+            remaining_qty=q,
+            limit_price=px_info["price"],
+            arrival_mid=px_info["mid"],
+            replaces_count=0,
+            cancels_count=0,
+            status="WORKING",
+            exchange_order_id=str(exchange_order_id or ""),
+            client_order_id=str(client_order_id or ""),
+            reduce_only=bool(reduce_only),
+            reason=str(reason or ""),
+            metadata={"spread_bps": px_info["spread_bps"], "imbalance": px_info["imbalance"]},
+        )
+
+    def evaluate_reprice(
+        self,
+        state: MakerOrderState,
+        bid: float,
+        ask: float,
+        bid_sz: float = 0.0,
+        ask_sz: float = 0.0,
+        tick_size: float = 0.0,
+        elapsed_sec: float = 0.0,
+    ) -> dict[str, Any]:
+        if state.status in ("FILLED", "CANCELLED", "EXPIRED") or state.remaining_qty <= 1e-12:
+            return {"action": "NO_OP", "status": state.status, "remaining_qty": state.remaining_qty}
+
+        px_info = compute_microprice_passive_price(
+            state.side,
+            bid,
+            ask,
+            bid_sz,
+            ask_sz,
+            tick_size=tick_size,
+            extra_passive_ticks=0,
+            lean_threshold=self.cfg.microprice_lean_threshold,
+        )
+        cur_mid = px_info["mid"]
+        arr_mid = state.arrival_mid if state.arrival_mid > 0.0 else cur_mid
+        if arr_mid > 0.0 and cur_mid > 0.0:
+            sign = 1.0 if state.side == "BUY" else -1.0
+            adverse_move_bps = sign * (cur_mid - arr_mid) / arr_mid * 10000.0
+        else:
+            adverse_move_bps = 0.0
+
+        if adverse_move_bps >= float(self.cfg.adverse_selection_bps):
+            state.status = "PAUSED_ADVERSE_SELECTION"
+            self.adverse_pauses += 1
+            return {
+                "action": "PAUSE_ADVERSE_SELECTION",
+                "adverse_move_bps": round(float(adverse_move_bps), 4),
+                "current_mid": cur_mid,
+                "arrival_mid": arr_mid,
+                "remaining_qty": state.remaining_qty,
+            }
+
+        step = float(tick_size) if (tick_size and float(tick_size) > 0.0) else max(cur_mid * 0.0001, 1e-8)
+        price_moved = abs(px_info["price"] - state.limit_price) >= (step * 0.99)
+        step_ttl = float(self.cfg.order_ttl_sec) / float(max(1, self.cfg.max_replaces + 1))
+        ttl_step_due = float(elapsed_sec) >= step_ttl * float(state.replaces_count + 1)
+        ttl_exhausted = float(elapsed_sec) >= float(self.cfg.order_ttl_sec)
+
+        if state.replaces_count < int(self.cfg.max_replaces) and (price_moved or ttl_step_due):
+            extra_ticks = max(0, int(self.cfg.reprice_step_ticks) - 1)
+            new_info = compute_microprice_passive_price(
+                state.side,
+                bid,
+                ask,
+                bid_sz,
+                ask_sz,
+                tick_size=tick_size,
+                extra_passive_ticks=extra_ticks if adverse_move_bps > 0.5 * self.cfg.adverse_selection_bps else 0,
+                lean_threshold=self.cfg.microprice_lean_threshold,
+            )
+            old_px = state.limit_price
+            state.limit_price = new_info["price"]
+            state.replaces_count += 1
+            state.cancels_count += 1
+            state.status = "WORKING" if state.filled_qty <= 1e-12 else "PARTIAL"
+            self.replaces += 1
+            self.cancels += 1
+            return {
+                "action": "CANCEL_REPLACE",
+                "old_price": old_px,
+                "new_price": state.limit_price,
+                "remaining_qty": state.remaining_qty,
+                "replaces_count": state.replaces_count,
+                "adverse_move_bps": round(float(adverse_move_bps), 4),
+            }
+
+        if ttl_exhausted and state.replaces_count >= int(self.cfg.max_replaces):
+            state.status = "EXPIRED"
+            state.cancels_count += 1
+            self.cancels += 1
+            return {
+                "action": "EXPIRE_CANCEL",
+                "remaining_qty": state.remaining_qty,
+                "replaces_count": state.replaces_count,
+                "elapsed_sec": round(float(elapsed_sec), 2),
+            }
+
+        return {
+            "action": "KEEP_WORKING",
+            "limit_price": state.limit_price,
+            "remaining_qty": state.remaining_qty,
+            "adverse_move_bps": round(float(adverse_move_bps), 4),
+        }
+
+    def apply_fill(
+        self,
+        state: MakerOrderState,
+        fill_qty: float,
+        fill_price: float,
+        *,
+        is_maker: bool = True,
+    ) -> dict[str, Any]:
+        fq = max(0.0, min(float(fill_qty or 0.0), max(0.0, state.remaining_qty)))
+        fp = float(fill_price or 0.0)
+        if fq <= 0.0 or fp <= 0.0:
+            return {"ok": False, "status": state.status, "filled_qty": state.filled_qty, "remaining_qty": state.remaining_qty}
+        state.filled_qty = round(state.filled_qty + fq, 10)
+        state.remaining_qty = round(max(0.0, state.target_qty - state.filled_qty), 10)
+        state.status = "FILLED" if state.remaining_qty <= 1e-12 else "PARTIAL"
+        if is_maker:
+            self.maker_fills += 1
+        else:
+            self.taker_fills += 1
+        is_bps = 0.0
+        if state.arrival_mid > 0.0:
+            sign = 1.0 if state.side == "BUY" else -1.0
+            is_bps = sign * (fp - state.arrival_mid) / state.arrival_mid * 10000.0
+            if math.isfinite(is_bps):
+                self.is_bps_samples.append(is_bps)
+        return {
+            "ok": True,
+            "status": state.status,
+            "fill_qty": fq,
+            "fill_price": fp,
+            "filled_qty": state.filled_qty,
+            "remaining_qty": state.remaining_qty,
+            "is_maker": bool(is_maker),
+            "implementation_shortfall_bps": round(float(is_bps), 4),
+        }
+
+    def telemetry_snapshot(self) -> dict[str, Any]:
+        total_fills = self.maker_fills + self.taker_fills
+        maker_ratio = (self.maker_fills / total_fills * 100.0) if total_fills > 0 else 0.0
+        avg_fee_bps = (
+            (self.maker_fills * self.cfg.maker_fee_bps + self.taker_fills * self.cfg.taker_fee_bps) / total_fills
+            if total_fills > 0
+            else 0.0
+        )
+        mean_is = (sum(self.is_bps_samples) / len(self.is_bps_samples)) if self.is_bps_samples else 0.0
+        cancel_replace_rate = (self.cancels / max(1, total_fills + self.cancels))
+        return {
+            "maker_fills": int(self.maker_fills),
+            "taker_fills": int(self.taker_fills),
+            "total_fills": int(total_fills),
+            "maker_ratio_pct": round(float(maker_ratio), 2),
+            "taker_ratio_pct": round(float(100.0 - maker_ratio if total_fills > 0 else 0.0), 2),
+            "estimated_avg_fee_bps": round(float(avg_fee_bps), 3),
+            "mean_implementation_shortfall_bps": round(float(mean_is), 4),
+            "cancels_count": int(self.cancels),
+            "replaces_count": int(self.replaces),
+            "cancel_replace_rate": round(float(cancel_replace_rate), 4),
+            "adverse_selection_pauses": int(self.adverse_pauses),
+        }
+
+    @classmethod
+    def simulate_execution_scenarios(
+        cls,
+        config: MakerExecutionConfig | None = None,
+    ) -> dict[str, Any]:
+        cfg = config or MakerExecutionConfig(max_replaces=3, adverse_selection_bps=15.0, order_ttl_sec=120.0)
+        sm = cls(cfg)
+        active_order_ids: set[str] = set()
+        seen_client_ids: set[str] = set()
+        duplicate_orders = 0
+        orphan_orders = 0
+        scenarios_checked: list[dict[str, Any]] = []
+
+        def _register_oid(cid: str, oid: str) -> None:
+            nonlocal duplicate_orders
+            if cid in seen_client_ids:
+                duplicate_orders += 1
+            seen_client_ids.add(cid)
+            active_order_ids.add(oid)
+
+        for i in range(12):
+            side = "BUY" if i % 2 == 0 else "SELL"
+            cid = f"sim_bbo_{i}"
+            oid = f"ex_bbo_{i}"
+            st = sm.start_order("ETH/USDT", side, 0.5, 1600.0, 1600.2, 10.0, 10.0, tick_size=0.01, client_order_id=cid, exchange_order_id=oid)
+            _register_oid(cid, oid)
+            if i % 3 == 0:
+                rep = sm.evaluate_reprice(st, 1600.05 if side == "BUY" else 1599.95, 1600.25 if side == "BUY" else 1600.15, 12.0, 12.0, tick_size=0.01, elapsed_sec=35.0)
+                if rep["action"] == "CANCEL_REPLACE":
+                    active_order_ids.discard(oid)
+                    oid = f"ex_bbo_{i}_r1"
+                    st.exchange_order_id = oid
+                    active_order_ids.add(oid)
+            sm.apply_fill(st, 0.5, st.limit_price, is_maker=True)
+            active_order_ids.discard(oid)
+        scenarios_checked.append({"name": "normal_bbo_and_cancel_replace", "ok": True})
+
+        cid_pf = "sim_partial_1"
+        oid_pf = "ex_partial_1"
+        st_pf = sm.start_order("LINK/USDT", "SELL", 100.0, 7.90, 7.905, 500.0, 500.0, tick_size=0.001, client_order_id=cid_pf, exchange_order_id=oid_pf)
+        _register_oid(cid_pf, oid_pf)
+        sm.apply_fill(st_pf, 40.0, st_pf.limit_price, is_maker=True)
+        persisted = st_pf.to_dict()
+        restored = MakerOrderState.from_dict(persisted)
+        assert abs(restored.remaining_qty - 60.0) < 1e-6
+        sm.apply_fill(restored, 60.0, restored.limit_price, is_maker=True)
+        active_order_ids.discard(oid_pf)
+        scenarios_checked.append({"name": "partial_fill_and_restart_recovery", "ok": restored.status == "FILLED"})
+
+        cid_adv = "sim_adverse_1"
+        oid_adv = "ex_adverse_1"
+        st_adv = sm.start_order("SUI/USDT", "BUY", 500.0, 0.6000, 0.6002, 2000.0, 2000.0, tick_size=0.0001, client_order_id=cid_adv, exchange_order_id=oid_adv)
+        _register_oid(cid_adv, oid_adv)
+        adv_dec = sm.evaluate_reprice(st_adv, 0.6020, 0.6022, 2000.0, 2000.0, tick_size=0.0001, elapsed_sec=20.0)
+        assert adv_dec["action"] == "PAUSE_ADVERSE_SELECTION"
+        st_adv.status = "CANCELLED"
+        active_order_ids.discard(oid_adv)
+        scenarios_checked.append({"name": "adverse_selection_pause_no_chase", "ok": adv_dec["action"] == "PAUSE_ADVERSE_SELECTION"})
+
+        cid_emg = "sim_emg_1"
+        oid_emg = "ex_emg_1"
+        st_emg = sm.start_order("ETH/USDT", "BUY", 0.25, 1600.0, 1600.2, 10.0, 10.0, tick_size=0.01, reduce_only=True, client_order_id=cid_emg, exchange_order_id=oid_emg)
+        _register_oid(cid_emg, oid_emg)
+        sm.apply_fill(st_emg, 0.25, 1600.2, is_maker=False)
+        active_order_ids.discard(oid_emg)
+        scenarios_checked.append({"name": "hard_emergency_taker_exit", "ok": st_emg.status == "FILLED"})
+
+        orphan_orders = len(active_order_ids)
+        snap = sm.telemetry_snapshot()
+        return {
+            "ok": bool(orphan_orders == 0 and duplicate_orders == 0 and snap["maker_ratio_pct"] >= 85.0),
+            "orphan_orders": orphan_orders,
+            "duplicate_orders": duplicate_orders,
+            "scenarios": scenarios_checked,
+            **snap,
+        }

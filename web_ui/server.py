@@ -282,8 +282,8 @@ class QuantAppContext(TelemetryReaderMixin):
                     with open(lock_path, "r", encoding="utf-8") as lfh:
                         if _pid_alive(lfh.read().strip()):
                             return True
-                except OSError:
-                    pass
+                except OSError as _exc_l285:
+                    _logger.debug("Suppressed %s at server.py:285: %s", type(_exc_l285).__name__, _exc_l285)
 
         for hb_path in _hb_cands:
             if not os.path.exists(hb_path):
@@ -305,8 +305,8 @@ class QuantAppContext(TelemetryReaderMixin):
             try:
                 if (time.time() - os.path.getmtime(hb_path)) <= 600.0:
                     return True
-            except OSError:
-                pass
+            except OSError as _exc_l308:
+                _logger.debug("Suppressed %s at server.py:308: %s", type(_exc_l308).__name__, _exc_l308)
         return False
 
     def _sync_from_external_crypto_heartbeat(self) -> float | None:

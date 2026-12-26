@@ -8,6 +8,8 @@ most directly responsible for the single failing check, tagging outputs as
 `PARAMETER_VARIANT` (never counted as Structural Novelty).
 """
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import math
 import re
@@ -126,8 +128,8 @@ def generate_single_failure_binary_search(
             df = float(raw_decay)
             if math.isfinite(df):
                 base_decay = int(df)
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc_l129:
+            _logger.debug("Suppressed %s at param_binary_search.py:129: %s", type(_exc_l129).__name__, _exc_l129)
     raw_trunc = base_settings.get("truncation")
     base_trunc = 0.05
     if raw_trunc is not None and not isinstance(raw_trunc, bool):
@@ -135,8 +137,8 @@ def generate_single_failure_binary_search(
             tf = float(raw_trunc)
             if math.isfinite(tf) and tf > 0.0:
                 base_trunc = tf
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc_l138:
+            _logger.debug("Suppressed %s at param_binary_search.py:138: %s", type(_exc_l138).__name__, _exc_l138)
     out: list[dict[str, Any]] = []
 
     if "TURNOVER" in check or "FITNESS" in check:

@@ -1,4 +1,6 @@
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import argparse
 import hashlib
@@ -83,8 +85,8 @@ def _atomic_write_json(path: Path, data: list[dict[str, Any]]) -> None:
     except Exception:
         try:
             os.unlink(tmp_name)
-        except OSError:
-            pass
+        except OSError as _exc_l86:
+            _logger.debug("Suppressed %s at consolidate_ai_tuned_pool.py:86: %s", type(_exc_l86).__name__, _exc_l86)
         raise
 
 

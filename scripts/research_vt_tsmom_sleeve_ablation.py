@@ -283,6 +283,111 @@ def run_ablation(
         if len(pbo_df) >= 64:
             sleeve_grid_pbo = compute_cscv_pbo(pbo_df.to_numpy(dtype=float), n_blocks=8)
 
+    from crypto_trading.multi_symbol_runner import compute_covariance_risk_parity_weights
+    cov_rp_sweep: dict[str, Any] = {}
+    leg3_overlay: dict[str, Any] = {}
+    leg3_daily_map: dict[str, pd.Series] = {}
+    leg3_shadow_path = ROOT / "data_persistence" / "crypto_leg3_shadow_log.json"
+    if leg3_shadow_path.is_file():
+        try:
+            l3_raw = json.loads(leg3_shadow_path.read_text(encoding="utf-8-sig"))
+            strats_blk = l3_raw.get("strategies") if isinstance(l3_raw, dict) else {}
+            if isinstance(strats_blk, dict):
+                for sname in ("B_cs_momentum_reversal_1d_c0", "C_btc_resid_momentum_1d_c1"):
+                    sblk = strats_blk.get(sname) or {}
+                    hist = sblk.get("recent_30d_history") or []
+                    if hist:
+                        idx_d = pd.to_datetime([h["date"] for h in hist], utc=True)
+                        leg3_daily_map[sname] = pd.Series([float(h.get("ret_m4_pct", 0.0)) / 100.0 for h in hist], index=idx_d)
+        except Exception:
+            leg3_daily_map = {}
+
+    for w in windows:
+        w_key = f"{int(w)}b"
+        cov_rp_sweep[w_key] = {}
+        xrp_df_c = data_map["XRPUSDT"].tail(int(w)).copy()
+        btc_sl_c = btc_full.tail(int(w)).copy()
+        def _ensure_dt_idx(frame: pd.DataFrame) -> pd.DataFrame:
+            if isinstance(frame.index, pd.DatetimeIndex):
+                return frame
+            for tcol in ("timestamp", "Timestamp", "open_time", "datetime", "date", "time"):
+                if tcol in frame.columns:
+                    ts_raw = frame[tcol]
+                    if pd.api.types.is_numeric_dtype(ts_raw):
+                        dt_idx = pd.to_datetime(ts_raw, unit="ms", utc=True)
+                    else:
+                        dt_idx = pd.to_datetime(ts_raw, utc=True)
+                    out_f = frame.copy()
+                    out_f.index = dt_idx
+                    return out_f
+            return frame
+
+        xrp_df_c = _ensure_dt_idx(xrp_df_c)
+        btc_sl_c = _ensure_dt_idx(btc_sl_c)
+        xrp_sig_df = VolSqueezeFundingStrategy(timeframe="4h", decouple_vol_sizing=True).generate_signals(xrp_df_c, btc_df=btc_sl_c)
+        ret_cols: dict[str, pd.Series] = {"XRPUSDT": pd.to_numeric(xrp_df_c["Close"], errors="coerce").pct_change().fillna(0.0)}
+        sig_cols: dict[str, pd.Series] = {"XRPUSDT": pd.to_numeric(xrp_sig_df["raw_signal"], errors="coerce").fillna(0.0)}
+        for sym in sleeve_symbols:
+            sdf_c = _ensure_dt_idx(data_map[sym].tail(int(w)).copy())
+            s_out = VolTargetTSMOMStrategy(timeframe="4h", lookback_bars=240, vol_window_bars=90, target_ann_vol=0.35, decouple_vol_sizing=True).generate_signals(sdf_c)
+            ret_cols[sym] = pd.to_numeric(sdf_c["Close"], errors="coerce").pct_change().fillna(0.0)
+            sig_cols[sym] = pd.to_numeric(s_out["raw_signal"], errors="coerce").fillna(0.0)
+        rets_4 = pd.DataFrame(ret_cols).dropna()
+        sigs_4 = pd.DataFrame(sig_cols).reindex(rets_4.index).fillna(0.0)
+        fee_rt_2x = 2.0 * (0.0002 + 0.0001)
+        for pair_label, pair_syms in (("2leg_eth_xrp", ["ETHUSDT", "XRPUSDT"]), ("4leg_cov_rp", list(sleeve_symbols) + ["XRPUSDT"])):
+            cov_rp_sweep[w_key][pair_label] = {}
+            for tv in (0.25, 0.35, 0.45):
+                tv_key = f"tv_{tv:.2f}"
+                sub_r = rets_4[pair_syms]
+                sub_s = sigs_4[pair_syms]
+                prev_w = {s: 0.0 for s in pair_syms}
+                bar_rets = []
+                utils = []
+                for i in range(90, len(sub_r)):
+                    if i % 6 == 0:
+                        cur_sig = {s: float(sub_s.iloc[i - 1][s]) for s in pair_syms}
+                        win_r = sub_r.iloc[max(0, i - 240):i]
+                        tgt_w = compute_covariance_risk_parity_weights(
+                            win_r,
+                            cur_sig,
+                            target_portfolio_vol=float(tv),
+                            bars_per_year=2190.0,
+                            ewma_halflife_bars=90,
+                            shrinkage_alpha=0.25,
+                            max_gross_leverage=1.5,
+                        )
+                        to = sum(abs(tgt_w[s] - prev_w[s]) for s in pair_syms)
+                        cost = to * fee_rt_2x
+                        prev_w = tgt_w
+                    else:
+                        cost = 0.0
+                    gross_r = sum(prev_w[s] * float(sub_r.iloc[i][s]) for s in pair_syms)
+                    bar_rets.append(gross_r - cost)
+                    utils.append(sum(abs(prev_w[s]) for s in pair_syms))
+                if bar_rets:
+                    br_s = pd.Series(bar_rets, index=sub_r.index[90:])
+                    d_s = (1.0 + br_s).resample("1D").prod() - 1.0
+                    d_metrics = _summarize_daily_series(d_s)
+                    d_metrics["avg_notional_util"] = round(float(np.mean(utils)), 4)
+                    cov_rp_sweep[w_key][pair_label][tv_key] = d_metrics
+                    if w == max_bars and pair_label == "4leg_cov_rp" and abs(tv - 0.35) < 1e-6 and leg3_daily_map:
+                        for l3_name, l3_ser in leg3_daily_map.items():
+                            d_idx = d_s.copy()
+                            if d_idx.index.tz is None:
+                                d_idx.index = d_idx.index.tz_localize("UTC")
+                            else:
+                                d_idx.index = d_idx.index.tz_convert("UTC")
+                            al = pd.concat([d_idx.rename("base"), l3_ser.rename("l3")], axis=1).dropna()
+                            if len(al) >= 15:
+                                blend = 0.80 * al["base"] + 0.20 * al["l3"]
+                                leg3_overlay[l3_name] = {
+                                    "aligned_days": int(len(al)),
+                                    "corr_vs_4leg": round(float(al["base"].corr(al["l3"])), 4),
+                                    "base_metrics": _summarize_daily_series(al["base"]),
+                                    "blend_80_20_metrics": _summarize_daily_series(blend),
+                                }
+
     result = {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "live_order_entry_approved": False,
@@ -294,6 +399,8 @@ def run_ablation(
         "eth_sweep": eth_sweep,
         "trend_sleeve_equal_weight_vs_xrp": sleeve_sweep,
         "trend_sleeve_inverse_vol_vs_xrp": sleeve_invvol_sweep,
+        "decoupled_covariance_risk_parity_2x": cov_rp_sweep,
+        "leg3_overlay_recent_aligned": leg3_overlay,
     }
     target = out_path or (ROOT / "data_persistence" / "vt_tsmom_sleeve_ablation.json")
     target.parent.mkdir(parents=True, exist_ok=True)

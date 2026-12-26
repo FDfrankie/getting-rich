@@ -1,0 +1,359 @@
+{
+  "schema_version": "survey_full_audit_p579_v1",
+  "generated_at_utc": "2026-12-26T09:51:18.955247+00:00",
+  "total_audited_records": 70094,
+  "aggregate_classification": {
+    "IMPLEMENTED_VERIFIED": 30526,
+    "REFERENCE_OR_REJECTED": 38485,
+    "HIGH_VALUE_ACTIONABLE": 1083
+  },
+  "aggregate_pct": {
+    "IMPLEMENTED_VERIFIED": 43.55,
+    "REFERENCE_OR_REJECTED": 54.9,
+    "HIGH_VALUE_ACTIONABLE": 1.55
+  },
+  "survey_consolidated": {
+    "file": "survey_consolidated_latest.json.gz",
+    "total_entries": 55900,
+    "classification_counts": {
+      "IMPLEMENTED_VERIFIED": 27726,
+      "REFERENCE_OR_REJECTED": 27255,
+      "HIGH_VALUE_ACTIONABLE": 919
+    },
+    "subcategory_counts": {
+      "REFERENCE_OR_REJECTED:GENERAL_REFERENCE": 23516,
+      "IMPLEMENTED_VERIFIED:BRAIN_OPTIONS_ALT_D0": 8224,
+      "IMPLEMENTED_VERIFIED:CRYPTO_FUNDING_BASIS": 5750,
+      "IMPLEMENTED_VERIFIED:CRYPTO_MAKER_EXECUTION": 5476,
+      "REFERENCE_OR_REJECTED:LAB_OR_OUT_OF_SCOPE": 3583,
+      "IMPLEMENTED_VERIFIED:CRYPTO_VOL_RISK_KELLY": 3207,
+      "IMPLEMENTED_VERIFIED:CRYPTO_STATARB_CS": 2053,
+      "IMPLEMENTED_VERIFIED:BRAIN_TURNOVER_WEIGHT": 2029,
+      "IMPLEMENTED_VERIFIED:BRAIN_ORTHO_CORR": 987,
+      "HIGH_VALUE_ACTIONABLE:EXECUTION_HAWKE_VPIN": 795,
+      "REFERENCE_OR_REJECTED:EMPIRICALLY_FALSIFIED_LOW_SNR": 156,
+      "HIGH_VALUE_ACTIONABLE:PORTFOLIO_HRP_CSCV": 79,
+      "HIGH_VALUE_ACTIONABLE:REGIME_HMM_CSD": 42,
+      "HIGH_VALUE_ACTIONABLE:USA_D0_PV_FUND_ORTHO": 3
+    },
+    "top_tracks": {
+      "BRAIN-4": 6926,
+      "BRAIN-5": 6070,
+      "CRYPTO-2": 5843,
+      "CRYPTO-1": 5671,
+      "BRAIN-3": 5604,
+      "CRYPTO-5": 5543,
+      "CRYPTO-3": 5168,
+      "BRAIN-2": 5153,
+      "CRYPTO-4": 5025,
+      "BRAIN-1": 4710,
+      "brain": 129,
+      "crypto": 58
+    },
+    "actionable_samples": {
+      "EXECUTION_HAWKE_VPIN": [
+        {
+          "track": "brain",
+          "title": "Financial Stability Report June 2026",
+          "source": "Bank of Mauritius",
+          "url": "https://www.bom.mu/sites/default/files/financial_stability_report_june_2026.pdf",
+          "summary": "Assessing H2 2025 macrofinancial vulnerabilities and the 2026 outlook, this report documents a marginal uptick in the Bank of Mauritius Systemic Risk Indicator driven by weakening domestic equity market activity."
+        },
+        {
+          "track": "brain",
+          "title": "Financial Stability Report March 2025 (Issue No. 38)",
+          "source": "Central Bank of Bahrain",
+          "url": "https://www.cbb.gov.bh/wp-content/uploads/2025/06/FSR-38-Final-.pdf",
+          "summary": "Evaluating end-2024 GCC macrofinancial conditions, this report records banking assets rising to USD 247.8 billion with retail and wholesale segments growing 3.6 percent and 6.9 percent YoY, while Islamic banking."
+        },
+        {
+          "track": "BRAIN-1",
+          "title": "Information Flows and Systematic Risk",
+          "source": "Review of Finance, Vol. 30, Issue 6 (2026)",
+          "url": "https://academic.oup.com/rof/article/30/6/1817/8741848",
+          "summary": "Easley, Michayluk, O'Hara, Patel, and Putnins propose that market-wide information arrival—measured via Brogaard-style information variance share, VPIN order-flow imbalance, dollar volume, and a composite."
+        },
+        {
+          "track": "BRAIN-1",
+          "title": "Diversification All the Way Down",
+          "source": "Alpha Architect",
+          "url": "https://alphaarchitect.com/diversification/",
+          "summary": "Reviewing multi-layered institutional factor construction, Alpha Architect documents a portfolio architecture that diversifies within factors (splitting cyclical valuation ratios from enhanced economic-profit."
+        },
+        {
+          "track": "BRAIN-1",
+          "title": "Replication Strategies: Past, Present, and Portfolio Potential",
+          "source": "Goldman Sachs Asset Management",
+          "url": "https://am.gs.com/en-us/advisors/insights/article/2026/replication-strategies-portfolio-potential",
+          "summary": "Details systematic factor-based replication of hedge fund and private equity return profiles using liquid public-market building blocks, grounded in performance drivers assessed as of June 2026."
+        }
+      ],
+      "PORTFOLIO_HRP_CSCV": [
+        {
+          "track": "brain",
+          "title": "PSX Market-Wide Trading Halt Notice and Post-Halt Order Cancellation Protocol",
+          "source": "Pakistan Stock Exchange (PSX), June 2025",
+          "url": "https://www.psx.com.pk/psx/file/255534-1.pdf",
+          "summary": "This June 24, 2025 operational notice documents a live PSX market-wide equity trading halt triggered at 11:26:00 AM, under which the matching engine automatically purged all resting orders across equity and equity-based."
+        },
+        {
+          "track": "BRAIN-1",
+          "title": "Your Sharpe Ratio Is Probably Too Optimistic: The Deflated Sharpe Ratio",
+          "source": "",
+          "url": "https://abouttrading.substack.com/p/your-sharpe-ratio-is-probably-too",
+          "summary": "Walks through applying the Deflated Sharpe Ratio to adjust observed backtest Sharpes for trial count, return history length, skewness, and kurtosis so selection bias is separated from durable OOS skill."
+        },
+        {
+          "track": "BRAIN-1",
+          "title": "Probability of backtest overfitting: Bailey method",
+          "source": "Backtrex",
+          "url": "https://backtrex.com/en/blog/probability-of-backtest-overfitting-bailey",
+          "summary": "Details practical thresholds and Combinatorial Symmetric Cross-Validation (CSCV) mechanics for computing the Probability of Backtest Overfitting (PBO): S between 6 and 16 equal sub-periods (e.g., S=6 yields C(6,3)=20."
+        },
+        {
+          "track": "BRAIN-1",
+          "title": "Does Whale Activity Predict Bitcoin? A Pre-Registered Machine Learning Test (EPAT Project)",
+          "source": "QuantInsti Blog",
+          "url": "https://blog.quantinsti.com/does-whale-activity-predict-bitcoin-a-pre-registered-machine-learning-test-epat-project/",
+          "summary": "Demonstrates a disciplined anti-overfitting research protocol using pre-registered hypotheses, a single locked out-of-sample test window, and Deflated Sharpe Ratio screening (October 2026), showing that across 30 tested."
+        },
+        {
+          "track": "BRAIN-1",
+          "title": "pbo: Probability of Backtest Overfitting (CSCV Implementation)",
+          "source": "CRAN (R Project)",
+          "url": "https://cran.r-project.org/web/packages/pbo/readme/README.html",
+          "summary": "Official CRAN package README implementing Bailey et al. Combinatorially Symmetric Cross-Validation (CSCV) to compute the Probability of Backtest Overfitting (PBO) across N strategy configurations and T observations."
+        }
+      ],
+      "REGIME_HMM_CSD": [
+        {
+          "track": "BRAIN-1",
+          "title": "Spectral change point estimation for high-dimensional time series by sparse tensor decomposition",
+          "source": "JRSS Series B, Vol. 88(2) (October 2025 / April 2026)",
+          "url": "https://academic.oup.com/jrsssb/article-abstract/88/2/677/8271847",
+          "summary": "Builds a frequency-domain CUSUM tensor with sparsity-adaptive tensor decomposition to detect structural breaks and identify driving series and frequency bands in stock returns."
+        },
+        {
+          "track": "BRAIN-1",
+          "title": "An Information-Theoretic Asset Pricing Model",
+          "source": "Journal of Financial Econometrics, Vol. 23, Issue 1, 2025-01-13",
+          "url": "https://academic.oup.com/jfec/article/23/1/nbae033/7953369",
+          "summary": "Extracting a strictly positive rolling OOS pricing kernel (I-SDF) via relative entropy minimization and L1 regularization achieves 84.5% OLS R2 and 72.6% GLS R2 on FF25 with 0% negative SDF realizations, and 49.8% OLS /."
+        },
+        {
+          "track": "BRAIN-1",
+          "title": "JuliaStats/Distributions.jl (v0.25.136): Probability Distributions and MLE",
+          "source": "GitHub (JuliaStats)",
+          "url": "https://github.com/JuliaStats/Distributions.jl/releases",
+          "summary": "Distributions.jl v0.25.136 provides a comprehensive framework for univariate and multivariate probability distributions, supporting pdf/logpdf evaluation, moments (mean, variance, skewness, kurtosis), entropy, sampling."
+        },
+        {
+          "track": "BRAIN-1",
+          "title": "Asset allocation combining macro and micro information - Empirical test based on entropy pool model",
+          "source": "Finance Research Letters, Vol. 64(C)",
+          "url": "https://ideas.repec.org/a/eee/finlet/v64y2024ics1544612324005002.html",
+          "summary": "Extends the Black-Litterman paradigm via Meucci-style entropy pooling to blend macroeconomic views with a prior market distribution reflecting micro-level asset information."
+        },
+        {
+          "track": "BRAIN-1",
+          "title": "Enhancing diversification in fixed-income portfolios: an entropy-based optimization framework",
+          "source": "Journal of Asset Management (Volume 26, Issue 7, December 2025, Pages 863-882)",
+          "url": "https://ideas.repec.org/a/pal/assmgt/v26y2025i7d10.1057_s41260-025-00428-w.html",
+          "summary": "Mario Bajo Traver introduces the Maximum Entropy Portfolio (MEP) framework, which constructs Quasi-Efficient Portfolios (QEPs) by maximizing Shannon entropy or Rao's quadratic entropy subject to controlled tolerance."
+        }
+      ],
+      "USA_D0_PV_FUND_ORTHO": [
+        {
+          "track": "BRAIN-1",
+          "title": "Dire Straits: Capital Cycles, Energy Shocks, and Declining Hyperscaler Free Cash Flow Yields",
+          "source": "GQG Partners CIO Perspectives (Apr 2026)",
+          "url": "https://gqg.com/insights/dire-straits/",
+          "summary": "GQG Partners demonstrates a striking sector-return parallel between Q1 2022 and Q1 2026, where Energy, Materials, Utilities, and Consumer Staples outperformed while Information Technology and Consumer Discretionary."
+        },
+        {
+          "track": "BRAIN-2",
+          "title": "The Power of Free Cash Flow Yield: FCF-to-Enterprise-Value Dispersion Across Russell 1000 Equities",
+          "source": "Pacer ETFs Resource Library (2025-2026)",
+          "url": "https://www.paceretfs.com/resources/resource-library/the-power-of-free-cash-flow-yield",
+          "summary": "This Pacer ETFs quantitative valuation paper compares Free Cash Flow Yield (Free Cash Flow divided by Enterprise Value, where Enterprise Value equals market cap plus debt minus cash) against traditional multiples."
+        },
+        {
+          "track": "BRAIN-4",
+          "title": "The Wage Divide is Widening Again and AI May Be to Blame",
+          "source": "Revelio Labs",
+          "url": "https://www.reveliolabs.com/news/macro/the-wage-divide-is-widening-again-and-ai-may-be-to-blame",
+          "summary": "Top-quartile posted salaries rose >30% vs ~10% bottom quartile (low-wage roles down >50% under AI); map occupational AI exposure and wage compression into SG&A operating leverage."
+        }
+      ]
+    }
+  },
+  "crypto_quant_kb_v67": {
+    "file": "crypto_quant_kb_v67.json.gz",
+    "total_papers": 10589,
+    "classification_counts": {
+      "IMPLEMENTED_VERIFIED": 977,
+      "HIGH_VALUE_ACTIONABLE": 86,
+      "REFERENCE_OR_REJECTED": 9526
+    },
+    "subcategory_counts": {
+      "REFERENCE_OR_REJECTED:GENERAL_REFERENCE": 9095,
+      "REFERENCE_OR_REJECTED:LAB_OR_OUT_OF_SCOPE": 393,
+      "IMPLEMENTED_VERIFIED:BRAIN_OPTIONS_ALT_D0": 206,
+      "IMPLEMENTED_VERIFIED:CRYPTO_FUNDING_BASIS": 194,
+      "IMPLEMENTED_VERIFIED:BRAIN_TURNOVER_WEIGHT": 174,
+      "IMPLEMENTED_VERIFIED:CRYPTO_MAKER_EXECUTION": 171,
+      "IMPLEMENTED_VERIFIED:CRYPTO_VOL_RISK_KELLY": 108,
+      "IMPLEMENTED_VERIFIED:CRYPTO_STATARB_CS": 76,
+      "IMPLEMENTED_VERIFIED:BRAIN_ORTHO_CORR": 48,
+      "HIGH_VALUE_ACTIONABLE:EXECUTION_HAWKE_VPIN": 47,
+      "REFERENCE_OR_REJECTED:EMPIRICALLY_FALSIFIED_LOW_SNR": 38,
+      "HIGH_VALUE_ACTIONABLE:REGIME_HMM_CSD": 30,
+      "HIGH_VALUE_ACTIONABLE:PORTFOLIO_HRP_CSCV": 9
+    },
+    "actionable_samples": {
+      "EXECUTION_HAWKE_VPIN": [
+        {
+          "track": "cusum_triple_barrier",
+          "title": "Algorithmic crypto trading using information-driven bars, triple barrier labeling and deep learning",
+          "rule": "Filter 1m/3m noise bars with a volatility-scaled CUSUM / structural-candle trigger and label conditional probabilities via Triple-Barrier (TP hit before SL within vertical time limit).",
+          "url": "https://ideas.repec.org/a/spr/fininn/v11y2025i1d10.1186_s40854-025-00866-w.html"
+        },
+        {
+          "track": "A3_lob_ofi_microstructure",
+          "title": "Bitcoin wild moves: Evidence from order flow toxicity and price jumps",
+          "rule": "",
+          "url": "https://ideas.repec.org/a/eee/riibaf/v81y2026ics0275531925004192.html"
+        },
+        {
+          "track": "A3_lob_ofi_microstructure",
+          "title": "Order flow analysis of cryptocurrency markets",
+          "rule": "",
+          "url": "https://ideas.repec.org/a/spr/digfin/v1y2019i1d10.1007_s42521-019-00007-w.html"
+        },
+        {
+          "track": "A6_cross_exchange_arb",
+          "title": "Wish or reality? On the exploitability of triangular arbitrage in cryptocurrency markets",
+          "rule": "",
+          "url": "https://ideas.repec.org/a/eee/finlet/v73y2025ics154461232401537x.html"
+        },
+        {
+          "track": "A14_crypto_hawkes_flashcrash",
+          "title": "Forecasting Bitcoin price movements using multivariate Hawkes processes and LOB data",
+          "rule": "",
+          "url": "https://ideas.repec.org/a/spr/decfin/v49y2026i2d10.1007_s10203-026-00570-z.html"
+        }
+      ],
+      "REGIME_HMM_CSD": [
+        {
+          "track": "A29_systemic_contagion",
+          "title": "Dissecting the Terra-LUNA crash: Evidence from the spillover effect and information flow",
+          "rule": "",
+          "url": "https://ideas.repec.org/a/eee/finlet/v53y2023ics1544612322007668.html"
+        },
+        {
+          "track": "",
+          "title": "Liquidity spillovers in the cryptocurrency market: An entropy-based network analysis",
+          "rule": "",
+          "url": "https://ideas.repec.org/a/eee/finlet/v107y2026ics1544612326009359.html"
+        },
+        {
+          "track": "",
+          "title": "Investor attention and GameFi returns: A transfer entropy analysis",
+          "rule": "",
+          "url": "https://ideas.repec.org/a/eee/finlet/v61y2024ics1544612324000771.html"
+        },
+        {
+          "track": "",
+          "title": "Fixed-Confidence Multiple Change Point Identification under Bandit Feedback",
+          "rule": "",
+          "url": "https://proceedings.mlr.press/v267/lazzaro25a.html"
+        },
+        {
+          "track": "",
+          "title": "Public auditing with semantic secure data privacy for low-entropy files in cloud storage",
+          "rule": "",
+          "url": "https://doi.org/10.1016/j.cose.2026.104826"
+        }
+      ],
+      "PORTFOLIO_HRP_CSCV": [
+        {
+          "track": "Track 18: Financial Multiple Hypothesis Testing, Backtest Overfitting Governance (DSR, PBO, WRC, SPA, StepM, MCS) & Model Risk Management (SR 11-7)",
+          "title": "Backtest Overfitting in the Machine Learning Era: A Comparison of Out-of-Sample Testing Methods in a Synthetic Controlled Environment",
+          "rule": "",
+          "url": "https://www.semanticscholar.org/paper/Backtest-Overﬁtting-in-the-Machine-Learning-Era:-A-Arian-Mobarekeh/1f27b6b91e33dcc12652d170e1bf50ae6098e1a0"
+        },
+        {
+          "track": "",
+          "title": "DeepBookV3 - Sui Documentation",
+          "rule": "",
+          "url": "https://docs.sui.io/onchain-finance/deepbook/deepbookv3/deepbook"
+        },
+        {
+          "track": "",
+          "title": "DeepBookV3 Design",
+          "rule": "",
+          "url": "https://docs.sui.io/onchain-finance/deepbook/deepbookv3/design"
+        },
+        {
+          "track": "",
+          "title": "Flash Loans (DeepBookV3 Contract)",
+          "rule": "",
+          "url": "https://docs.sui.io/onchain-finance/deepbook/deepbookv3/contract-information/flash-loans"
+        },
+        {
+          "track": "",
+          "title": "DeepBook v3 (`MystenLabs/deepbookv3`)",
+          "rule": "",
+          "url": "https://github.com/MystenLabs/deepbookv3"
+        }
+      ]
+    }
+  },
+  "brain_quant_kb_ai_digest": {
+    "file": "brain_quant_kb_ai_digest.json",
+    "top120_count": 120,
+    "domain_highlights_count": 3485,
+    "total_items": 3605,
+    "classification_counts": {
+      "IMPLEMENTED_VERIFIED": 1823,
+      "REFERENCE_OR_REJECTED": 1704,
+      "HIGH_VALUE_ACTIONABLE": 78
+    },
+    "subcategory_counts": {
+      "REFERENCE_OR_REJECTED:GENERAL_REFERENCE": 1646,
+      "IMPLEMENTED_VERIFIED:BRAIN_OPTIONS_ALT_D0": 636,
+      "IMPLEMENTED_VERIFIED:CRYPTO_STATARB_CS": 250,
+      "IMPLEMENTED_VERIFIED:CRYPTO_MAKER_EXECUTION": 250,
+      "IMPLEMENTED_VERIFIED:CRYPTO_VOL_RISK_KELLY": 211,
+      "IMPLEMENTED_VERIFIED:CRYPTO_FUNDING_BASIS": 199,
+      "IMPLEMENTED_VERIFIED:BRAIN_TURNOVER_WEIGHT": 140,
+      "IMPLEMENTED_VERIFIED:BRAIN_ORTHO_CORR": 137,
+      "HIGH_VALUE_ACTIONABLE:EXECUTION_HAWKE_VPIN": 59,
+      "REFERENCE_OR_REJECTED:LAB_OR_OUT_OF_SCOPE": 32,
+      "REFERENCE_OR_REJECTED:EMPIRICALLY_FALSIFIED_LOW_SNR": 26,
+      "HIGH_VALUE_ACTIONABLE:REGIME_HMM_CSD": 9,
+      "HIGH_VALUE_ACTIONABLE:USA_D0_PV_FUND_ORTHO": 6,
+      "HIGH_VALUE_ACTIONABLE:PORTFOLIO_HRP_CSCV": 4
+    }
+  },
+  "converted_top_actions_p579": [
+    {
+      "id": "ACTION_1_SLEEVE_C_FUNDING_TILT",
+      "status": "REVERTED_KEEP_LAM_0",
+      "target": "crypto_trading/leg3_shadow_observer.py (BLEND_BC_market_neutral_1d)",
+      "evidence": {
+        "days": 1502,
+        "cscv_pbo_5lam": 0.7571,
+        "lam_0_0_2x": {"net_pct": 81.037, "sharpe": 0.8081, "max_dd_pct": 18.274, "funding_carry_pct": 1.742, "turnover": 0.2423},
+        "lam_0_15_2x": {"net_pct": 82.154, "sharpe": 0.8324, "max_dd_pct": 18.417, "funding_carry_pct": 3.999, "turnover": 0.2512},
+        "reason": "CSCV PBO 0.7571 > 0.25 and MaxDD worsened monotonically (+0.143%); Keep-or-Revert kept lam=0.0"
+      }
+    },
+    {
+      "id": "ACTION_2_USA_D0_ORTHO_TEMPLATES",
+      "status": "KEPT_VERIFIED_FE01_FE23",
+      "target": "worldquant_brain/d0_and_ast_engine.py (6 USA D0 fundamental/PV orthogonal templates, total=60)",
+      "evidence": {"new_ids": ["usa_d0_fundamental_54", "usa_d0_fundamental_55", "usa_d0_fundamental_56", "usa_d0_pv_57", "usa_d0_pv_58", "usa_d0_pv_59"], "gold_lint_bad": 0}
+    }
+  ]
+}

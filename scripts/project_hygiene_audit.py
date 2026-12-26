@@ -11,6 +11,8 @@ Read-only by default; validates:
 4. Optional `--fix-caches` to clean stale `__pycache__` / `.pytest_cache` directories safely.
 """
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import argparse
 import glob
@@ -186,8 +188,8 @@ def audit_project(repo_root: str | Path, *, fix_caches: bool = False) -> dict[st
             try:
                 shutil.rmtree(cd, ignore_errors=True)
                 cleaned_caches += 1
-            except OSError:
-                pass
+            except OSError as _exc_l189:
+                _logger.debug("Suppressed %s at project_hygiene_audit.py:189: %s", type(_exc_l189).__name__, _exc_l189)
 
     readme_path = refs_dir / "README.md"
     readme_exists = readme_path.exists()

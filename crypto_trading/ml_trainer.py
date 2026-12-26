@@ -7,6 +7,8 @@ Implements:
 4. Feature importance extraction
 5. Export & Import weights (.joblib, .json)
 """
+import logging
+_logger = logging.getLogger(__name__)
 
 import math
 import os
@@ -86,8 +88,8 @@ class CryptoMLTrainer:
             try:
                 model.fit(X_fit, y_fit, sample_weight=sample_weight)
                 return
-            except TypeError:
-                pass
+            except TypeError as _exc_l89:
+                _logger.debug("Suppressed %s at ml_trainer.py:89: %s", type(_exc_l89).__name__, _exc_l89)
         model.fit(X_fit, y_fit)
 
     @staticmethod
@@ -618,6 +620,6 @@ def retrain_crypto_lgbm_shadow(
     if alt_mf.exists() and alt_mf.resolve() != canonical_manifest.resolve():
         try:
             alt_mf.unlink()
-        except OSError:
-            pass
+        except OSError as _exc_l621:
+            _logger.debug("Suppressed %s at ml_trainer.py:621: %s", type(_exc_l621).__name__, _exc_l621)
     return {"ok": True, "manifest": manifest, "summary": summary}

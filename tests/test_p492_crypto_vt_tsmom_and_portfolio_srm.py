@@ -88,13 +88,18 @@ def test_portfolio_srm_daily_dd_corr_spike_and_exec_drift() -> None:
     assert "DAILY_DD_BREAKER" not in reduce_ok.reason
 
     base = mgr.evaluate_portfolio_gate("ETHUSDT", 1000.0)
+    corr_single = mgr.evaluate_portfolio_gate("ETHUSDT", 1000.0, avg_pairwise_corr=0.82)
+    mgr.external_positions_notional = {"SOL/USDT": 800.0}
     corr_scaled = mgr.evaluate_portfolio_gate("ETHUSDT", 1000.0, avg_pairwise_corr=0.82)
+    mgr.external_positions_notional = {}
     drift_scaled = mgr.evaluate_portfolio_gate(
         "ETHUSDT",
         1000.0,
         execution_drift_summary={"mean_bps": 12.5, "p95_bps": 15.0},
     )
     assert base.allowed is True
+    assert corr_single.allowed is True
+    assert abs(corr_single.approved_notional_usdt - base.approved_notional_usdt) < 1e-6
     assert corr_scaled.allowed is True
     assert drift_scaled.allowed is True
     assert corr_scaled.approved_notional_usdt <= base.approved_notional_usdt * 0.61

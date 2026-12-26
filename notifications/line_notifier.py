@@ -385,8 +385,8 @@ def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
         if tmp.exists():
             try:
                 tmp.unlink()
-            except OSError:
-                pass
+            except OSError as _exc_l388:
+                _logger.debug("Suppressed %s at line_notifier.py:388: %s", type(_exc_l388).__name__, _exc_l388)
 
 
 def resolve_local_state_dir() -> Path:

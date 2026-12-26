@@ -12,6 +12,8 @@ import pandas as pd
 class ContinuousRebalanceConfig:
     deadband: float = 0.05
     emergency_atr_mult: float = 4.5
+    soft_unwind_atr_mult: float = 2.8
+    soft_unwind_cut_fraction: float = 0.50
     max_portfolio_daily_dd: float = 0.03
     maker_fee: float = 0.0002
     taker_fee: float = 0.0005
@@ -77,6 +79,34 @@ def compute_rebalance_order(
             "emergency_stop_pct": round(emg_stop_pct, 4),
             "reason": f"ATR_EMERGENCY_STOP({raw_unrl:.4f}>={emg_stop_pct:.4f})",
         }
+
+    soft_stop_pct = min(emg_stop_pct * 0.85, max(0.004, float(cfg.soft_unwind_atr_mult) * atr_p))
+    cut_frac = max(0.10, min(0.90, float(cfg.soft_unwind_cut_fraction)))
+    if (
+        abs(cur_w) > 1e-6
+        and math.isfinite(raw_unrl)
+        and soft_stop_pct > 0.0
+        and soft_stop_pct <= raw_unrl < emg_stop_pct
+        and (abs(tgt_w) > abs(cur_w) * (1.0 - cut_frac) + 1e-6 or tgt_w * cur_w >= 0.0)
+    ):
+        tgt_soft = cur_w * (1.0 - cut_frac)
+        if abs(tgt_soft) * eq < cfg.min_rebalance_notional_usdt:
+            tgt_soft = 0.0
+        delta_w = tgt_soft - cur_w
+        notional = abs(delta_w) * eq
+        if notional >= cfg.min_rebalance_notional_usdt or tgt_soft == 0.0:
+            return {
+                "action": "SOFT_UNWIND",
+                "order_type": "LIMIT_MAKER",
+                "current_weight": round(cur_w, 6),
+                "target_weight": round(tgt_soft, 6),
+                "delta_weight": round(delta_w, 6),
+                "notional_usdt": round(notional, 4),
+                "qty": round(notional / px, 8) if px > 0.0 else 0.0,
+                "soft_stop_pct": round(soft_stop_pct, 4),
+                "emergency_stop_pct": round(emg_stop_pct, 4),
+                "reason": f"SOFT_MAKER_UNWIND({raw_unrl:.4f}>={soft_stop_pct:.4f})",
+            }
 
     is_risk_increasing = (abs(tgt_w) > abs(cur_w) + 1e-9) or (cur_w * tgt_w < 0.0)
     if is_risk_increasing and ((not math.isfinite(raw_dd)) or (not math.isfinite(raw_unrl)) or raw_dd >= cfg.max_portfolio_daily_dd):
@@ -212,6 +242,7 @@ def backtest_continuous_target_weight(
     maker_cost = (cfg.maker_fee + cfg.slippage * 0.5) * float(fee_multiplier)
     taker_cost = (cfg.taker_fee + cfg.slippage) * float(fee_multiplier)
 
+    soft_cnt = 0
     for i in range(1, n):
         c_prev = close[i - 1]
         c_cur = close[i]
@@ -226,6 +257,7 @@ def backtest_continuous_target_weight(
             unrl_loss = 0.0
 
         emg_stop = min(0.20, cfg.emergency_atr_mult * max(0.002, float(atr_pct[i - 1])))
+        soft_stop = min(emg_stop * 0.85, max(0.004, float(cfg.soft_unwind_atr_mult) * max(0.002, float(atr_pct[i - 1]))))
         if abs(cur_w) > 1e-6 and unrl_loss >= emg_stop:
             dw = abs(cur_w)
             cost += dw * taker_cost
@@ -233,6 +265,15 @@ def backtest_continuous_target_weight(
             cur_w = 0.0
             emg_cnt += 1
             cooldown_rem = max(0, int(cfg.emergency_exit_cooldown_bars))
+        elif abs(cur_w) > 1e-6 and soft_stop <= unrl_loss < emg_stop:
+            cut_frac = max(0.10, min(0.90, float(cfg.soft_unwind_cut_fraction)))
+            tgt_soft = cur_w * (1.0 - cut_frac)
+            if abs(tgt_soft - cur_w) >= max(cfg.deadband, 0.02):
+                dw = abs(tgt_soft - cur_w)
+                cost += dw * maker_cost
+                tot_to += dw
+                cur_w = tgt_soft
+                soft_cnt += 1
         elif cooldown_rem > 0:
             cooldown_rem -= 1
         else:
@@ -287,6 +328,7 @@ def backtest_continuous_target_weight(
         "profit_factor": round(pf, 3),
         "turnover": round(tot_to, 3),
         "rebalance_count": int(rebal_cnt),
+        "soft_unwinds": int(soft_cnt),
         "emergency_exits": int(emg_cnt),
         "folds_positive": int(f_pos),
         "folds_total": int(n_folds),

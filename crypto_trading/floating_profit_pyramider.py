@@ -7,6 +7,8 @@ Mathematically proven on 50 randomized 60k->40k crash paths (3x 4.5%-6.8% dead-c
 - Emergency deleveraging when liquidation buffer < 10.0% (reduces notional back to 12.5% buffer).
 """
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import math
 from dataclasses import dataclass
@@ -326,16 +328,16 @@ def commit_tiered_stop_fill(
             fq_val = float(filled_qty)
             if math.isfinite(fq_val):
                 fq = max(0.0, fq_val)
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc_l329:
+            _logger.debug("Suppressed %s at floating_profit_pyramider.py:329: %s", type(_exc_l329).__name__, _exc_l329)
     mpx = 0.0
     if mark_px is not None and not isinstance(mark_px, bool):
         try:
             mpx_val = float(mark_px)
             if math.isfinite(mpx_val):
                 mpx = mpx_val
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc_l337:
+            _logger.debug("Suppressed %s at floating_profit_pyramider.py:337: %s", type(_exc_l337).__name__, _exc_l337)
     if act == "STOP_ADDON_ONLY":
         state.addon_qty = max(0.0, float(state.addon_qty or 0.0) - fq)
         if state.addon_qty <= 1e-9:

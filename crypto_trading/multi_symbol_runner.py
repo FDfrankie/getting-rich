@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import logging
 import os
+import json
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable
 
 import pandas as pd
@@ -26,6 +29,41 @@ TREND_SLEEVE_DEFAULT_WEIGHT: float = 0.75
 VSF_ANCHOR_SYMBOL: str = "XRP/USDT"
 
 
+def _daily_risk_state_path() -> Path | None:
+    override = os.getenv("CRYPTO_DAILY_RISK_STATE_PATH", "").strip()
+    if override:
+        return Path(override)
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return None
+    return Path(__file__).resolve().parents[1] / "data_persistence" / "crypto_daily_risk_state.json"
+
+
+def _load_daily_risk_state() -> dict[str, Any]:
+    p = _daily_risk_state_path()
+    if p is None or not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_daily_risk_state(state: dict[str, Any]) -> None:
+    p = _daily_risk_state_path()
+    if p is None:
+        return
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8", newline="\n") as fh:
+            json.dump(state, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+        tmp.replace(p)
+    except Exception as exc:
+        _logger.debug("save daily risk state skipped: %s", exc)
+
+
 def _resolve_trend_sleeve_symbols() -> tuple[str, ...]:
     raw = os.getenv("CRYPTO_TREND_SLEEVE_SYMBOLS", "").strip()
     if raw:
@@ -35,23 +73,102 @@ def _resolve_trend_sleeve_symbols() -> tuple[str, ...]:
     return TREND_SLEEVE_SYMBOLS
 
 
+def compute_covariance_risk_parity_weights(
+    returns_df: pd.DataFrame,
+    signals: dict[str, float],
+    *,
+    target_portfolio_vol: float = 0.40,
+    bars_per_year: float = 2190.0,
+    ewma_halflife_bars: int = 90,
+    shrinkage_alpha: float = 0.25,
+    max_gross_leverage: float = 1.5,
+) -> dict[str, float]:
+    import math as _m
+    import numpy as _np
+
+    if returns_df is None or returns_df.empty or not signals:
+        return {k: 0.0 for k in signals}
+    active_syms = [
+        sym for sym, s_val in signals.items()
+        if sym in returns_df.columns and s_val is not None and _m.isfinite(float(s_val)) and abs(float(s_val)) > 1e-8
+    ]
+    if not active_syms:
+        return {k: 0.0 for k in signals}
+    sub = returns_df[active_syms].apply(pd.to_numeric, errors="coerce").replace([_np.inf, -_np.inf], _np.nan).dropna()
+    out: dict[str, float] = {k: 0.0 for k in signals}
+    if len(sub) < 10:
+        n_act = len(active_syms)
+        eq_b = 1.0 / float(n_act)
+        raw_w = _np.array([max(-1.0, min(1.0, float(signals[s]))) * eq_b for s in active_syms], dtype=float)
+        gross = float(_np.sum(_np.abs(raw_w)))
+        scale = min(1.0, float(max_gross_leverage) / max(gross, 1e-8))
+        for s, wv in zip(active_syms, raw_w * scale):
+            out[s] = round(float(wv), 6)
+        return out
+    vals = sub.to_numpy(dtype=float)
+    n_t, n_k = vals.shape
+    hl = max(5.0, float(ewma_halflife_bars))
+    lam = _m.exp(-_m.log(2.0) / hl)
+    wts = _np.array([lam ** (n_t - 1 - i) for i in range(n_t)], dtype=float)
+    wts /= max(float(_np.sum(wts)), 1e-12)
+    mu = wts @ vals
+    centered = vals - mu
+    cov_ewma = (centered * wts[:, None]).T @ centered
+    cov_ann = cov_ewma * max(1.0, float(bars_per_year))
+    diag_mat = _np.diag(_np.maximum(_np.diag(cov_ann), 1e-6))
+    alpha = max(0.0, min(1.0, float(shrinkage_alpha)))
+    sigma = (1.0 - alpha) * cov_ann + alpha * diag_mat
+    diag_v = _np.maximum(_np.diag(sigma), 1e-6)
+    std_v = _np.sqrt(diag_v)
+    corr_m = sigma / _np.outer(std_v, std_v)
+    corr_m = _np.clip(corr_m, -1.0, 1.0)
+    base_b = _np.zeros(n_k, dtype=float)
+    for i in range(n_k):
+        pos_corr_sum = sum(max(0.0, float(corr_m[i, j])) for j in range(n_k) if j != i)
+        base_b[i] = 1.0 / _m.sqrt(float(diag_v[i]) * (1.0 + pos_corr_sum))
+    b_sum = float(_np.sum(base_b))
+    if b_sum <= 1e-12:
+        base_b = _np.full(n_k, 1.0 / n_k, dtype=float)
+    else:
+        base_b /= b_sum
+    sig_vec = _np.array([max(-1.0, min(1.0, float(signals[s]))) for s in active_syms], dtype=float)
+    w_tilde = sig_vec * base_b
+    port_var = float(w_tilde @ sigma @ w_tilde)
+    port_vol = _m.sqrt(max(port_var, 1e-8))
+    gross_tilde = float(_np.sum(_np.abs(w_tilde)))
+    vol_scale = float(target_portfolio_vol) / max(port_vol, 1e-8)
+    lev_cap_scale = float(max_gross_leverage) / max(gross_tilde, 1e-8)
+    eff_scale = min(vol_scale, lev_cap_scale)
+    w_final = w_tilde * eff_scale
+    for s, wv in zip(active_syms, w_final):
+        out[s] = round(float(wv), 6)
+    return out
+
+
 def allocate_trend_sleeve_risk_bucket(
     *,
     total_equity_usdt: float,
     sleeve_budget_ratio: float = TREND_SLEEVE_DEFAULT_WEIGHT,
     sleeve_weights: dict[str, float] | None = None,
     max_gross_leverage: float = 1.0,
+    active_symbols: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> dict[str, Any]:
     eq = max(0.0, float(total_equity_usdt or 0.0))
     ratio = max(0.10, min(0.85, float(sleeve_budget_ratio)))
     lev = max(0.25, min(2.0, float(max_gross_leverage)))
     syms = [_normalize_usdt_symbol(s) for s in _resolve_trend_sleeve_symbols()]
+    eff_syms = syms
+    if active_symbols is not None:
+        _act_set = {_normalize_usdt_symbol(s) for s in active_symbols if s}
+        _inter = [s for s in syms if s in _act_set]
+        if _inter:
+            eff_syms = _inter
     if sleeve_weights:
-        raw_w = {s: max(0.0, float(sleeve_weights.get(s, sleeve_weights.get(s.replace("/", ""), 0.0)) or 0.0)) for s in syms}
+        raw_w = {s: max(0.0, float(sleeve_weights.get(s, sleeve_weights.get(s.replace("/", ""), 0.0)) or 0.0)) for s in eff_syms}
         w_sum = sum(raw_w.values())
-        norm_w = {s: (raw_w[s] / w_sum) for s in syms} if w_sum > 1e-12 else {s: 1.0 / len(syms) for s in syms}
+        norm_w = {s: (raw_w[s] / w_sum) for s in eff_syms} if w_sum > 1e-12 else {s: 1.0 / len(eff_syms) for s in eff_syms}
     else:
-        norm_w = {s: 1.0 / len(syms) for s in syms}
+        norm_w = {s: 1.0 / len(eff_syms) for s in eff_syms}
     sleeve_notional = eq * ratio * lev
     vsf_notional = eq * (1.0 - ratio) * lev
     return {
@@ -60,6 +177,7 @@ def allocate_trend_sleeve_risk_bucket(
         "vsf_budget_ratio": round(1.0 - ratio, 4),
         "sleeve_max_notional_usdt": round(sleeve_notional, 4),
         "vsf_max_notional_usdt": round(vsf_notional, 4),
+        "active_sleeve_count": len(eff_syms),
         "sleeve_symbol_weights": {s: round(w, 6) for s, w in norm_w.items()},
         "sleeve_symbol_caps_usdt": {s: round(sleeve_notional * w, 4) for s, w in norm_w.items()},
     }
@@ -347,6 +465,7 @@ class MultiSymbolBotManager:
         daily_drawdown_pct: float | None = None,
         max_daily_dd_pct: float = 0.03,
         avg_pairwise_corr: float | None = None,
+        corr_matrix: dict[str, dict[str, float]] | None = None,
         execution_drift_summary: dict[str, Any] | None = None,
     ) -> PortfolioAllocationDecision:
         _avg_eq = self._compute_portfolio_equity(mark_prices)
@@ -367,9 +486,14 @@ class MultiSymbolBotManager:
                 scaled_req *= load_symbol_feedback_multiplier(symbol)
             except Exception as _fb_exc:
                 _logger.debug("continuous feedback multiplier skipped for %s: %s", symbol, _fb_exc)
-            if avg_pairwise_corr is not None and float(avg_pairwise_corr) >= 0.75:
+            _active_pos_now = self.active_positions_notional(mark_prices)
+            _other_open_cnt = sum(
+                1 for _ok, _ov in _active_pos_now.items()
+                if abs(float(_ov or 0.0)) > 1e-8 and _normalize_usdt_symbol(_ok) != _normalize_usdt_symbol(symbol)
+            )
+            if avg_pairwise_corr is not None and _other_open_cnt >= 1 and float(avg_pairwise_corr) >= 0.75:
                 scaled_req *= 0.60
-                _logger.info("[CORR_SPIKE_DELEVERAGE] %s avg_corr=%.3f -> 0.60x", symbol, float(avg_pairwise_corr))
+                _logger.info("[CORR_SPIKE_DELEVERAGE] %s other_open=%d avg_corr=%.3f -> 0.60x", symbol, _other_open_cnt, float(avg_pairwise_corr))
             _drift = execution_drift_summary
             if _drift is None and not os.getenv("PYTEST_CURRENT_TEST"):
                 try:
@@ -378,17 +502,36 @@ class MultiSymbolBotManager:
                     _dp_p = _Path(__file__).resolve().parents[1] / "data_persistence" / "execution_drift_report.json"
                     if _dp_p.is_file():
                         _raw_dr = _json.loads(_dp_p.read_text(encoding="utf-8"))
-                        _is_blk = (_raw_dr.get("implementation_shortfall") or {}).get("implementation_shortfall") or {}
-                        _drift = {"mean_bps": _is_blk.get("mean_bps", 0.0), "p95_bps": _is_blk.get("p95_bps", 0.0)}
+                        _dr_outer = _raw_dr.get("implementation_shortfall") or {}
+                        _is_blk = _dr_outer.get("implementation_shortfall") or {}
+                        _drift = {
+                            "mean_bps": _is_blk.get("mean_bps", 0.0),
+                            "p95_bps": _is_blk.get("p95_bps", 0.0),
+                            "avg_fee_bps": _dr_outer.get("avg_fee_bps", 0.0),
+                            "total_exec_drag_bps": _dr_outer.get("total_exec_drag_bps", 0.0),
+                        }
                 except Exception as _dr_exc:
                     _logger.debug("execution_drift_report read skipped: %s", _dr_exc)
             if isinstance(_drift, dict):
                 _d_mean = float(_drift.get("mean_bps") or 0.0)
                 _d_p95 = float(_drift.get("p95_bps") or 0.0)
-                if _d_mean > 10.0 or _d_p95 > 30.0:
+                _d_fee = float(_drift.get("avg_fee_bps") or 0.0)
+                _d_drag = float(_drift.get("total_exec_drag_bps") or 0.0)
+                if _d_mean > 10.0 or _d_p95 > 30.0 or _d_fee > 6.0 or _d_drag > 10.0:
                     scaled_req *= 0.75
-                    _logger.info("[EXEC_DRIFT_GUARD] %s mean_bps=%.2f p95_bps=%.2f -> 0.75x Maker-tight", symbol, _d_mean, _d_p95)
-        if not is_reduce_only and realized_ann_vol is not None and realized_ann_vol > 1e-6:
+                    _logger.info(
+                        "[EXEC_DRIFT_GUARD] %s mean_bps=%.2f p95_bps=%.2f avg_fee_bps=%.2f drag_bps=%.2f -> 0.75x Maker-tight",
+                        symbol, _d_mean, _d_p95, _d_fee, _d_drag,
+                    )
+        _strat_obj = getattr(_sym_bot, "strategy", None) if _sym_bot is not None else None
+        _strat_already_vol_targeted = bool(
+            _sym_bot is not None
+            and (
+                hasattr(_strat_obj, "target_ann_vol")
+                or str(getattr(_sym_bot, "strategy_execution_mode", "") or "").upper() == "CONTINUOUS_REBALANCE_MAKER"
+            )
+        )
+        if not is_reduce_only and (not _strat_already_vol_targeted) and realized_ann_vol is not None and realized_ann_vol > 1e-6:
             vol_mult = max(0.25, min(1.50, float(target_ann_vol) / float(realized_ann_vol)))
             scaled_req *= vol_mult
         _sleeve_syms = _resolve_trend_sleeve_symbols()
@@ -397,25 +540,45 @@ class MultiSymbolBotManager:
             and os.getenv("CRYPTO_TREND_SLEEVE_TESTNET_ENABLED", "false").strip().lower() in ("1", "true", "yes")
             and _normalize_usdt_symbol(symbol) in _sleeve_syms
         ):
+            _raw_sleeve_lev = float(getattr(self.portfolio_allocator, "max_total_exposure_pct", getattr(self.portfolio_allocator, "max_gross_leverage", 1.0)) or 1.0)
+            _env_sleeve_lev = os.getenv("CRYPTO_TREND_SLEEVE_MAX_GROSS_LEV")
+            if _env_sleeve_lev is not None and str(_env_sleeve_lev).strip():
+                _raw_sleeve_lev = float(_env_sleeve_lev)
+            _clamped_sleeve_lev = min(1.0, max(0.25, _raw_sleeve_lev))
+            _active_map = self.active_positions_notional(mark_prices)
+            _sym_norm = _normalize_usdt_symbol(symbol)
+            _active_sleeve_syms: set[str] = {_sym_norm}
+            for _ak, _av in _active_map.items():
+                _an = _normalize_usdt_symbol(_ak)
+                if _an in _sleeve_syms and abs(float(_av or 0.0)) > 1e-8:
+                    _active_sleeve_syms.add(_an)
+            for _bk, _bv in self.bots.items():
+                _bn = _normalize_usdt_symbol(getattr(_bv, "symbol", _bk))
+                if _bn in _sleeve_syms and int(getattr(_bv, "_last_signal_dir", 0) or 0) != 0:
+                    _active_sleeve_syms.add(_bn)
             _bucket = allocate_trend_sleeve_risk_bucket(
                 total_equity_usdt=total_eq,
                 sleeve_budget_ratio=float(os.getenv("CRYPTO_TREND_SLEEVE_BUDGET_RATIO", str(TREND_SLEEVE_DEFAULT_WEIGHT)) or TREND_SLEEVE_DEFAULT_WEIGHT),
-                max_gross_leverage=float(getattr(self.portfolio_allocator, "max_total_exposure_pct", getattr(self.portfolio_allocator, "max_gross_leverage", 1.0)) or 1.0),
+                max_gross_leverage=_clamped_sleeve_lev,
+                active_symbols=tuple(sorted(_active_sleeve_syms)),
             )
-            _active_map = self.active_positions_notional(mark_prices)
-            _sym_norm = _normalize_usdt_symbol(symbol)
             _sleeve_used = sum(abs(float(v or 0.0)) for k, v in _active_map.items() if _normalize_usdt_symbol(k) in _sleeve_syms)
             _sleeve_rem = max(0.0, float(_bucket["sleeve_max_notional_usdt"]) - _sleeve_used)
+            _same_side_cap_pct = min(1.0, max(0.10, float(os.getenv("CRYPTO_TREND_SLEEVE_SAME_SIDE_NET_CAP_PCT", "0.60") or 0.60)))
+            _same_side_cap_usdt = total_eq * _same_side_cap_pct
+            _prop_sign = 1.0 if str(proposed_side or "").upper() == "LONG" else (-1.0 if str(proposed_side or "").upper() == "SHORT" else 0.0)
+            _sleeve_signed_net = sum(float(v or 0.0) for k, v in _active_map.items() if _normalize_usdt_symbol(k) in _sleeve_syms)
+            _same_side_rem = _same_side_cap_usdt if _prop_sign == 0.0 else max(0.0, _same_side_cap_usdt - (_prop_sign * _sleeve_signed_net))
             _sym_cap = float(_bucket["sleeve_symbol_caps_usdt"].get(_sym_norm, 0.0))
             _sym_used = abs(float(_active_map.get(symbol) or _active_map.get(_sym_norm) or 0.0))
             _sym_rem = max(0.0, _sym_cap - _sym_used)
-            _bucket_allow = min(_sleeve_rem, _sym_rem)
+            _bucket_allow = min(_sleeve_rem, _sym_rem, _same_side_rem)
             if _bucket_allow <= 1e-6:
                 return PortfolioAllocationDecision(
                     allowed=False,
                     symbol=symbol,
                     approved_notional_usdt=0.0,
-                    reason=f"TREND_SLEEVE_BUCKET_CAP(used={_sleeve_used:.2f}/{_bucket['sleeve_max_notional_usdt']:.2f})",
+                    reason=f"TREND_SLEEVE_BUCKET_CAP(used={_sleeve_used:.2f}/{_bucket['sleeve_max_notional_usdt']:.2f},same_side_rem={_same_side_rem:.2f})",
                 )
             scaled_req = min(scaled_req, _bucket_allow)
         _sa_exempt = getattr(self, "statarb_symbols", None) or set()
@@ -431,9 +594,13 @@ class MultiSymbolBotManager:
         }
         if daily_drawdown_pct is not None:
             _alloc_kwargs["current_drawdown_pct"] = float(daily_drawdown_pct)
+        _eff_cm = corr_matrix if corr_matrix is not None else getattr(self, "_last_corr_matrix", None)
+        if _eff_cm:
+            _alloc_kwargs["corr_matrix"] = _eff_cm
         try:
             return self.portfolio_allocator.evaluate_allocation(**_alloc_kwargs)
         except TypeError:
+            _alloc_kwargs.pop("corr_matrix", None)
             _alloc_kwargs.pop("current_drawdown_pct", None)
             try:
                 return self.portfolio_allocator.evaluate_allocation(**_alloc_kwargs)
@@ -466,39 +633,98 @@ class MultiSymbolBotManager:
                 try:
                     _cr = pd.to_numeric(_cdf[_close_col], errors="coerce").pct_change().replace([float("inf"), float("-inf")], float("nan")).dropna().tail(42)
                     if len(_cr) >= 10:
-                        _ret_series_map[_cs] = _cr.reset_index(drop=True)
+                        _real_cs = str(getattr(_cb, "symbol", _cs))
+                        _ret_series_map[_real_cs] = _cr.reset_index(drop=True)
                 except Exception as _rv_exc:
                     _logger.debug("step_all return series skipped for %s: %s", _cs, _rv_exc)
         _avg_pw_corr: float | None = None
+        _signed_corr_matrix: dict[str, dict[str, float]] = {}
         if len(_ret_series_map) >= 2:
             try:
                 _cdf_all = pd.concat(_ret_series_map, axis=1, join="inner").dropna()
-                if len(_cdf_all) >= 10:
+                if len(_cdf_all) >= 15:
+                    _cm_signed = _cdf_all.corr()
+                    _cols_cm = list(_cm_signed.columns)
+                    for _ci in _cols_cm:
+                        _row_m: dict[str, float] = {}
+                        for _cj in _cols_cm:
+                            _cv = _cm_signed.loc[_ci, _cj]
+                            if pd.notna(_cv):
+                                _row_m[str(_cj)] = max(-1.0, min(1.0, float(_cv)))
+                        _signed_corr_matrix[str(_ci)] = _row_m
+                    _cm = _cm_signed.abs()
+                    _vals = [float(_cm.iat[i, j]) for i in range(len(_cm)) for j in range(i + 1, len(_cm)) if pd.notna(_cm.iat[i, j])]
+                    if _vals:
+                        _avg_pw_corr = sum(_vals) / len(_vals)
+                elif len(_cdf_all) >= 10:
                     _cm = _cdf_all.corr().abs()
                     _vals = [float(_cm.iat[i, j]) for i in range(len(_cm)) for j in range(i + 1, len(_cm)) if pd.notna(_cm.iat[i, j])]
                     if _vals:
                         _avg_pw_corr = sum(_vals) / len(_vals)
             except Exception as _pc_exc:
                 _logger.debug("step_all pairwise corr skipped: %s", _pc_exc)
+        self._last_corr_matrix = _signed_corr_matrix
         _daily_dd_pct: float | None = None
         try:
             _bots_all = list(self.bots.values())
             if _bots_all:
                 _now_day = datetime.now(timezone.utc).strftime("%Y-%m-%d") if "datetime" in globals() else time.strftime("%Y-%m-%d", time.gmtime())
                 _cur_eq = self._compute_portfolio_equity(mark_prices)
+                _bal_seed = max((float(getattr(b, "balance_usdt", 0.0) or 0.0) for b in _bots_all), default=0.0)
+                _persisted = _load_daily_risk_state()
+                _p_day = str(_persisted.get("daily_eq_day") or "")
+                _p_peak = float(_persisted.get("daily_eq_peak") or 0.0) if _p_day == _now_day else 0.0
+                _p_cd_until = float(_persisted.get("dd_breaker_until_ts") or 0.0)
+                _mem_cd_until = float(getattr(self, "_dd_breaker_until_ts", 0.0) or 0.0)
+                self._dd_breaker_until_ts = max(_mem_cd_until, _p_cd_until)
                 if getattr(self, "_daily_eq_day", None) != _now_day or float(getattr(self, "_daily_eq_peak", 0.0) or 0.0) <= 0.0:
                     self._daily_eq_day = _now_day
-                    self._daily_eq_peak = _cur_eq
-                elif _cur_eq > float(self._daily_eq_peak):
-                    self._daily_eq_peak = _cur_eq
+                    self._daily_eq_peak = max(_cur_eq, _bal_seed, _p_peak)
+                else:
+                    self._daily_eq_peak = max(float(self._daily_eq_peak), _cur_eq, _bal_seed, _p_peak)
                 _pk = float(getattr(self, "_daily_eq_peak", 0.0) or 0.0)
                 if _pk > 0.0 and _cur_eq >= 0.0:
                     _daily_dd_pct = max(0.0, (_pk - _cur_eq) / _pk)
+                _max_dd_cfg = float(os.getenv("CRYPTO_MAX_DAILY_DD_PCT", "0.03") or 0.03)
+                _cd_hrs = max(0.0, float(os.getenv("CRYPTO_DAILY_DD_COOLDOWN_HOURS", "6.0") or 6.0))
+                _now_ts = time.time()
+                if _daily_dd_pct is not None and _daily_dd_pct >= _max_dd_cfg:
+                    self._dd_breaker_until_ts = max(float(getattr(self, "_dd_breaker_until_ts", 0.0) or 0.0), _now_ts + _cd_hrs * 3600.0)
+                elif float(getattr(self, "_dd_breaker_until_ts", 0.0) or 0.0) > _now_ts:
+                    _daily_dd_pct = max(float(_daily_dd_pct or 0.0), _max_dd_cfg + 0.001)
+                _save_daily_risk_state({
+                    "daily_eq_day": self._daily_eq_day,
+                    "daily_eq_peak": round(float(self._daily_eq_peak or 0.0), 4),
+                    "dd_breaker_until_ts": round(float(getattr(self, "_dd_breaker_until_ts", 0.0) or 0.0), 3),
+                    "updated_at_utc": datetime.now(timezone.utc).isoformat(),
+                })
         except Exception as _dd_exc:
             _logger.debug("step_all daily_drawdown_pct skipped: %s", _dd_exc)
+        _netted_weights_map: dict[str, float] = {}
+        _netting_on = (
+            os.getenv("CRYPTO_MULTI_SLEEVE_NETTING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+            and os.getenv("CRYPTO_VENUE", "BINANCE_TESTNET").strip().upper() != "BITUNIX_LIVE"
+        )
+        if _netting_on:
+            try:
+                _panel_df = self._load_cached_daily_close_panel()
+                _net_res = self.compute_multi_sleeve_netted_targets(close_panel_df=_panel_df)
+                if _net_res.get("sleeve_c_enabled"):
+                    _netted_weights_map = {
+                        _normalize_usdt_symbol(k): float(v)
+                        for k, v in (_net_res.get("net_weights") or {}).items()
+                        if v is not None
+                    }
+            except Exception as _net_exc:
+                _logger.debug("step_all multi-sleeve netting skipped: %s", _net_exc)
         for sym, bot in self.bots.items():
             try:
                 real_sym = str(getattr(bot, "symbol", sym))
+                _norm_real = _normalize_usdt_symbol(real_sym)
+                if _netting_on and _norm_real in _netted_weights_map:
+                    bot._netted_target_weight_override = float(_netted_weights_map[_norm_real])
+                else:
+                    bot._netted_target_weight_override = None
                 approved_notional: float | None = None
                 pos_side = str(getattr(bot, "position_side", "FLAT") or "FLAT").upper()
                 is_flat = pos_side == "FLAT"
@@ -521,7 +747,7 @@ class MultiSymbolBotManager:
                         else (max(10.0, _bot_bal * 1.0) if _is_cont_rebal else max(10.0, _bot_bal * 0.45))
                     )
                     _realized_ann_vol: float | None = None
-                    _rs_sym = _ret_series_map.get(sym)
+                    _rs_sym = _ret_series_map.get(real_sym) if real_sym in _ret_series_map else _ret_series_map.get(sym)
                     if _rs_sym is not None and len(_rs_sym) >= 10:
                         _tf_key = str(getattr(bot, "exec_timeframe", "4h") or "4h").strip().lower()
                         _ann_n = _tf_ann_bars.get(_tf_key, 2190.0)
@@ -540,12 +766,26 @@ class MultiSymbolBotManager:
                         slot_key=sym,
                         daily_drawdown_pct=_daily_dd_pct,
                         avg_pairwise_corr=_avg_pw_corr,
+                        corr_matrix=_signed_corr_matrix or None,
                     )
                     if not gate.allowed:
                         if _is_cont_rebal and not is_flat:
                             _gate_cap_total = _cur_sym_notional
-                            if str(gate.reason or "").startswith("DAILY_DD_BREAKER"):
+                            _g_reason = str(gate.reason or "")
+                            if _g_reason.startswith("DAILY_DD_BREAKER"):
                                 approved_notional = 0.0
+                            elif _g_reason.startswith("TREND_SLEEVE_BUCKET_CAP"):
+                                _sl_syms = _resolve_trend_sleeve_symbols()
+                                _act_m = self.active_positions_notional(mark_prices)
+                                _sl_net = sum(float(v or 0.0) for k, v in _act_m.items() if _normalize_usdt_symbol(k) in _sl_syms)
+                                _ss_cap_pct = min(1.0, max(0.10, float(os.getenv("CRYPTO_TREND_SLEEVE_SAME_SIDE_NET_CAP_PCT", "0.60") or 0.60)))
+                                _ss_cap_usdt = self._compute_portfolio_equity(mark_prices) * _ss_cap_pct
+                                _pos_sgn = 1.0 if pos_side == "LONG" else (-1.0 if pos_side == "SHORT" else 0.0)
+                                if _pos_sgn != 0.0 and (_pos_sgn * _sl_net) > _ss_cap_usdt > 0.0:
+                                    _trim_ratio = _ss_cap_usdt / abs(_sl_net)
+                                    approved_notional = max(0.0, float(_cur_sym_notional) * _trim_ratio)
+                                else:
+                                    approved_notional = float(_gate_cap_total)
                             else:
                                 approved_notional = float(_gate_cap_total)
                         elif is_flat:
@@ -678,6 +918,116 @@ class MultiSymbolBotManager:
                 "strategy": type(bot.strategy).__name__,
             })
         return summary
+
+    def _load_cached_daily_close_panel(self, ttl_sec: float = 900.0) -> pd.DataFrame:
+        now_m = time.monotonic()
+        cached = getattr(self, "_daily_panel_cache", None)
+        if isinstance(cached, tuple) and len(cached) == 2 and (now_m - float(cached[0])) < float(ttl_sec):
+            return cached[1]
+        try:
+            from crypto_trading.leg3_shadow_observer import _load_daily_close_panel
+            cache_dir = Path(__file__).resolve().parents[1] / "data_persistence" / "market_cache"
+            df = _load_daily_close_panel(cache_dir)
+            if df is not None and not df.empty:
+                df = df.copy()
+                df.columns = [_normalize_usdt_symbol(str(c)) for c in df.columns]
+            else:
+                df = pd.DataFrame()
+            self._daily_panel_cache = (now_m, df)
+            return df
+        except Exception as _dp_exc:
+            _logger.debug("cached daily close panel load skipped: %s", _dp_exc)
+            return pd.DataFrame()
+
+    def compute_multi_sleeve_netted_targets(
+        self,
+        *,
+        close_panel_df: pd.DataFrame | None = None,
+        sleeve_a_weights: dict[str, float] | None = None,
+        sleeve_b_weights: dict[str, float] | None = None,
+        sleeve_c_weights: dict[str, float] | None = None,
+        target_portfolio_vol: float = 0.32,
+        max_gross_leverage: float = 1.50,
+    ) -> dict[str, Any]:
+        from portfolio.regime_risk_allocator import (
+            allocate_regime_sleeve_budgets,
+            compute_market_regime_metrics,
+            net_cross_sleeve_target_weights,
+        )
+
+        root_dir = Path(__file__).resolve().parents[1]
+        leg3_approved = False
+        l3_weights: dict[str, float] = {}
+        l3_path = root_dir / "data_persistence" / "crypto_leg3_shadow_log.json"
+        if sleeve_c_weights is not None:
+            l3_weights = {
+                _normalize_usdt_symbol(k): float(v)
+                for k, v in sleeve_c_weights.items()
+                if v is not None
+            }
+            leg3_approved = bool(l3_weights)
+        elif l3_path.is_file():
+            try:
+                l3_raw = json.loads(l3_path.read_text(encoding="utf-8"))
+                pg = l3_raw.get("promotion_gate") if isinstance(l3_raw, dict) else {}
+                if isinstance(pg, dict) and pg.get("passed") is True:
+                    leg3_approved = True
+                    sb = (l3_raw.get("strategies") or {}).get("BLEND_BC_market_neutral_1d") or {}
+                    raw_lw = sb.get("latest_target_weights") or {}
+                    l3_weights = {
+                        _normalize_usdt_symbol(k): float(v)
+                        for k, v in raw_lw.items()
+                    }
+            except Exception as _l3_exc:
+                _logger.debug("leg3 shadow load skipped in netted targets: %s", _l3_exc)
+
+        sa_w = dict(sleeve_a_weights or {})
+        sb_w = dict(sleeve_b_weights or {})
+        if not sa_w and not sb_w:
+            for sym, bot in self.bots.items():
+                real_sym = _normalize_usdt_symbol(str(getattr(bot, "symbol", sym)))
+                reb = getattr(bot, "_last_rebalance_state", None) or {}
+                raw_saved = getattr(bot, "_last_raw_strategy_weight", None)
+                tw = float(raw_saved if raw_saved is not None else (reb.get("target_weight", 0.0) or 0.0))
+                if "Squeeze" in type(getattr(bot, "strategy", None)).__name__:
+                    sb_w[real_sym] = tw
+                else:
+                    sa_w[real_sym] = tw
+
+        returns_df = None
+        if close_panel_df is not None and not close_panel_df.empty:
+            regime_metrics = compute_market_regime_metrics(close_panel_df)
+            returns_df = close_panel_df.apply(pd.to_numeric, errors="coerce").pct_change().dropna(how="all")
+        else:
+            regime_metrics = compute_market_regime_metrics(pd.DataFrame())
+
+        budget_info = allocate_regime_sleeve_budgets(
+            regime_metrics,
+            enable_sleeve_c=leg3_approved,
+        )
+        eff_target_vol = float(target_portfolio_vol) * float(budget_info.get("vol_target_scalar", 1.0))
+        managed_syms = {_normalize_usdt_symbol(str(getattr(b, "symbol", s))) for s, b in self.bots.items()}
+        sc_w = {k: v for k, v in l3_weights.items() if k in managed_syms} if (leg3_approved and self.bots) else l3_weights
+        netted = net_cross_sleeve_target_weights(
+            {
+                "sleeve_a_trend": sa_w,
+                "sleeve_b_squeeze": sb_w,
+                "sleeve_c_neutral": sc_w,
+            },
+            budget_info["budgets"],
+            target_portfolio_vol=eff_target_vol,
+            returns_df=returns_df,
+            max_gross_leverage=max_gross_leverage,
+        )
+        out = {
+            "regime": regime_metrics,
+            "budget_allocation": budget_info,
+            "sleeve_c_enabled": leg3_approved,
+            "live_order_entry_approved": False,
+            **netted,
+        }
+        self._last_regime_allocation = out
+        return out
 
 
 def resolve_approved_multi_family_profiles(

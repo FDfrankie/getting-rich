@@ -385,6 +385,116 @@ def is_expression_region_compatible(
     return True, "OK"
 
 
+_OUTER_ORTHO_WRAPPERS: frozenset[str] = frozenset({
+    "rank",
+    "zscore",
+    "winsorize",
+    "group_neutralize",
+    "group_rank",
+    "group_zscore",
+    "group_scale",
+    "scale",
+    "normalize",
+    "hump",
+    "ts_decay_linear",
+    "ts_target_tvr_decay",
+    "trade_when",
+    "signed_power",
+    "tail",
+    "sigmoid",
+    "tanh",
+})
+_STRUCT_ORTHO_OPS: frozenset[str] = frozenset({
+    "vector_neut",
+    "regression_neut",
+    "ts_regression",
+})
+
+
+def _split_top_level_args(arg_str: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    buf: list[str] = []
+    for ch in arg_str:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _strip_outer_parens(s: str) -> str:
+    cur = s.strip()
+    while cur.startswith("(") and cur.endswith(")"):
+        depth = 0
+        wraps = True
+        for i, ch in enumerate(cur):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i < len(cur) - 1:
+                    wraps = False
+                    break
+        if wraps and depth == 0:
+            cur = cur[1:-1].strip()
+        else:
+            break
+    return cur
+
+
+def _strip_top_level_numeric_scaling(s: str) -> str:
+    cur = _strip_outer_parens(s)
+    if cur.startswith("-") or cur.startswith("+"):
+        return cur[1:].strip()
+    depth = 0
+    for i, ch in enumerate(cur):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch in ("*", "/"):
+            left = cur[:i].strip()
+            right = cur[i + 1 :].strip()
+            if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", left):
+                return right
+            if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", right):
+                return left
+            return cur
+        elif depth == 0 and ch in ("+", "-") and i > 0:
+            return cur
+    return cur
+
+
+def has_outer_orthogonalization_ast(expr: str, *, ops: frozenset[str] = _STRUCT_ORTHO_OPS) -> bool:
+    cur = _strip_top_level_numeric_scaling(str(expr or ""))
+    if not cur:
+        return False
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)$", cur, flags=re.DOTALL)
+    if not m:
+        return False
+    fn = m.group(1).lower()
+    args_raw = m.group(2)
+    if fn in ops:
+        return True
+    if fn not in _OUTER_ORTHO_WRAPPERS:
+        return False
+    args = _split_top_level_args(args_raw)
+    if not args:
+        return False
+    if fn == "trade_when" and len(args) >= 2:
+        return has_outer_orthogonalization_ast(args[1], ops=ops)
+    return has_outer_orthogonalization_ast(args[0], ops=ops)
+
+
 class CorrImmuneTracker:
     """Track historical PROD/SELF correlation failures by (region, core_signal) and primary field."""
 
@@ -618,8 +728,8 @@ class CorrImmuneTracker:
         pend_elites = (self.pending_elite_counts.get((reg_u, csig), 0) + self.pending_elite_counts.get(("ANY", csig), 0)) if csig else 0
         neut_u = str(neutralization or "").strip().upper()
         novel_neut = bool(neut_u and neut_u not in tried_neuts and neut_u in {"CROWDING", "STATISTICAL", "FAST", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM"})
-        low_e = str(expr or "").lower()
-        has_struct_orth = ("vector_neut(" in low_e) or ("ts_regression(" in low_e) or ("regression_neut(" in low_e)
+        has_struct_orth = has_outer_orthogonalization_ast(expr)
+        has_vec_neut = has_outer_orthogonalization_ast(expr, ops=frozenset({"vector_neut"}))
         non_base_f = [f for f in extract_data_fields(expr) if f not in UNIVERSAL_BASE_FIELDS]
         for nf in non_base_f[:3]:
             nf_fc = self.field_corr_fails.get((reg_u, nf), 0) + self.field_corr_fails.get(("ANY", nf), 0)
@@ -627,13 +737,13 @@ class CorrImmuneTracker:
             nf_pend = self.field_pending_elites.get((reg_u, nf), 0) + self.field_pending_elites.get(("ANY", nf), 0)
             if (nf_fc >= 4 or nf_sub >= 2 or nf_pend >= 2) and not has_struct_orth:
                 return True, f"OVER_CORRELATED_FIELD({nf}:fc={nf_fc},sub={nf_sub},pend={nf_pend})"
-            if nf_fc >= 6 and not (novel_neut and "vector_neut(" in low_e):
+            if nf_fc >= 6 and not (novel_neut and has_vec_neut):
                 return True, f"FIELD_CORR_EXHAUSTED({nf}:{nf_fc})"
         if subs >= 1:
-            if not is_rescue or "vector_neut(" not in low_e:
+            if not is_rescue or not has_vec_neut:
                 return True, f"CORE_ALREADY_SUBMITTED({subs})"
         if pend_elites >= 1:
-            if "vector_neut(" not in low_e and "ts_regression(" not in low_e:
+            if not has_outer_orthogonalization_ast(expr, ops=frozenset({"vector_neut", "ts_regression"})):
                 return True, f"CORE_PENDING_ELITE_EXISTS({pend_elites})"
         if fails == 0:
             return False, "OK"
@@ -641,17 +751,17 @@ class CorrImmuneTracker:
             return True, f"REPEAT_FAILED_CORR_NEUT({neut_u}:{fails})"
         has_orthog = has_orthogonalization_op(expr)
         if not is_rescue:
-            if fails >= 1 and not ("vector_neut(" in low_e):
+            if fails >= 1 and not has_vec_neut:
                 return True, f"CORE_FAILED_CORR({fails})"
         elif fails >= 1 and not has_struct_orth and not novel_neut:
             return True, f"RESCUE_COSMETIC_CORR_CLONE({fails})"
         if fails >= 2:
-            if "vector_neut(" not in str(expr or "").lower() and not novel_neut:
+            if not has_vec_neut and not novel_neut:
                 return True, f"COSMETIC_CORR_CLONE({fails})"
         if fails >= 5:
-            if fails >= 6 or not (novel_neut and "vector_neut(" in str(expr or "").lower()):
+            if fails >= 6 or not (novel_neut and has_vec_neut):
                 return True, f"EXHAUSTED_CORR_CLUSTER({fails})"
-        if fails >= 4 and not ("vector_neut(" in str(expr or "").lower() and has_orthog):
+        if fails >= 4 and not (has_vec_neut and has_orthog):
             return True, f"EXHAUSTED_CORR_CLUSTER({fails})"
         return False, "OK"
 

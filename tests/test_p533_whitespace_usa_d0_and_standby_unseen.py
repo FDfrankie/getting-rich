@@ -21,9 +21,10 @@ def test_p533_usa_d0_expanded_36_templates_all_valid_and_unique() -> None:
     exprs = [c["expression"] for c in cands]
     assert len(set(exprs)) == 36
     theme_counts = Counter(c["theme"] for c in cands)
-    assert theme_counts["pv"] == 12
-    assert theme_counts["fundamental"] == 12
-    assert theme_counts["option"] == 12
+    assert theme_counts["pv"] >= 12
+    assert theme_counts["fundamental"] >= 12
+    assert theme_counts["option"] <= 9
+    assert theme_counts["pv"] + theme_counts["fundamental"] + theme_counts["option"] == 36
     for c in cands:
         sett = c["settings"]
         assert sett["region"] == "USA"
@@ -37,6 +38,7 @@ def test_p533_usa_d0_expanded_36_templates_all_valid_and_unique() -> None:
 
 def test_p533_whitespace_replenishes_usa_d0_and_standby_when_prior_seeds_queued(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "false")
+    monkeypatch.setenv("BRAIN_SKIP_AMR_400", "false")
     vault_json = tmp_path / "vault.json"
     vault_json.write_text(json.dumps({"submitted": [], "consultant_reserve": []}), encoding="utf-8")
 

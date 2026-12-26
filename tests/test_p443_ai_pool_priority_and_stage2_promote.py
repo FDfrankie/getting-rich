@@ -19,7 +19,7 @@ def test_p443_stage2_promote_precedes_ai_pool_and_local_afv2() -> None:
     assert 'BRAIN_AI_POOL_PRIORITY_ONLY' in src
     idx_s2 = src.index("if not batch and stage2_full_promote_queue and ((_active_full_count < _max_full_inflight)")
     idx_ai = src.index("if not batch and _allow_ai_tuned_turn:")
-    idx_afv2 = src.index('if not batch and not _daily_sim_guard["conserve_mode"] and _afv2_holder.get("engine") is not None:')
+    idx_afv2 = src.index('if not batch and (not _p570_local_free_only) and not _daily_sim_guard["conserve_mode"] and _afv2_holder.get("engine") is not None:')
     assert idx_s2 < idx_ai < idx_afv2
 
 

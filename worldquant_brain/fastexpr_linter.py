@@ -364,8 +364,8 @@ def lint_fastexpr(
                 warnings.append(f"FE16: universe '{_uni}' not in official {_reg_u} universes {_rp_u.universes}")
                 rules.append("FE16")
 
-    if re.search(r"\brank\s*\(\s*vector_neut\s*\(", expr, flags=re.IGNORECASE):
-        warnings.append("FE18: rank(vector_neut(...)) breaks linear orthogonality; wrap vector_neut outside rank or use zscore")
+    if re.search(r"\b(?:rank|group_rank)\s*\(\s*(?:ts_decay_linear\s*\(\s*)?vector_neut\s*\(", expr, flags=re.IGNORECASE):
+        warnings.append("FE18: rank/group_rank(vector_neut(...)) breaks linear orthogonality; wrap vector_neut outside rank/group_rank or use zscore")
         rules.append("FE18")
 
     _fe19_func_calls = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
@@ -472,7 +472,7 @@ def lint_fastexpr(
                 errors.append(f"FE22: Gold-locked/banned dataset field(s) {_ban_hits[:3]} blocked in region {_fe22_reg}")
                 rules.append("FE22")
         _banned_reg_dly = {
-            ("USA", 0): ("fnd6_oancf", "bookvalue_ps", "bonus_share_rate", "fnd6_ebit"),
+            ("USA", 0): ("fnd6_oancf", "bookvalue_ps", "bonus_share_rate", "fnd6_ebit", "fnd110_kic", "fnd110_calendar_year"),
             ("CHN", 0): ("bonus_share_rate", "bookvalue_ps"),
         }
         _rd_ban = set(_banned_reg_dly.get((_fe22_reg, _fe22_dly), ()))

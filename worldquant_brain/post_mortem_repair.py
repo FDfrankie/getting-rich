@@ -138,6 +138,16 @@ def build_failure_repair_mutations(
             s2b["neutralization"] = _pick_supported_neutralization(reg, ("STATISTICAL", "SLOW_AND_FAST", "SECTOR", "INDUSTRY", "SUBINDUSTRY"), exclude=s2["neutralization"])
             s2b["decay"] = _clamp_repair_decay(reg, dly, 8, s2b.get("decay"))
             muts.append(("FIX_CORR_ORTHO_VNEUT_L2", _vneut_expr, s2b))
+            _ortho_vol = f"group_neutralize(winsorize(vector_neut(zscore({_replace_short_window(expr, min_win=40)}), rank(ts_std_dev(returns, 20))), std=3.0), subindustry)"
+            s2v = dict(s2)
+            s2v["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "STATISTICAL"), exclude=orig_neut)
+            s2v["decay"] = _clamp_repair_decay(reg, dly, 4, s2v.get("decay"))
+            muts.append(("FIX_CORR_ORTHO_VOL_W40", _ortho_vol, s2v))
+            _ortho_adv = f"hump(group_neutralize(winsorize(vector_neut(rank({_replace_short_window(expr, min_win=60)}), rank(adv20)), std=3.0), industry), hump=0.002)"
+            s2a = dict(s2)
+            s2a["neutralization"] = _pick_supported_neutralization(reg, ("INDUSTRY", "CROWDING", "SLOW_AND_FAST", "SECTOR"), exclude=s2v["neutralization"])
+            s2a["decay"] = _clamp_repair_decay(reg, dly, 6, s2a.get("decay"))
+            muts.append(("FIX_CORR_ORTHO_ADV_W60", _ortho_adv, s2a))
             if not _has_wrapper(expr, "quantile") and not _has_wrapper(expr, "group_neutralize"):
                 _q_expr = f"group_neutralize(quantile(winsorize(zscore({expr}), std=3.0), driver=gaussian, sigma=1.0), subindustry)"
                 s2c = dict(s2)
@@ -176,6 +186,13 @@ def build_failure_repair_mutations(
         if not has_semicolon and not slow_has_tvr:
             slow_expr = f"winsorize(zscore(ts_decay_linear({slow_expr}, 10)), std=3.0)"
         muts.append(("FIX_LADDER_DUAL_HORIZON", slow_expr, s5))
+        if not has_semicolon:
+            _gm_expr = f"group_neutralize(winsorize(vector_neut(ts_decay_linear({_replace_short_window(expr, min_win=40)}, 8), group_mean(returns, 1, subindustry)), std=3.0), subindustry)"
+            s5b = dict(s5)
+            s5b["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "STATISTICAL"), exclude=orig_neut)
+            s5b["truncation"] = min(0.04, float(s5b.get("truncation") or 0.04))
+            s5b["decay"] = _clamp_repair_decay(reg, dly, 4, s5b.get("decay"))
+            muts.append(("FIX_LADDER_GMEAN_NEUT_W40", _gm_expr, s5b))
 
     if "LOW_DURATION" in codes_u:
         s6 = dict(base_s)
@@ -237,16 +254,27 @@ def run_post_mortem_auto_repair(
         try:
             rows = conn.execute(
                 """
-                SELECT COALESCE(alpha_id, ''), expression, COALESCE(settings_json, '{}'), COALESCE(UPPER(reason), '')
+                SELECT COALESCE(alpha_id, ''), expression, COALESCE(settings_json, '{}'), COALESCE(UPPER(reason), ''),
+                       COALESCE(sharpe, 0.0), COALESCE(turnover, 0.0)
                 FROM funnel_reference_db
                 WHERE outcome IN ('NEAR_MISS', 'SUBMIT_FAILED')
                   AND updated_at >= datetime('now', '-72 hours')
                   AND expression IS NOT NULL AND expression != ''
-                ORDER BY sharpe DESC
-                LIMIT 60
+                ORDER BY
+                  CASE WHEN UPPER(COALESCE(json_extract(settings_json, '$.region'), '')) = 'USA'
+                        AND COALESCE(CAST(json_extract(settings_json, '$.delay') AS INTEGER), 1) = 0
+                       THEN 0 ELSE 1 END ASC,
+                  sharpe DESC
+                LIMIT 80
                 """
             ).fetchall()
-            for aid, expr, sjson, rsn in rows:
+            for aid, expr, sjson, rsn, sh_v, tv_v in rows:
+                _ex_l = str(expr or "").lower()
+                _rsn_u = str(rsn or "").upper()
+                if "fnd110_kic" in _ex_l or "fnd110_calendar_year" in _ex_l or "TURNOVER_OUT_OF_RANGE" in _rsn_u:
+                    continue
+                if float(sh_v or 0.0) > 8.0 or float(tv_v or 0.0) > 0.75:
+                    continue
                 try:
                     sett = json.loads(sjson) if sjson else {}
                 except ValueError:
@@ -258,7 +286,7 @@ def run_post_mortem_auto_repair(
                         "CONCENTRATED_WEIGHT", "HIGH_TURNOVER", "IS_LADDER_SHARPE", "LOW_2Y_SHARPE",
                         "LOW_DURATION", "OLD_SIMULATION", "LOW_RETURNS",
                     )
-                    if code in str(rsn or "")
+                    if code in _rsn_u
                 ]
                 if codes:
                     sources.append({"alpha_id": str(aid or "nm"), "expression": str(expr), "settings": sett, "failed_codes": codes})
@@ -336,7 +364,6 @@ def run_post_mortem_auto_repair(
                 _eff_corr_thr = resolve_effective_corr_threshold(float(max_corr_risk), sr)
                 _enforce_corr_gate = (
                     tag != "FIX_OLD_SIM_REFRESH"
-                    and dly != 0
                     and bool(sr.get("surrogate_active"))
                     and (sr.get("corr_gate_trusted") is not False)
                 )
@@ -344,6 +371,30 @@ def run_post_mortem_auto_repair(
                     reject_counts["SURROGATE_CORR_HIGH"] += 1
                     queue.record_negative(qid, "POST_MORTEM", "SURROGATE_CORR_HIGH", expression=m_expr, region=reg, detail={"tag": tag, "corr_risk_prob": cr, "eff_thr": _eff_corr_thr})
                     continue
+                if tag != "FIX_OLD_SIM_REFRESH":
+                    try:
+                        from worldquant_brain.corr_immune import CorrImmuneTracker
+                        _ci_pm = CorrImmuneTracker(db_p)
+                        _pm_blocked, _pm_reason = _ci_pm.should_block_candidate(
+                            reg,
+                            m_expr,
+                            is_rescue=True,
+                            neutralization=str(m_sett.get("neutralization") or ""),
+                        )
+                        if _pm_blocked:
+                            reject_counts["CORR_IMMUNE_BLOCKED"] += 1
+                            queue.record_negative(
+                                qid,
+                                "POST_MORTEM",
+                                "CORR_IMMUNE_BLOCKED",
+                                expression=m_expr,
+                                region=reg,
+                                detail={"tag": tag, "reason": _pm_reason},
+                            )
+                            continue
+                    except Exception as _ci_pm_exc:
+                        import logging as _pm_ci_lg
+                        _pm_ci_lg.getLogger(__name__).debug("post_mortem CorrImmuneTracker check skipped: %s", _ci_pm_exc)
 
                 pdef = 2.40 if (reg == "USA" and dly == 0) else (1.6 if reg != "USA" else 0.7)
                 rval = 1.35 if (reg == "USA" and dly == 0) else (1.3 if reg != "USA" else 1.0)

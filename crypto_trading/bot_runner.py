@@ -388,8 +388,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 parsed = float(fee_obj)
                 if math.isfinite(parsed):
                     return abs(parsed)
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _exc_l391:
+                _logger.debug("Suppressed %s at bot_runner.py:391: %s", type(_exc_l391).__name__, _exc_l391)
         fees_list = d.get("fees")
         if isinstance(fees_list, list) and fees_list:
             total = 0.0
@@ -698,6 +698,125 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             self.trade_logs = self.trade_logs[-500:]
         print(line)
 
+    def _is_close_trade_logged(self, order_id: str) -> bool:
+        oid = str(order_id or "").strip()
+        if not oid or not hasattr(self, "sync"):
+            return False
+        if hasattr(self.sync, "has_trade_log"):
+            try:
+                _res_tl = self.sync.has_trade_log(oid, action="CLOSE")
+                if isinstance(_res_tl, bool):
+                    return _res_tl
+            except Exception as _tl_exc:
+                _logger.debug("has_trade_log check skipped for %s: %s", oid, _tl_exc)
+        if hasattr(self.sync, "has_order"):
+            try:
+                return self.sync.has_order(oid) is True
+            except Exception as _ho_exc:
+                _logger.debug("has_order check skipped for %s: %s", oid, _ho_exc)
+        return False
+
+    def _reconcile_missing_close_from_exchange(
+        self,
+        *,
+        closed_qty: float,
+        prev_side: str,
+        prev_entry: float,
+        fallback_px: float,
+        reason: str,
+        order_id: str = "",
+    ) -> bool:
+        qty = max(0.0, float(closed_qty or 0.0))
+        side_u = str(prev_side or "").upper()
+        if qty <= 1e-12 or side_u not in ("LONG", "SHORT"):
+            return False
+        close_side = "SELL" if side_u == "LONG" else "BUY"
+        fill_px = float(fallback_px or 0.0)
+        real_fee = 0.0
+        real_rpnl: float | None = None
+        oid_use = str(order_id or "").strip()
+        adapter = getattr(self, "exchange_adapter", None)
+        if adapter is not None:
+            try:
+                _trades: list[Any] = []
+                if hasattr(adapter, "fetch_my_trades"):
+                    _trades = list(adapter.fetch_my_trades(self.symbol, limit=10) or [])
+                if _trades:
+                    _matched_qty = 0.0
+                    _matched_val = 0.0
+                    _matched_fee = 0.0
+                    _matched_rpnl = 0.0
+                    _has_rpnl = False
+                    for _tr in reversed(_trades):
+                        if not isinstance(_tr, dict):
+                            continue
+                        _t_side = str(_tr.get("side") or "").upper()
+                        _t_oid = str(_tr.get("order") or (_tr.get("info") or {}).get("orderId") or "").strip()
+                        if oid_use and _t_oid and _t_oid != oid_use:
+                            continue
+                        if _t_side and _t_side != close_side:
+                            continue
+                        _tq = float(_tr.get("amount") or (_tr.get("info") or {}).get("qty") or 0.0)
+                        _tp = float(_tr.get("price") or (_tr.get("info") or {}).get("price") or 0.0)
+                        if _tq <= 0.0 or _tp <= 0.0:
+                            continue
+                        _fee_blk = _tr.get("fee")
+                        _tf = float(_fee_blk.get("cost") or 0.0) if isinstance(_fee_blk, dict) else float((_tr.get("info") or {}).get("commission") or 0.0)
+                        _raw_rp = (_tr.get("info") or {}).get("realizedPnl")
+                        if _raw_rp is not None:
+                            _matched_rpnl += float(_raw_rp)
+                            _has_rpnl = True
+                        _matched_qty += _tq
+                        _matched_val += _tq * _tp
+                        _matched_fee += abs(_tf)
+                        if not oid_use and _t_oid:
+                            oid_use = _t_oid
+                        if _matched_qty >= qty * 0.99:
+                            break
+                    if _matched_qty > 0.0:
+                        fill_px = _matched_val / _matched_qty
+                        real_fee = _matched_fee
+                        if _has_rpnl:
+                            real_rpnl = _matched_rpnl
+            except Exception as _rec_exc:
+                _logger.debug("_reconcile_missing_close_from_exchange trade fetch skipped for %s: %s", self.symbol, _rec_exc)
+        if fill_px <= 0.0:
+            fill_px = float(prev_entry or 0.0)
+        if fill_px <= 0.0:
+            return False
+        if oid_use and self._is_close_trade_logged(oid_use):
+            return False
+        if real_rpnl is not None:
+            gross_pnl = float(real_rpnl)
+        elif prev_entry > 0.0:
+            gross_pnl = ((fill_px - prev_entry) * qty) if side_u == "LONG" else ((prev_entry - fill_px) * qty)
+        else:
+            gross_pnl = 0.0
+        if real_fee <= 0.0:
+            real_fee = fill_px * qty * 0.0004
+        net_pnl = gross_pnl - real_fee
+        pnl_pct = (
+            ((fill_px - prev_entry) / prev_entry * 100.0)
+            if (prev_entry > 0.0 and side_u == "LONG")
+            else (((prev_entry - fill_px) / prev_entry * 100.0) if prev_entry > 0.0 else 0.0)
+        )
+        self.balance_usdt = float(getattr(self, "balance_usdt", 0.0) or 0.0) + gross_pnl - real_fee
+        if hasattr(self, "risk_manager") and hasattr(self.risk_manager, "record_realized_pnl"):
+            self.risk_manager.record_realized_pnl(net_pnl)
+        if hasattr(self, "sync") and hasattr(self.sync, "record_trade_log"):
+            self.sync.record_trade_log(
+                symbol=self.symbol,
+                action="CLOSE",
+                side=close_side,
+                price=fill_px,
+                amount=qty,
+                pnl=net_pnl,
+                pnl_pct=pnl_pct,
+                reason=reason,
+                exchange_order_id=oid_use or None,
+            )
+        return True
+
     def execute_order(
         self,
         side: str,
@@ -865,6 +984,31 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             try:
                 _tick_sz = max(float(getattr(_spec, "price_tick", 0.0) or 0.0), 0.0)
                 _exec_price = float(current_price)
+                _arrival_mid = float(current_price)
+                _exec_sm = getattr(self, "_maker_exec_sm", None)
+                if _exec_sm is None:
+                    from crypto_trading.maker_execution_engine import MakerFirstExecutionStateMachine
+                    _exec_sm = MakerFirstExecutionStateMachine()
+                    self._maker_exec_sm = _exec_sm
+                if not isinstance(getattr(self, "_exec_quality_stats", None), dict):
+                    self._exec_quality_stats = {
+                        "maker_fills": 0,
+                        "taker_fills": 0,
+                        "cancels": 0,
+                        "replaces": 0,
+                        "adverse_pauses": 0,
+                        "is_bps_sum": 0.0,
+                        "is_bps_count": 0,
+                    }
+                if self.exchange_adapter is not None and callable(getattr(self.exchange_adapter, "fetch_ticker", None)):
+                    try:
+                        _arr_tkr = self.exchange_adapter.fetch_ticker(self.symbol) or {}
+                        _ab = float(_arr_tkr.get("bid") or 0.0)
+                        _aa = float(_arr_tkr.get("ask") or 0.0)
+                        if _ab > 0.0 and _aa > 0.0:
+                            _arrival_mid = 0.5 * (_ab + _aa)
+                    except Exception as _arr_exc:
+                        _logger.debug("arrival_mid fetch skipped for %s: %s", self.symbol, _arr_exc)
                 if prefer_maker:
                     _exec_price = self._compute_passive_bbo_price(
                         order_side=order_side,
@@ -907,7 +1051,29 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                 client_tag=_r_tag,
                             )
                         else:
+                            _gtx_attempts = 0
+                            _adv_paused = False
+                            _adv_bps_cap = float(getattr(getattr(_exec_sm, "cfg", None), "adverse_selection_bps", 15.0) or 15.0)
                             for _bps_step in (0.0001, 0.0002, 0.0005):
+                                if self.exchange_adapter is not None and callable(getattr(self.exchange_adapter, "fetch_ticker", None)):
+                                    try:
+                                        _rtkr = self.exchange_adapter.fetch_ticker(self.symbol) or {}
+                                        _rb = float(_rtkr.get("bid") or 0.0)
+                                        _ra = float(_rtkr.get("ask") or 0.0)
+                                        if _rb > 0.0 and _ra > 0.0 and _arrival_mid > 0.0:
+                                            _rmid = 0.5 * (_rb + _ra)
+                                            _rsign = 1.0 if order_side.upper() == "BUY" else -1.0
+                                            _radv_bps = _rsign * (_rmid - _arrival_mid) / _arrival_mid * 10000.0
+                                            if _radv_bps >= _adv_bps_cap:
+                                                self._exec_quality_stats["adverse_pauses"] = int(self._exec_quality_stats.get("adverse_pauses", 0)) + 1
+                                                _adv_paused = True
+                                                self.log(f"⏸️ [ADVERSE_SELECTION_PAUSE] {self.symbol} move={_radv_bps:.2f}bps >= {_adv_bps_cap:.2f}bps -> pause GTX retry")
+                                                break
+                                    except Exception as _adv_exc:
+                                        _logger.debug("adverse selection check skipped for %s: %s", self.symbol, _adv_exc)
+                                _gtx_attempts += 1
+                                self._exec_quality_stats["replaces"] = int(self._exec_quality_stats.get("replaces", 0)) + 1
+                                self._exec_quality_stats["cancels"] = int(self._exec_quality_stats.get("cancels", 0)) + 1
                                 _r_tag = f"p555_{int(time.time() * 1000)}_{int(_bps_step * 10000)}_{hash(self.symbol) & 0xFFFF}"
                                 _bbo_px = self._compute_passive_bbo_price(
                                     order_side=order_side,
@@ -936,6 +1102,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                 _err_retry = str(res.get("error") or res.get("message") or "").lower()
                                 if "-5022" not in _err_retry and "post only" not in _err_retry:
                                     break
+                            if not res.get("success", False) and not _adv_paused:
+                                self._gtx_retry_exhausted_count = int(getattr(self, "_gtx_retry_exhausted_count", 0) or 0) + 1
+                                self.log(
+                                    f"⚠️ [GTX_RETRY_EXHAUSTED] {self.symbol} attempts={_gtx_attempts} total_exhausted={self._gtx_retry_exhausted_count} err={str(res.get('error') or res.get('message') or '')[:120]}"
+                                )
                 if res.get("success", False):
                     _raw = res.get("raw") if isinstance(res.get("raw"), dict) else {}
                     _nested_order = (
@@ -961,6 +1132,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             "side": order_side,
                             "amount": amount,
                             "limit_price": _exec_price,
+                            "arrival_mid": _arrival_mid,
+                            "replaces_count": 0,
+                            "cancels_count": 0,
                             "reduce_only": bool(reduce_only),
                             "reason": str(reason or ""),
                             "client_order_id": res.get("client_order_id"),
@@ -1011,8 +1185,16 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     )
                     if _is_maker_fill:
                         self._maker_fills_count += 1
+                        self._exec_quality_stats["maker_fills"] = int(self._exec_quality_stats.get("maker_fills", 0)) + 1
                     else:
                         self._taker_fills_count += 1
+                        self._exec_quality_stats["taker_fills"] = int(self._exec_quality_stats.get("taker_fills", 0)) + 1
+                    if _arrival_mid > 0.0 and fill_price > 0.0:
+                        _is_sign = 1.0 if order_side.upper() == "BUY" else -1.0
+                        _is_bps = _is_sign * (fill_price - _arrival_mid) / _arrival_mid * 10000.0
+                        if math.isfinite(_is_bps):
+                            self._exec_quality_stats["is_bps_sum"] = float(self._exec_quality_stats.get("is_bps_sum", 0.0)) + _is_bps
+                            self._exec_quality_stats["is_bps_count"] = int(self._exec_quality_stats.get("is_bps_count", 0)) + 1
                     self._filled_notional_usdt += float(fill_price * actual_fill_qty)
                     self._filled_fee_usdt += float(_order_fee)
                     self.sync.record_order(
@@ -1034,6 +1216,38 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         or (self.position_side == "SHORT" and order_side == "BUY")
                     ):
                         if float(self.position or 0.0) <= 0.0 or self.position_side not in ("LONG", "SHORT"):
+                            _fb_side = str(getattr(self, "_last_known_position_side", "") or ("SHORT" if order_side == "BUY" else "LONG")).upper()
+                            _fb_entry = float(getattr(self, "_last_known_entry_price", 0.0) or 0.0)
+                            if actual_fill_qty > 0.0 and fill_price > 0.0 and _fb_side in ("LONG", "SHORT") and not self._is_close_trade_logged(str(order_id or "")):
+                                _fb_rpnl_raw = res.get("realizedPnl") if isinstance(res, dict) else None
+                                if _fb_rpnl_raw is not None:
+                                    _fb_gross = float(_fb_rpnl_raw)
+                                elif _fb_entry > 0.0:
+                                    _fb_gross = ((fill_price - _fb_entry) * actual_fill_qty) if _fb_side == "LONG" else ((_fb_entry - fill_price) * actual_fill_qty)
+                                else:
+                                    _fb_gross = 0.0
+                                _fb_net = _fb_gross - _order_fee
+                                _fb_pct = (
+                                    ((fill_price - _fb_entry) / _fb_entry * 100.0)
+                                    if (_fb_entry > 0.0 and _fb_side == "LONG")
+                                    else (((_fb_entry - fill_price) / _fb_entry * 100.0) if _fb_entry > 0.0 else 0.0)
+                                )
+                                self.balance_usdt += _fb_gross - _order_fee
+                                if hasattr(self, "risk_manager") and hasattr(self.risk_manager, "record_realized_pnl"):
+                                    self.risk_manager.record_realized_pnl(_fb_net)
+                                if hasattr(self, "sync") and hasattr(self.sync, "record_trade_log"):
+                                    self.sync.record_trade_log(
+                                        symbol=self.symbol,
+                                        action="CLOSE",
+                                        side=order_side,
+                                        price=fill_price,
+                                        amount=actual_fill_qty,
+                                        pnl=_fb_net,
+                                        pnl_pct=_fb_pct,
+                                        reason=f"{reason} [RECON_FLAT_CLOSE]",
+                                        exchange_order_id=str(order_id or ""),
+                                    )
+                                return True
                             return False
                         close_amount = min(self.position, actual_fill_qty)
                         close_ratio = min(1.0, float(close_amount) / max(float(self.position), float(close_amount), 1e-12))
@@ -1197,6 +1411,17 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             _remote_side = "LONG" if rem_signed > 1e-8 else ("SHORT" if rem_signed < -1e-8 else "FLAT")
                             _wrong_direction = (order_side == "BUY" and _remote_side == "LONG") or (order_side == "SELL" and _remote_side == "SHORT")
                             if rem_qty <= 1e-8 or _wrong_direction:
+                                _prev_orphan_qty = float(self.position or 0.0)
+                                _prev_orphan_side = str(self.position_side or getattr(self, "_last_known_position_side", "FLAT") or "FLAT").upper()
+                                _prev_orphan_entry = float(self.entry_price or getattr(self, "_last_known_entry_price", 0.0) or 0.0)
+                                if _prev_orphan_qty > 1e-8 and _prev_orphan_side in ("LONG", "SHORT"):
+                                    self._reconcile_missing_close_from_exchange(
+                                        closed_qty=_prev_orphan_qty,
+                                        prev_side=_prev_orphan_side,
+                                        prev_entry=_prev_orphan_entry,
+                                        fallback_px=float(getattr(self, "last_price", 0.0) or current_price or _prev_orphan_entry),
+                                        reason=f"{reason} [ORPHAN_EXCHANGE_FLAT]",
+                                    )
                                 self._reset_flat_state()
                                 self.sync.update_position(symbol=self.symbol, side="FLAT", contracts=0.0, entry_price=0.0)
                                 self.log(f"✅ [持倉已對齊歸零] {self.symbol} 交易所無可平對向倉位 (remote={_remote_side}:{rem_qty:.4f})，解除 ReduceOnly 重試。")
@@ -1211,6 +1436,14 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                 except Exception as _oo_exc:
                                     _logger.debug("Cancel blocking reduceOnly orders failed: %s", _oo_exc)
                             if rem_qty < float(self.position or 0.0):
+                                _shrunk_qty = float(self.position or 0.0) - rem_qty
+                                self._reconcile_missing_close_from_exchange(
+                                    closed_qty=_shrunk_qty,
+                                    prev_side=_remote_side,
+                                    prev_entry=float(self.entry_price or getattr(self, "_last_known_entry_price", 0.0) or 0.0),
+                                    fallback_px=float(getattr(self, "last_price", 0.0) or current_price or self.entry_price),
+                                    reason=f"{reason} [EXCHANGE_QTY_SHRUNK]",
+                                )
                                 self.position = rem_qty
                                 self.position_side = _remote_side
                                 self.sync.update_position(symbol=self.symbol, side=self.position_side, contracts=self.position, entry_price=self.entry_price)
@@ -1278,12 +1511,24 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         step = tick if tick > 0.0 else max(px * 0.0001, 1e-8)
         if bid > 0.0 and ask > 0.0:
             side_u = order_side.upper()
-            if side_u == "BUY":
-                max_passive = (ask - step) if (ask - bid) <= (step * 1.5) else min(bid, ask - step)
-                px = max_passive if max_passive > 0.0 else px
-            else:
-                min_passive = (bid + step) if (ask - bid) <= (step * 1.5) else max(ask, bid + step)
-                px = min_passive
+            try:
+                from crypto_trading.maker_execution_engine import compute_microprice_passive_price
+                _mp_info = compute_microprice_passive_price(
+                    side_u,
+                    bid,
+                    ask,
+                    bid_sz if dpeg_enabled else 0.0,
+                    ask_sz if dpeg_enabled else 0.0,
+                    tick_size=tick,
+                )
+                px = float(_mp_info.get("price") or px)
+            except Exception:
+                if side_u == "BUY":
+                    max_passive = (ask - step) if (ask - bid) <= (step * 1.5) else min(bid, ask - step)
+                    px = max_passive if max_passive > 0.0 else px
+                else:
+                    min_passive = (bid + step) if (ask - bid) <= (step * 1.5) else max(ask, bid + step)
+                    px = min_passive
             if dpeg_enabled:
                 if (bid_sz <= 0.0 or ask_sz <= 0.0) and adapter is not None and callable(getattr(adapter, "fetch_order_book", None)):
                     try:
@@ -1395,19 +1640,14 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 or (self.position_side == "SHORT" and fill_side == "BUY")
             )
             _resolved_oid = str(ex_oid or (remote or {}).get("id") or (remote or {}).get("orderId") or cid or "")
-            if _is_red and self.position_side in ("LONG", "SHORT") and fill_qty > 0.0 and fill_px > 0.0:
-                _close_already_booked = False
-                if _resolved_oid and hasattr(self, "sync") and hasattr(self.sync, "has_order"):
-                    try:
-                        _close_already_booked = self.sync.has_order(_resolved_oid) is True
-                    except Exception as _cb_exc:
-                        _logger.debug("close has_order check skipped for %s: %s", _resolved_oid, _cb_exc)
+            if _is_red and (self.position_side in ("LONG", "SHORT") or float(pend.get("pre_order_pos") or 0.0) > 0.0) and fill_qty > 0.0 and fill_px > 0.0:
+                _close_already_booked = self._is_close_trade_logged(_resolved_oid)
                 if _close_already_booked:
                     self.pending_limit_order = None
                     return True, False
                 _prev_pos = float(self.position)
-                _prev_entry = float(self.entry_price)
-                _prev_side = str(self.position_side)
+                _prev_entry = float(self.entry_price) if float(self.entry_price or 0.0) > 0.0 else float(getattr(self, "_last_known_entry_price", 0.0) or 0.0)
+                _prev_side = str(self.position_side) if self.position_side in ("LONG", "SHORT") else str(pend.get("pre_order_side") or getattr(self, "_last_known_position_side", "FLAT") or "FLAT").upper()
                 _has_pre_pos = "pre_order_pos" in pend and str(pend.get("pre_order_side") or "") == _prev_side
                 if _has_pre_pos:
                     _pre_pos_val = max(0.0, float(pend.get("pre_order_pos") or 0.0))
@@ -1416,7 +1656,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     _next_pos = min(_prev_pos, _target_rem) if _prev_pos < _pre_pos_val else _target_rem
                     _fee_denom = max(_pre_pos_val, float(close_amt), 1e-12)
                 else:
-                    close_amt = min(_prev_pos, fill_qty)
+                    close_amt = min(_prev_pos, fill_qty) if _prev_pos > 0.0 else fill_qty
                     _next_pos = max(0.0, _prev_pos - close_amt)
                     _fee_denom = max(_prev_pos, float(close_amt), 1e-12)
                 _close_ratio = min(1.0, float(close_amt) / _fee_denom)
@@ -1598,24 +1838,21 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     (self.position_side == "LONG" and _pf_side == "SELL")
                     or (self.position_side == "SHORT" and _pf_side == "BUY")
                 )
-                _pf_already = False
-                if _pf_oid and hasattr(self, "sync") and hasattr(self.sync, "has_order"):
-                    try:
-                        _pf_already = self.sync.has_order(_pf_oid) is True
-                    except Exception as _pfb_exc:
-                        _logger.debug("partial cancel has_order check skipped for %s: %s", _pf_oid, _pfb_exc)
+                _pf_already = self._is_close_trade_logged(_pf_oid) if _pf_is_red else (
+                    bool(_pf_oid and hasattr(self, "sync") and hasattr(self.sync, "has_order") and self.sync.has_order(_pf_oid) is True)
+                )
                 _pf_rsn = str(pend.get("reason") or f"Partial Maker Fill ({status_tok})")
                 if not _pf_already:
-                    if _pf_is_red and self.position_side in ("LONG", "SHORT"):
+                    if _pf_is_red and (self.position_side in ("LONG", "SHORT") or float(pend.get("pre_order_pos") or 0.0) > 0.0):
                         _prev_pos = float(self.position)
                         _pre_ord_p = pend.get("pre_order_pos")
                         _already_reconciled_red = (
                             _pre_ord_p is not None
                             and _prev_pos <= max(0.0, float(_pre_ord_p) - float(_pf_qty)) + 1e-9
                         )
-                        _prev_entry = float(self.entry_price)
-                        _prev_side = str(self.position_side)
-                        _close_amt = 0.0 if _already_reconciled_red else min(_prev_pos, _pf_qty)
+                        _prev_entry = float(self.entry_price) if float(self.entry_price or 0.0) > 0.0 else float(getattr(self, "_last_known_entry_price", 0.0) or 0.0)
+                        _prev_side = str(self.position_side) if self.position_side in ("LONG", "SHORT") else str(pend.get("pre_order_side") or getattr(self, "_last_known_position_side", "FLAT") or "FLAT").upper()
+                        _close_amt = _pf_qty if _already_reconciled_red else (min(_prev_pos, _pf_qty) if _prev_pos > 0.0 else _pf_qty)
                         if _close_amt > 0.0:
                             _close_ratio = min(1.0, float(_close_amt) / max(_prev_pos, float(_close_amt), 1e-12))
                             _closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * _close_ratio
@@ -1641,7 +1878,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                 else (((_prev_entry - _pf_px) / _prev_entry * 100.0) if _prev_entry > 0.0 else 0.0)
                             )
                             self.balance_usdt += _gross - _fee_r
-                            self.position = max(0.0, _prev_pos - _close_amt)
+                            if not _already_reconciled_red:
+                                self.position = max(0.0, _prev_pos - _close_amt)
                             self.entry_fee_usdt = max(0.0, float(getattr(self, "entry_fee_usdt", 0.0)) - _closed_entry_fee)
                             if hasattr(self, "risk_manager") and hasattr(self.risk_manager, "record_realized_pnl"):
                                 self.risk_manager.record_realized_pnl(_net_pnl)
@@ -1766,6 +2004,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             if (not _pf_booked) and _pf_qty <= 0.0 and "分批止盈" in str(pend.get("reason") or ""):
                 self.partial_tp_taken = False
             self.pending_limit_order = None
+            if abs(float(getattr(self, "position", 0.0) or 0.0)) < 1e-8 and isinstance(getattr(self, "_last_rebalance_state", None), dict):
+                self._last_rebalance_state["pending_limit_order_id"] = ""
             self.log(f"🔄 [限價單已結束] {self.symbol} status={status_tok} filled={_pf_qty:.6f} booked={_pf_booked} order_id={ex_oid or cid}")
             return True, False
         return False, True
@@ -1825,6 +2065,38 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             except Exception as _tk_exc:
                                 _logger.debug("pending order SL preempt ticker check skipped: %s", _tk_exc)
                         if not _sl_preempt:
+                            _rep_cnt = int(pend.get("replaces_count") or 0)
+                            if _elapsed_s >= 30.0 and _rep_cnt < 3 and hasattr(adapter, "fetch_ticker") and hasattr(adapter, "cancel_order"):
+                                try:
+                                    from crypto_trading.maker_execution_engine import MakerFirstExecutionStateMachine, MakerOrderState
+                                    _tkr_r = adapter.fetch_ticker(self.symbol) or {}
+                                    _rb = float(_tkr_r.get("bid") or 0.0)
+                                    _ra = float(_tkr_r.get("ask") or 0.0)
+                                    if _rb > 0.0 and _ra > 0.0:
+                                        _sm_r = getattr(self, "_maker_exec_sm", None) or MakerFirstExecutionStateMachine()
+                                        self._maker_exec_sm = _sm_r
+                                        _mos = MakerOrderState.from_dict(pend)
+                                        _rep_dec = _sm_r.evaluate_reprice(
+                                            _mos,
+                                            _rb,
+                                            _ra,
+                                            float(_tkr_r.get("bidVolume") or _tkr_r.get("bidSize") or 0.0),
+                                            float(_tkr_r.get("askVolume") or _tkr_r.get("askSize") or 0.0),
+                                            tick_size=float(getattr(getattr(self, "instrument_spec", None), "price_tick", 0.0) or 0.0),
+                                            elapsed_sec=_elapsed_s,
+                                        )
+                                        if _rep_dec.get("action") == "PAUSE_ADVERSE_SELECTION":
+                                            pend["status"] = "PAUSED_ADVERSE_SELECTION"
+                                            return True
+                                        if _rep_dec.get("action") == "CANCEL_REPLACE":
+                                            pend["replaces_count"] = int(_mos.replaces_count)
+                                            pend["cancels_count"] = int(_mos.cancels_count)
+                                            pend["limit_price"] = float(_mos.limit_price)
+                                            if isinstance(getattr(self, "_exec_quality_stats", None), dict):
+                                                self._exec_quality_stats["replaces"] = int(self._exec_quality_stats.get("replaces", 0)) + 1
+                                                self._exec_quality_stats["cancels"] = int(self._exec_quality_stats.get("cancels", 0)) + 1
+                                except Exception as _mrp_exc:
+                                    _logger.debug("maker reprice eval skipped for %s: %s", self.symbol, _mrp_exc)
                             return True
                 except Exception as _ttl_exc:
                     _logger.debug("pending order ttl parse skipped: %s", _ttl_exc)
@@ -1861,6 +2133,22 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         except Exception as f2_exc:
                             err_s = f"{err_s} {str(f2_exc).lower()}"
                     if any(tok in err_s for tok in ("-2011", "-2013", "unknown order", "order does not exist")):
+                        if bool(pend.get("reduce_only")) and float(pend.get("pre_order_pos") or self.position or 0.0) > 0.0:
+                            _race_qty = float(pend.get("amount") or pend.get("pre_order_pos") or self.position or 0.0)
+                            _race_side = str(pend.get("pre_order_side") or self.position_side or getattr(self, "_last_known_position_side", "FLAT") or "FLAT").upper()
+                            _race_entry = float(self.entry_price or getattr(self, "_last_known_entry_price", 0.0) or 0.0)
+                            _race_px = float(pend.get("limit_price") or getattr(self, "last_price", 0.0) or _race_entry)
+                            if _race_side in ("LONG", "SHORT"):
+                                _oid_race = str(ex_oid or cid or "")
+                                if hasattr(adapter, "fetch_my_trades"):
+                                    self._reconcile_missing_close_from_exchange(
+                                        closed_qty=_race_qty,
+                                        prev_side=_race_side,
+                                        prev_entry=_race_entry,
+                                        fallback_px=_race_px,
+                                        reason=f"{pend.get('reason') or 'CANCEL_RACE'} [CANCEL_RACE_CLOSE]",
+                                        order_id=_oid_race,
+                                    )
                         if cid:
                             self.order_manager.update_order_state(
                                 str(cid),
@@ -1931,7 +2219,19 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         cur_qty = float(self.position or 0.0)
         cur_signed = cur_qty if self.position_side == "LONG" else (-cur_qty if self.position_side == "SHORT" else 0.0)
         cur_w = (cur_signed * px) / eq
-        tgt_w = max(-cfg.max_weight, min(cfg.max_weight, float(raw_target_weight or 0.0)))
+        _raw_strat_w = float(raw_target_weight or 0.0)
+        self._last_raw_strategy_weight = _raw_strat_w
+        _netted_ovr = getattr(self, "_netted_target_weight_override", None)
+        _netted_applied = False
+        if _netted_ovr is not None:
+            try:
+                _ovr_f = float(_netted_ovr)
+                if math.isfinite(_ovr_f):
+                    _raw_strat_w = _ovr_f
+                    _netted_applied = True
+            except (TypeError, ValueError):
+                _netted_applied = False
+        tgt_w = max(-cfg.max_weight, min(cfg.max_weight, _raw_strat_w))
         if max_notional_usdt is not None and eq > 0.0:
             cap_w = max(0.0, float(max_notional_usdt) / eq)
             tgt_w = max(-cap_w, min(cap_w, tgt_w))
@@ -1974,6 +2274,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             "emergency_stop_pct": round(emg_stop_pct, 4),
             "last_rebalance_action": act,
             "last_rebalance_reason": str(dec.get("reason") or ""),
+            "netted_override_applied": _netted_applied,
             "pending_limit_order_id": str((_plo or {}).get("exchange_order_id") or (_plo or {}).get("client_order_id") or "") if isinstance(_plo, dict) else "",
         }
         _cd_rem = int(getattr(self, "_post_exit_cooldown", 0) or 0)
@@ -2016,6 +2317,28 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 ))
             if _emg_closed:
                 self._post_exit_cooldown = max(0, int(cfg.emergency_exit_cooldown_bars))
+            return dec
+        if act == "SOFT_UNWIND":
+            if abs(cur_qty) >= min_qty:
+                _unwind_qty = min(abs(cur_qty), float(dec.get("qty") or (abs(tgt_w - cur_w) * eq / px)))
+                if _unwind_qty >= min_qty:
+                    close_side = "SELL" if self.position_side == "LONG" else "BUY"
+                    self.execute_order(
+                        close_side,
+                        _unwind_qty,
+                        px,
+                        reason=f"CONTINUOUS_{dec.get('reason', 'SOFT_MAKER_UNWIND')}",
+                        reduce_only=True,
+                        prefer_maker=True,
+                        skip_no_trade_band=True,
+                        urgent_exit=False,
+                    )
+            if self.position_side in ("LONG", "SHORT") and float(self.entry_price or 0.0) > 0.0:
+                ep = float(self.entry_price)
+                self.active_stop_loss = (ep * (1.0 - emg_stop_pct)) if self.position_side == "LONG" else (ep * (1.0 + emg_stop_pct))
+            _plo_su = getattr(self, "pending_limit_order", None)
+            if isinstance(_plo_su, dict):
+                self._last_rebalance_state["pending_limit_order_id"] = str(_plo_su.get("exchange_order_id") or _plo_su.get("client_order_id") or "")
             return dec
         if act in ("HOLD", "DD_HALT"):
             if abs(cur_qty) >= min_qty and float(self.entry_price or 0.0) > 0.0:

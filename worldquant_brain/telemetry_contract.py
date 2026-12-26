@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import math
+from typing import Any, Iterable, Mapping, Sequence
+
+
+def extract_ai_pool_batch_items(raw_payload: Any) -> tuple[list[dict[str, Any]], int]:
+    if isinstance(raw_payload, list):
+        items = [x for x in raw_payload if isinstance(x, Mapping)]
+        return [dict(x) for x in items], len(items)
+    if isinstance(raw_payload, Mapping):
+        raw_items = raw_payload.get("candidates")
+        if not isinstance(raw_items, list):
+            raw_items = raw_payload.get("alphas")
+        items = [dict(x) for x in raw_items if isinstance(x, Mapping)] if isinstance(raw_items, list) else []
+        audit = raw_payload.get("audit_summary")
+        reported = 0
+        if isinstance(audit, Mapping):
+            raw_tot = audit.get("total_candidates")
+            if raw_tot is not None and not isinstance(raw_tot, bool):
+                try:
+                    reported = max(0, int(raw_tot))
+                except (TypeError, ValueError):
+                    reported = 0
+        return items, max(len(items), reported)
+    return [], 0
+
+
+def filter_submit_ready_elites(
+    candidates: Iterable[Mapping[str, Any]],
+    *,
+    max_abs_corr: float = 0.68,
+    min_sharpe: float = 1.58,
+    min_fitness: float = 1.0,
+) -> list[dict[str, Any]]:
+    elites: list[dict[str, Any]] = []
+    for raw in candidates:
+        if not isinstance(raw, Mapping):
+            continue
+        if bool(raw.get("corr_blocked", False)):
+            continue
+        corr_bad = False
+        for ck in ("prod_corr", "prod_correlation", "self_corr", "self_correlation", "local_self_corr", "local_self_correlation"):
+            cv = raw.get(ck)
+            if cv is None or isinstance(cv, bool):
+                continue
+            try:
+                cvf = float(cv)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(cvf) and abs(cvf) >= float(max_abs_corr):
+                corr_bad = True
+                break
+        if corr_bad:
+            continue
+        try:
+            sh = float(raw.get("sharpe") or 0.0)
+            ft = float(raw.get("fitness") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(sh) and math.isfinite(ft) and sh >= float(min_sharpe) and ft >= float(min_fitness):
+            elites.append(dict(raw))
+
+    def _sort_key(row: Mapping[str, Any]) -> tuple[float, float, float]:
+        vals: list[float] = []
+        for k in ("score", "fitness", "sharpe"):
+            try:
+                fv = float(row.get(k) or 0.0)
+                vals.append(fv if math.isfinite(fv) else 0.0)
+            except (TypeError, ValueError):
+                vals.append(0.0)
+        return (vals[0], vals[1], vals[2])
+
+    elites.sort(key=_sort_key, reverse=True)
+    return elites
+
+
+def is_viable_empty_queue(stage: str, rows: Sequence[Any]) -> bool:
+    return str(stage or "").strip().upper() == "VIABLE_EMPTY" and not rows

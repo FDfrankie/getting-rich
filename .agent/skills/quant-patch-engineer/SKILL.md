@@ -23,7 +23,8 @@ Build, verify, and apply updates directly to the Antigravity Quant local NTFS mi
    - Never modify `.env`.
    - Never delete active local SQLite databases (`C:\quant_envs\state\*.db`) or active Knowledge Base files.
    - Never disable `BRAIN_AUTO_SUBMIT_ENABLED`.
-   - Never set `live_order_entry_approved=true` without explicit user approval in the current turn.
+- Never set `live_order_entry_approved=true` without explicit user approval in the current turn (new Crypto sleeves like `C_ac_r` / `BLEND_BC` run `BINANCE_TESTNET` only).
+   - Never delete/prune unique candidates in `ai_tuned_alphas/` (Zero Pruning), and never start/restart `Quant_WebUI` (permanently disabled).
 
 3. Author a single-file idempotent installer `install_p<N>_<topic>.py`.
    - Accept `--root` (default `.`) and resolve paths relative to `root`.

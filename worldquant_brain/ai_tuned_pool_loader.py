@@ -338,6 +338,33 @@ _SMOOTHING_OPS: frozenset[str] = frozenset({
 })
 
 
+def compute_eiv_priority_score(
+    pass_prob: float,
+    corr_prob: float,
+    freshness_decay: float = 1.0,
+    expert_gap_weight: float = 1.0,
+) -> float:
+    pp = max(0.0, min(1.0, float(pass_prob or 0.0)))
+    cp = max(0.0, min(1.0, float(corr_prob or 0.0)))
+    fd = max(0.05, min(1.5, float(freshness_decay if freshness_decay is not None else 1.0)))
+    egw = max(0.25, float(expert_gap_weight if expert_gap_weight is not None else 1.0))
+    return round(egw * pp * (1.0 - cp) * fd, 6)
+
+
+def compute_freshness_decay(batch_date_str: str, *, half_life_days: float = 14.0, now_utc: datetime | None = None) -> float:
+    ds = str(batch_date_str or "").strip()
+    if len(ds) != 8 or not ds.isdigit():
+        return 0.75
+    try:
+        dt_b = datetime.strptime(ds, "%Y%m%d").replace(tzinfo=timezone.utc)
+        ref = now_utc or datetime.now(timezone.utc)
+        age_days = max(0.0, (ref - dt_b).total_seconds() / 86400.0)
+        hl = max(1.0, float(half_life_days))
+        return round(float(math.exp(-age_days / hl)), 6)
+    except Exception:
+        return 0.75
+
+
 def compute_candidate_ev_score(
     pass_prob: float,
     corr_risk_prob: float,
@@ -389,7 +416,7 @@ def _iter_batch_files(pool_dir: Path) -> list[Path]:
     files = sorted(
         pool_dir.glob("ai_tuned_batch_*.json"),
         key=lambda p: (
-            1 if p.name == _MASTER_BATCH_FILENAME else 0,
+            0 if p.name == _MASTER_BATCH_FILENAME else 1,
             _extract_batch_date(p.name),
             p.name,
         ),
@@ -555,6 +582,22 @@ def load_ai_tuned_pool_batch(
         pending: list[tuple[tuple[str, int], int, int, str, str, str, dict[str, Any]]] = []
         group_counts: dict[tuple[str, str, int, str], int] = {}
         local_seen: set[str] = set()
+        seen_expr_canon: set[tuple[str, int, str]] = set()
+        _stale_days_raw = os.getenv("BRAIN_AI_POOL_STALE_DAYS", "")
+        if _stale_days_raw.strip():
+            try:
+                _stale_days = max(0, int(_stale_days_raw))
+            except ValueError:
+                _stale_days = 0
+        elif os.getenv("PYTEST_CURRENT_TEST"):
+            _stale_days = 0
+        else:
+            _stale_days = 30
+        _stale_cutoff_ymd = (
+            (datetime.now(timezone.utc) - __import__("datetime").timedelta(days=_stale_days)).strftime("%Y%m%d")
+            if _stale_days > 0
+            else ""
+        )
         _excl_set = {str(r or "").strip().upper() for r in (exclude_regions or ()) if str(r or "").strip()}
         _excl_rd_set: set[tuple[str, int]] = set()
         for _rd_item in (exclude_region_delays or ()):
@@ -584,10 +627,12 @@ def load_ai_tuned_pool_batch(
 
         for bf_idx, bf in enumerate(batch_files):
             _bf_date = _extract_batch_date(bf.name)
+            if _stale_cutoff_ymd and bf.name != "ai_tuned_batch_master.json" and _bf_date and len(_bf_date) == 8 and _bf_date.isdigit() and _bf_date < _stale_cutoff_ymd:
+                continue
             _max_grp = max(group_counts.values()) if group_counts else 0
             if _max_grp >= eff_limit and len(pending) >= max(eff_limit * 3, 30):
                 break
-            _min_stop_grp = min(eff_limit, 8 if (force_quick_d1 or prefer_quick_only) else 5)
+            _min_stop_grp = min(eff_limit, 10)
             if bf_idx >= 24 and _max_grp >= _min_stop_grp:
                 break
             if pending and ((not drain_oldest and _bf_date < pending[0][0][0]) or (drain_oldest and _bf_date > pending[0][0][0])) and _max_grp >= _min_stop_grp:
@@ -610,8 +655,8 @@ def load_ai_tuned_pool_batch(
                     _rc_hit = _FILE_REGIONS_CACHE.get(_bf_cache_k)
                     if _rc_hit is not None and _rc_hit[0] == _bf_stat_sig and _rc_hit[1].issubset(_excl_set):
                         continue
-            except OSError:
-                pass
+            except OSError as _exc_l658:
+                _logger.debug("Suppressed %s at ai_tuned_pool_loader.py:658: %s", type(_exc_l658).__name__, _exc_l658)
             _eff_date_key = ("99999999" if not _bf_date else str(99999999 - int(_bf_date)) if _bf_date.isdigit() else _bf_date) if drain_oldest else _bf_date
             fresh_tier = (_eff_date_key, max(0, 10000 - bf_idx))
             _raw_lg_hit = _RAW_LARGE_BATCH_CACHE.get(_bf_resolve) if _bf_stat_sig is not None else None
@@ -750,7 +795,9 @@ def load_ai_tuned_pool_batch(
                             elif _sur_pass >= 0.20:
                                 orth_score += 1
                         parent_id = str(item.get("parent_alpha_id") or "")
-                        _ev_score = compute_candidate_ev_score(_sur_pass, _sur_corr, 1.0, 1.5 if _j_reg in _UNCOVERED_PYRAMID_REGIONS else 1.0)
+                        _fd_lg = compute_freshness_decay(fresh_tier[0])
+                        _egw_lg = 3.0 if (_j_reg == "USA" and _j_dly == 0) else (1.8 if _j_reg in _UNCOVERED_PYRAMID_REGIONS else 1.0)
+                        _ev_score = compute_eiv_priority_score(_sur_pass, _sur_corr, _fd_lg, _egw_lg)
                         _job_copy = {
                             "expression": expr,
                             "settings": sett,
@@ -903,7 +950,9 @@ def load_ai_tuned_pool_batch(
                 _job_copy = dict(job_tpl)
                 _job_copy["surrogate_pass_prob"] = round(_sur_pass, 4)
                 _job_copy["surrogate_corr_risk"] = round(_sur_corr, 4)
-                _job_copy["ev_score"] = compute_candidate_ev_score(_sur_pass, _sur_corr, 1.0, 1.5 if _j_reg in _UNCOVERED_PYRAMID_REGIONS else 1.0)
+                _fd_sm = compute_freshness_decay(fresh_tier[0])
+                _egw_sm = 3.0 if (_j_reg == "USA" and _j_dly == 0) else (1.8 if _j_reg in _UNCOVERED_PYRAMID_REGIONS else 1.0)
+                _job_copy["ev_score"] = compute_eiv_priority_score(_sur_pass, _sur_corr, _fd_sm, _egw_sm)
                 if prefer_quick_only:
                     _js = dict(_job_copy.get("settings") or {})
                     if _j_reg == "USA" and _j_dly == 0:
@@ -919,6 +968,10 @@ def load_ai_tuned_pool_batch(
                         _job_copy["stage"] = "AI_TUNED_QUICK"
                 _eff_js = _job_copy.get("settings") or sett
                 local_seen.add(chash)
+                _expr_norm_k = (_j_reg, _j_dly, re.sub(r"\s+", "", str(expr or "").lower()))
+                if _expr_norm_k in seen_expr_canon:
+                    continue
+                seen_expr_canon.add(_expr_norm_k)
                 _gkey = (_eff_js["region"], _eff_js["universe"], _eff_js["delay"], _eff_js["simulationMode"])
                 group_counts[_gkey] = group_counts.get(_gkey, 0) + 1
                 pending.append((fresh_tier, prio, _eff_orth, batch_id, parent_id, chash, _job_copy))
@@ -930,13 +983,29 @@ def load_ai_tuned_pool_batch(
         if not pending:
             return []
 
+        def _usa_d0_expert_gap_tier(job_d: Mapping[str, Any]) -> int:
+            _js_d = job_d.get("settings") if isinstance(job_d.get("settings"), Mapping) else {}
+            _r_d = str(_js_d.get("region") or "").upper()
+            _d_raw = _js_d.get("delay")
+            _d_i = int(_d_raw) if _d_raw is not None else 1
+            if _r_d != "USA" or _d_i != 0:
+                return 0
+            _ds_l = str(job_d.get("dataset_id") or "").lower()
+            _th_l = str(job_d.get("theme") or job_d.get("category") or "").lower()
+            _ex_l = str(job_d.get("expression") or "").lower()
+            if any(k in _th_l for k in ("pv", "fundamental")) or any(k in _ds_l for k in ("pv", "fnd", "fund")) or any(k in _ex_l for k in ("close", "vwap", "returns", "cashflow", "assets", "ebitda", "operating_income", "sales", "equity", "debt")):
+                return 2
+            return 1
+
         pending.sort(
             key=lambda t: (
-                1 if (str((t[6].get("settings") or {}).get("region") or "").upper() == "USA" and (t[6].get("settings") or {}).get("delay") is not None and int((t[6].get("settings") or {}).get("delay")) == 0) else 0,
+                _usa_d0_expert_gap_tier(t[6]),
+                t[0][0],
                 round(float(t[6].get("ev_score") or 0.0), 4),
                 t[1],
+                round(1.0 - float(t[6].get("surrogate_corr_risk") or 0.0), 4),
                 t[2],
-                t[0],
+                t[0][1],
                 t[3],
             ),
             reverse=True,
@@ -961,7 +1030,7 @@ def load_ai_tuned_pool_batch(
             if _fresh[0] == _top_date:
                 st_rec["has_top_date"] = True
 
-        _min_full = min(eff_limit, 5)
+        _min_full = eff_limit
         _last_reg = _LAST_DISPATCHED_REG_BY_DB.get(_db_cache_k, "")
 
         def _sig_rank(kv: tuple[tuple[str, str, int, str], dict[str, Any]]) -> tuple[Any, ...]:
@@ -976,9 +1045,9 @@ def load_ai_tuned_pool_batch(
             is_usa_d0_gap = 1 if (reg == "USA" and dly == 0) else 0
             rot_ok = 1 if (reg != _last_reg or len(_sig_stats) <= 1) else 0
             return (
-                1 if info["has_top_date"] else 0,
-                is_full,
                 is_usa_d0_gap,
+                is_full,
+                1 if info["has_top_date"] else 0,
                 rot_ok if is_full else 1,
                 info["max_fresh"],
                 info["max_prio"],
@@ -1143,20 +1212,14 @@ def prune_dispatched_ai_tuned_batches(
             try:
                 bf.unlink()
                 pruned.append(bf.name)
-            except OSError:
-                pass
+            except OSError as _exc_l1215:
+                _logger.debug("Suppressed %s at ai_tuned_pool_loader.py:1215: %s", type(_exc_l1215).__name__, _exc_l1215)
     return pruned
 
 
 def release_unsimulated_ai_tuned(db_path: str | Path, hashes: list[str] | tuple[str, ...] | set[str]) -> int:
     """Release transient 429/AUTH_FAILED ai_tuned_ingest_history entries so unsimulated alphas retry later."""
     _EXHAUSTED_FILE_CACHE.clear()
-    _FILE_REGIONS_CACHE.clear()
-    _FIELD_INDEX_CACHE.clear()
-    _CORR_TRACKER_CACHE.clear()
-    _PARSED_BATCH_CACHE.clear()
-    _RAW_LARGE_BATCH_CACHE.clear()
-    _RAW_LARGE_BATCH_CURSOR.clear()
     clean = [str(h or "").strip() for h in hashes if str(h or "").strip()]
     if not clean:
         return 0

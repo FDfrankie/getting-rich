@@ -128,7 +128,7 @@ def _cross_process_file_lock(lock_path: Path, timeout_sec: float = 5.0) -> Itera
                     break
                 except OSError:
                     if time.monotonic() >= deadline:
-                        break
+                        raise TimeoutError(f"Lock timeout on {lock_path}")
                     time.sleep(0.05)
         else:
             import fcntl
@@ -140,7 +140,7 @@ def _cross_process_file_lock(lock_path: Path, timeout_sec: float = 5.0) -> Itera
                     break
                 except OSError:
                     if time.monotonic() >= deadline:
-                        break
+                        raise TimeoutError(f"Lock timeout on {lock_path}")
                     time.sleep(0.05)
         yield
     finally:
@@ -431,8 +431,11 @@ class BrainAuthSessionMixin:
             st["utc_date"] = today_str
             st["auth_attempts_today"] = int(st.get("auth_attempts_today") or 0) if prev_date == today_str else 1
             st["last_auth_attempt_utc"] = cur.strftime("%Y-%m-%dT%H:%M:%SZ")
+            st["updated_at_utc"] = cur.isoformat()
             st["auth_429_blocked_until_utc"] = blocked_until
             st["biometrics_required"] = bool(biometrics_required)
+            if biometrics_required:
+                st["biometrics_set_at_utc"] = cur.isoformat()
             st["last_error"] = reason[:500]
             _atomic_write_json_file(spath, st)
         try:
@@ -446,7 +449,7 @@ class BrainAuthSessionMixin:
             logger.debug("BRAIN_AUTH_429 alert dispatch skipped: %s", exc)
         return blocked_until
 
-    def _clear_auth_429_block(self) -> None:
+    def _clear_auth_429_block(self, *, reset_cooldown: bool = True) -> None:
         spath = self._effective_auth_state_file()
         if spath is None:
             return
@@ -458,6 +461,9 @@ class BrainAuthSessionMixin:
             st["auth_429_blocked_until_utc"] = None
             st["biometrics_required"] = False
             st["last_error"] = None
+            if reset_cooldown:
+                st["last_signin_epoch"] = 0.0
+                st["last_auth_attempt_utc"] = None
             _atomic_write_json_file(spath, st)
 
     @property
@@ -624,9 +630,34 @@ class BrainAuthSessionMixin:
                                 return True
                         except Exception as _r401_exc:
                             logger.debug("401 preflight retry skipped: %s", _r401_exc)
-                        logger.info("Persisted WorldQuant BRAIN cookies expired (HTTP 401); clearing before fresh login.")
+                        logger.info("Persisted WorldQuant BRAIN cookies expired (HTTP 401); checking fresh disk cookie before login.")
                         self.authenticated = False
+                        _prev_t = str(existing_cookies.get("t") or "")
                         self._clear_session_cookies()
+                        if self._load_persisted_cookies():
+                            _new_cookies = self._extract_session_cookies(self.session)
+                            _new_t = str(_new_cookies.get("t") or "")
+                            if _new_t and _new_t != _prev_t:
+                                try:
+                                    _probe_hot = self.session.get(f"{self.BASE_URL}/users/self", timeout=min(self.timeout, 15.0))
+                                    if int(getattr(_probe_hot, "status_code", 0) or 0) == 200:
+                                        self._shared_cookies.update(self._extract_session_cookies(self.session))
+                                        if self._fixed_session is None:
+                                            self._auth_generation += 1
+                                            self._thread_local.auth_generation = self._auth_generation
+                                        self.authenticated = True
+                                        self._auth_obtained_at_monotonic = time.monotonic()
+                                        _exp_vh = extract_jwt_exp(_new_t)
+                                        self._jwt_exp_epoch = float(_exp_vh) if _exp_vh else 0.0
+                                        self._save_persisted_cookies()
+                                        self._clear_auth_429_block(reset_cooldown=True)
+                                        logger.info("Reloaded fresh disk WorldQuant BRAIN cookies after 401 (0 POST /authentication calls)")
+                                        return True
+                                except Exception as _hot_exc:
+                                    logger.debug("Fresh disk cookie probe skipped: %s", _hot_exc)
+                                self._clear_session_cookies()
+                            else:
+                                self._clear_session_cookies()
                     elif _pcode == 403:
                         self.authenticated = False
                         self._clear_session_cookies()

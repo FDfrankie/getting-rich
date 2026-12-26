@@ -86,6 +86,9 @@ def compute_implementation_shortfall(
     db_path: Path | str,
     slippage_alert_bps: float = 10.0,
     fee_ratio_alert: float = 0.35,
+    *,
+    since_utc: str | None = None,
+    symbols: Sequence[str] | None = None,
 ) -> Dict[str, Any]:
     dp = Path(db_path)
     if not dp.exists():
@@ -101,8 +104,24 @@ def compute_implementation_shortfall(
         }
         if "idempotent_orders" not in tables or "orders" not in tables:
             return {"ok": False, "error": "missing_required_tables", "matched_orders": 0}
+        _ord_wheres = [
+            "exchange_order_id IS NOT NULL",
+            "TRIM(exchange_order_id) != ''",
+            "price IS NOT NULL AND price > 0",
+            "UPPER(COALESCE(status, '')) IN ('FILLED', 'CLOSED', 'PARTIALLY_FILLED')",
+        ]
+        _sql_params: list[Any] = []
+        if since_utc:
+            _ord_wheres.append("timestamp >= ?")
+            _sql_params.append(str(since_utc).strip())
+        if symbols:
+            _norm_syms = sorted({str(s).strip().upper().replace("/", "") for s in symbols if str(s).strip()})
+            if _norm_syms:
+                _ph_s = ",".join("?" for _ in _norm_syms)
+                _ord_wheres.append(f"UPPER(REPLACE(COALESCE(symbol, ''), '/', '')) IN ({_ph_s})")
+                _sql_params.extend(_norm_syms)
         rows = conn.execute(
-            """
+            f"""
             SELECT i.exchange_order_id, i.symbol, i.side, i.order_type,
                    i.price AS req_price, o.price AS fill_price,
                    o.amount, o.cost, o.fee, o.status, o.timestamp
@@ -116,16 +135,14 @@ def compute_implementation_shortfall(
                        MAX(status) AS status,
                        MAX(timestamp) AS timestamp
                 FROM orders
-                WHERE exchange_order_id IS NOT NULL
-                  AND TRIM(exchange_order_id) != ''
-                  AND price IS NOT NULL AND price > 0
-                  AND UPPER(COALESCE(status, '')) IN ('FILLED', 'CLOSED', 'PARTIALLY_FILLED')
+                WHERE {' AND '.join(_ord_wheres)}
                 GROUP BY exchange_order_id
             ) o ON i.exchange_order_id = o.exchange_order_id
             WHERE i.exchange_order_id IS NOT NULL
               AND TRIM(i.exchange_order_id) != ''
               AND i.price IS NOT NULL AND i.price > 0
-            """
+            """,
+            _sql_params,
         ).fetchall()
         total_matched = len(rows)
         is_bps_list: List[float] = []
@@ -219,6 +236,61 @@ def compute_implementation_shortfall(
         if fee_to_gross is not None and fee_to_gross > fee_ratio_alert:
             alerts.append(f"HIGH_FEE_TO_ABS_PNL:{fee_to_gross:.3f}")
 
+        maker_fills = 0
+        taker_fills = 0
+        o_cols = {
+            str(c[1]).lower()
+            for c in conn.execute("PRAGMA table_info(orders)").fetchall()
+            if c and len(c) > 1 and c[1]
+        }
+        _otype_expr = "order_type" if "order_type" in o_cols else "'' AS order_type"
+        all_ord_rows = conn.execute(
+            f"SELECT {_otype_expr}, status, price, amount, cost, fee, timestamp FROM orders WHERE {' AND '.join(_ord_wheres)}",
+            _sql_params,
+        ).fetchall()
+        post_p557_maker = 0
+        post_p557_taker = 0
+        post_p557_notional = 0.0
+        post_p557_fee = 0.0
+        p557_cutoff = "2026-12-23"
+        for ar in all_ord_rows:
+            _px = float(ar["price"] or 0.0)
+            _am = float(ar["amount"] or 0.0)
+            _co = float(ar["cost"] or (_px * _am))
+            _fe = float(ar["fee"] or 0.0)
+            _ot = str(ar["order_type"] or "").upper()
+            _ts = str(ar["timestamp"] or "")
+            _bps = (_fe / _co * 10000.0) if (_co > 0.0 and _fe > 0.0) else (-1.0)
+            _is_mk = (_bps > 0.0 and _bps < 3.5) or (_bps <= 0.0 and _ot == "LIMIT")
+            if _is_mk:
+                maker_fills += 1
+            else:
+                taker_fills += 1
+            if _ts >= p557_cutoff:
+                post_p557_notional += max(0.0, _co)
+                post_p557_fee += max(0.0, _fe)
+                if _is_mk:
+                    post_p557_maker += 1
+                else:
+                    post_p557_taker += 1
+        _tot_fills_mt = maker_fills + taker_fills
+        maker_ratio_pct = (maker_fills / _tot_fills_mt * 100.0) if _tot_fills_mt > 0 else 0.0
+        taker_ratio_pct = (100.0 - maker_ratio_pct) if _tot_fills_mt > 0 else 0.0
+        _cancel_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM orders WHERE UPPER(COALESCE(status, '')) IN ('CANCELED', 'CANCELLED', 'EXPIRED')"
+            ).fetchone()[0]
+        )
+        cancel_replace_rate = (_cancel_cnt / max(1, _tot_fills_mt + _cancel_cnt))
+        _p557_tot = post_p557_maker + post_p557_taker
+        post_p557_cohort = {
+            "cutoff_date": p557_cutoff,
+            "maker_fills": post_p557_maker,
+            "taker_fills": post_p557_taker,
+            "maker_ratio_pct": round((post_p557_maker / _p557_tot * 100.0) if _p557_tot > 0 else 0.0, 2),
+            "avg_fee_bps": round((post_p557_fee / post_p557_notional * 10000.0) if post_p557_notional > 0.0 else 0.0, 3),
+        }
+
         return {
             "ok": True,
             "updated_at_utc": _utc_now_iso(),
@@ -231,6 +303,13 @@ def compute_implementation_shortfall(
             "total_is_usdt": round(total_is_usdt, 4),
             "avg_fee_bps": round(overall_fee_bps, 4),
             "total_exec_drag_bps": round(total_drag_bps, 4),
+            "maker_fills": maker_fills,
+            "taker_fills": taker_fills,
+            "maker_ratio_pct": round(maker_ratio_pct, 2),
+            "taker_ratio_pct": round(taker_ratio_pct, 2),
+            "cancel_replace_rate": round(cancel_replace_rate, 4),
+            "arrival_mid_is_bps": overall_is["mean_bps"],
+            "post_p557_cohort": post_p557_cohort,
             "implementation_shortfall": overall_is,
             "by_order_type": type_breakdown,
             "top_symbols": sym_breakdown,
@@ -246,3 +325,27 @@ def atomic_write_drift_report(out_path: Path | str, payload: Dict[str, Any]) -> 
     tmp = p.with_suffix(p.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     os.replace(tmp, p)
+
+
+def refresh_execution_drift_report(
+    db_path: Path | str | None = None,
+    out_path: Path | str | None = None,
+    *,
+    runtime_telemetry: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
+    from data_persistence.state_paths import resolve_sqlite_path
+
+    base_dir = Path(__file__).resolve().parent.parent
+    dp = Path(db_path) if db_path is not None else Path(
+        resolve_sqlite_path("STATE_DB_PATH", "system_state.db", base_dir / "data_persistence" / "system_state.db")
+    )
+    op = Path(out_path) if out_path is not None else (base_dir / "data_persistence" / "execution_drift_report.json")
+    is_rep = compute_implementation_shortfall(dp)
+    payload: Dict[str, Any] = {
+        "updated_at_utc": _utc_now_iso(),
+        "implementation_shortfall": is_rep,
+    }
+    if isinstance(runtime_telemetry, dict) and runtime_telemetry:
+        payload["runtime_maker_telemetry"] = dict(runtime_telemetry)
+    atomic_write_drift_report(op, payload)
+    return payload

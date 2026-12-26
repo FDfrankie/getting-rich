@@ -399,11 +399,25 @@ def run_whitespace_discovery(
             )
             pass_p = float(sc.get("pass_prob") or 0.25)
             corr_p = float(sc.get("corr_risk_prob") or 0.15)
-            if sc.get("surrogate_active") and (sc.get("corr_gate_trusted") is not False) and dly != 0:
+            if sc.get("surrogate_active") and (sc.get("corr_gate_trusted") is not False):
                 thr = resolve_effective_corr_threshold(0.88, sc)
                 if corr_p >= thr:
                     surrogate_rejected += 1
                     continue
+            try:
+                from worldquant_brain.corr_immune import CorrImmuneTracker
+                _ci_ws = CorrImmuneTracker(db_path)
+                if _ci_ws.should_block_candidate(
+                    reg,
+                    expr,
+                    is_rescue=False,
+                    neutralization=str(sett.get("neutralization") or ""),
+                )[0]:
+                    surrogate_rejected += 1
+                    continue
+            except Exception as _ci_exc:
+                import logging as _ws_ci_lg
+                _ws_ci_lg.getLogger(__name__).debug("whitespace CorrImmuneTracker check skipped: %s", _ci_exc)
             est_sec = 45.0 if reg in ("ASI", "JPN", "CHN", "GLB") else 25.0
             ev_ps = round((pass_p * max(0.05, 1.0 - corr_p) * pmult) / est_sec, 6)
             picked_for_target.append({

@@ -283,6 +283,10 @@ def normalize_margin_ratio(margin: Any) -> float | None:
     return val / 10000.0 if val > 0.5 else val
 
 
+OFFICIAL_D0_MIN_SHARPE: float = 2.69
+CHN_D0_MIN_SHARPE: float = 3.49
+
+
 def meets_regular_metric_floor(
     sharpe: Any,
     fitness: Any,
@@ -300,7 +304,7 @@ def meets_regular_metric_floor(
     reg_u = str(region or "USA").strip().upper() or "USA"
     dly = int(delay if delay is not None else 1)
     if dly == 0:
-        min_sh = 3.49 if reg_u == "CHN" else 2.69
+        min_sh = CHN_D0_MIN_SHARPE if reg_u == "CHN" else OFFICIAL_D0_MIN_SHARPE
         req_fit = 1.50 if min_fitness is None else float(min_fitness)
     elif reg_u == "CHN":
         min_sh = 2.08 if consultant_mode else 1.50

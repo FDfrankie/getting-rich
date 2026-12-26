@@ -42,12 +42,12 @@ class VolSqueezeFundingStrategy(BaseStrategy):
         bb_mult: float = 2.0,
         kc_window: int = 20,
         kc_mult: float = 1.5,
-        squeeze_lookback: int = 96,
-        squeeze_pct: float = 0.35,
-        release_lookback: int = 6,
-        breakout_atr_mult: float = 0.25,
-        vol_mult: float = 1.10,
-        min_body_ratio: float = 0.32,
+        squeeze_lookback: int | None = None,
+        squeeze_pct: float | None = None,
+        release_lookback: int | None = None,
+        breakout_atr_mult: float | None = None,
+        vol_mult: float | None = None,
+        min_body_ratio: float | None = None,
         atr_span: int = 14,
         sl_atr_mult: float = 2.0,
         trail_atr_mult: float = 2.8,
@@ -55,28 +55,39 @@ class VolSqueezeFundingStrategy(BaseStrategy):
         max_stop_loss_pct: float = 0.015,
         funding_long_cap: float = 0.0005,
         funding_short_floor: float = -0.0003,
-        funding_z_window: int = 180,
+        funding_z_window: int | None = None,
         funding_z_cap: float = 1.5,
         target_ann_vol: float = 0.22,
         min_leverage_scale: float = 0.25,
         max_leverage_scale: float = 0.85,
         pullback_atr_mult: float = 0.15,
         limit_timeout_minutes: int = 20,
-        cooldown_bars: int = 4,
+        cooldown_bars: int | None = None,
+        decouple_vol_sizing: bool = False,
+        stateful_hold: bool | None = None,
+        max_hold_bars: int = 18,
     ) -> None:
         self.timeframe = str(timeframe or "1h").strip().lower()
         self.preferred_timeframe = self.timeframe
         self.name = f"vol_squeeze_funding_{self.timeframe}"
+        self._tf_scale = max(1.0, _BARS_PER_YEAR["1h"] / _BARS_PER_YEAR.get(self.timeframe, 8760.0))
+        _is_4h = self.timeframe == "4h"
         self.bb_window = max(5, int(bb_window))
         self.bb_mult = float(bb_mult)
         self.kc_window = max(5, int(kc_window))
         self.kc_mult = float(kc_mult)
-        self.squeeze_lookback = max(20, int(squeeze_lookback))
-        self.squeeze_pct = max(0.05, min(0.80, float(squeeze_pct)))
-        self.release_lookback = max(1, int(release_lookback))
-        self.breakout_atr_mult = max(0.0, float(breakout_atr_mult))
-        self.vol_mult = max(0.5, float(vol_mult))
-        self.min_body_ratio = max(0.0, min(0.95, float(min_body_ratio)))
+        _sq_lb = int(squeeze_lookback) if squeeze_lookback is not None else max(20, int(round(96.0 / self._tf_scale)))
+        self.squeeze_lookback = max(20, _sq_lb)
+        _eff_sq_pct = squeeze_pct if squeeze_pct is not None else 0.35
+        self.squeeze_pct = max(0.05, min(0.80, float(_eff_sq_pct)))
+        _rel_lb = int(release_lookback) if release_lookback is not None else max(2, int(round(6.0 / self._tf_scale)))
+        self.release_lookback = max(1, _rel_lb)
+        _eff_brk = breakout_atr_mult if breakout_atr_mult is not None else 0.25
+        self.breakout_atr_mult = max(0.0, float(_eff_brk))
+        _eff_vm = vol_mult if vol_mult is not None else 1.10
+        self.vol_mult = max(0.5, float(_eff_vm))
+        _eff_br = min_body_ratio if min_body_ratio is not None else 0.32
+        self.min_body_ratio = max(0.0, min(0.95, float(_eff_br)))
         self.atr_span = max(3, int(atr_span))
         self.sl_atr_mult = float(sl_atr_mult)
         self.trail_atr_mult = float(trail_atr_mult)
@@ -85,14 +96,19 @@ class VolSqueezeFundingStrategy(BaseStrategy):
         self.max_stop_loss_pct = max(0.008, min(0.015, float(max_stop_loss_pct)))
         self.funding_long_cap = float(funding_long_cap)
         self.funding_short_floor = float(funding_short_floor)
-        self.funding_z_window = max(20, int(funding_z_window))
+        _fz_win = int(funding_z_window) if funding_z_window is not None else max(30, int(round(180.0 / self._tf_scale)))
+        self.funding_z_window = max(20, _fz_win)
         self.funding_z_cap = float(funding_z_cap)
         self.target_ann_vol = float(target_ann_vol)
         self.min_leverage_scale = float(min_leverage_scale)
         self.max_leverage_scale = float(max_leverage_scale)
         self.pullback_atr_mult = float(pullback_atr_mult)
         self.limit_timeout_minutes = int(limit_timeout_minutes)
-        self.cooldown_bars = max(0, int(cooldown_bars))
+        _cd_bars = int(cooldown_bars) if cooldown_bars is not None else max(1, int(round(4.0 / self._tf_scale)))
+        self.cooldown_bars = max(0, _cd_bars)
+        self.decouple_vol_sizing = bool(decouple_vol_sizing)
+        self.stateful_hold = bool(decouple_vol_sizing) if stateful_hold is None else bool(stateful_hold)
+        self.max_hold_bars = max(1, int(max_hold_bars))
         self.enable_pyramiding = False
 
     def generate_signals(
@@ -106,6 +122,8 @@ class VolSqueezeFundingStrategy(BaseStrategy):
         n = len(out)
         if n == 0:
             out["signal"] = np.array([], dtype=np.float64)
+            out["raw_signal"] = np.array([], dtype=np.float64)
+            out["ann_vol"] = np.array([], dtype=np.float64)
             out["exit_signal"] = np.array([], dtype=np.int8)
             return out
 
@@ -143,9 +161,16 @@ class VolSqueezeFundingStrategy(BaseStrategy):
         prior_squeeze = squeeze_on.shift(1).fillna(False).rolling(self.release_lookback, min_periods=1).max() > 0.5
         squeeze_release = prior_squeeze & (~squeeze_on)
 
+        _tfs = float(getattr(self, "_tf_scale", 1.0) or 1.0)
+        _slope_diff = max(1, int(round(3.0 / _tfs)))
+        _vol_med_win = max(8, int(round(20.0 / _tfs)))
+        _oi_chg_bars = max(1, int(round(4.0 / _tfs)))
+        _ann_vol_win = max(10, int(round(30.0 / _tfs)))
+        _btc_ema_span = max(10, int(round(40.0 / _tfs)))
+        _btc_ret_bars = max(2, int(round(6.0 / _tfs)))
         mom_ema = close_s.ewm(span=self.bb_window, adjust=False, min_periods=1).mean()
-        slope = mom_ema.diff(3).fillna(0.0)
-        vol_med = vol_s.shift(1).rolling(20, min_periods=5).median().replace(0.0, np.nan)
+        slope = mom_ema.diff(_slope_diff).fillna(0.0)
+        vol_med = vol_s.shift(1).rolling(_vol_med_win, min_periods=max(3, _vol_med_win // 4)).median().replace(0.0, np.nan)
         vol_expand = (vol_s >= self.vol_mult * vol_med).fillna(True)
         bar_range = (high_s - low_s).abs().replace(0.0, np.nan)
         body_ratio = ((close_s - open_s).abs() / bar_range).fillna(0.0)
@@ -158,22 +183,22 @@ class VolSqueezeFundingStrategy(BaseStrategy):
         else:
             fr_s = pd.Series(0.0, index=out.index, dtype=np.float64)
 
-        fr_mean = fr_s.rolling(self.funding_z_window, min_periods=20).mean().fillna(0.0)
-        fr_std = fr_s.rolling(self.funding_z_window, min_periods=20).std(ddof=0).replace(0.0, np.nan)
+        fr_mean = fr_s.rolling(self.funding_z_window, min_periods=max(10, min(20, self.funding_z_window // 2))).mean().fillna(0.0)
+        fr_std = fr_s.rolling(self.funding_z_window, min_periods=max(10, min(20, self.funding_z_window // 2))).std(ddof=0).replace(0.0, np.nan)
         fr_z = ((fr_s - fr_mean) / fr_std).fillna(0.0).clip(-5.0, 5.0)
 
         if "OPEN_INTEREST" in out.columns:
             oi_s = pd.to_numeric(out["OPEN_INTEREST"], errors="coerce").ffill()
-            oi_chg = oi_s.pct_change(4).fillna(0.0).clip(-0.5, 0.5)
+            oi_chg = oi_s.pct_change(_oi_chg_bars).fillna(0.0).clip(-0.5, 0.5)
         elif "open_interest" in out.columns:
             oi_s = pd.to_numeric(out["open_interest"], errors="coerce").ffill()
-            oi_chg = oi_s.pct_change(4).fillna(0.0).clip(-0.5, 0.5)
+            oi_chg = oi_s.pct_change(_oi_chg_bars).fillna(0.0).clip(-0.5, 0.5)
         else:
             oi_chg = pd.Series(0.0, index=out.index, dtype=np.float64)
 
         bpy = _BARS_PER_YEAR.get(self.timeframe, 8760.0)
         log_ret = np.log((close_s / prev_close.replace(0.0, np.nan)).clip(lower=1e-9)).fillna(0.0)
-        ann_vol = (log_ret.rolling(30, min_periods=10).std(ddof=0).fillna(0.01) * math.sqrt(bpy)).clip(lower=0.05, upper=3.0)
+        ann_vol = (log_ret.rolling(_ann_vol_win, min_periods=max(5, _ann_vol_win // 3)).std(ddof=0).fillna(0.01) * math.sqrt(bpy)).clip(lower=0.05, upper=3.0)
         vol_lev = (self.target_ann_vol / ann_vol).clip(lower=self.min_leverage_scale, upper=self.max_leverage_scale)
 
         btc_ok_long = np.ones(n, dtype=bool)
@@ -181,8 +206,8 @@ class VolSqueezeFundingStrategy(BaseStrategy):
         if btc_df is not None and len(btc_df) >= 20 and "Close" in btc_df.columns:
             try:
                 btc_c = pd.to_numeric(btc_df["Close"], errors="coerce").reindex(out.index, method="ffill")
-                btc_ema = btc_c.ewm(span=40, adjust=False, min_periods=1).mean()
-                btc_ret = btc_c.pct_change(6).fillna(0.0)
+                btc_ema = btc_c.ewm(span=_btc_ema_span, adjust=False, min_periods=1).mean()
+                btc_ret = btc_c.pct_change(_btc_ret_bars).fillna(0.0)
                 btc_ok_long = ((btc_c >= btc_ema * 0.992) | (btc_ret >= -0.015)).to_numpy(dtype=bool)
                 btc_ok_short = ((btc_c <= btc_ema * 1.008) | (btc_ret <= 0.015)).to_numpy(dtype=bool)
             except Exception as _exc:
@@ -204,40 +229,74 @@ class VolSqueezeFundingStrategy(BaseStrategy):
         lev_arr = vol_lev.to_numpy(dtype=np.float64)
 
         signals = np.zeros(n, dtype=np.float64)
+        raw_signals = np.zeros(n, dtype=np.float64)
         exit_signals = np.zeros(n, dtype=np.int8)
         entry_styles = np.full(n, "maker_pullback", dtype=object)
 
-        warmup = max(self.bb_window, self.kc_window, 30)
+        body_arr = body_ratio.to_numpy(dtype=np.float64)
+        warmup = max(self.bb_window, self.kc_window, _ann_vol_win)
         last_entry_i = -10**9
+        held_dir = 0
+        held_raw_mag = 0.0
+        held_lev_mag = 0.0
+        held_bars = 0
         for i in range(warmup, n):
             if close_arr[i] < mom_arr[i] and slope_arr[i] <= 0.0:
                 exit_signals[i] = -1
             elif close_arr[i] > mom_arr[i] and slope_arr[i] >= 0.0:
                 exit_signals[i] = 1
 
-            if not (rel_arr[i] or (sq_arr[i - 1] and vol_ok_arr[i])):
-                continue
-            if (i - last_entry_i) < self.cooldown_bars:
-                continue
-            if not (vol_ok_arr[i] and body_ok_arr[i]):
-                continue
+            fired_dir = 0
+            fired_raw = 0.0
+            fired_lev = 0.0
+            can_check_entry = (
+                (rel_arr[i] or (sq_arr[i - 1] and vol_ok_arr[i]))
+                and ((i - last_entry_i) >= self.cooldown_bars)
+                and (vol_ok_arr[i] and body_ok_arr[i])
+            )
+            if can_check_entry:
+                long_brk = (close_arr[i] > bb_up_arr[i] - self.breakout_atr_mult * atr_arr[i]) and (slope_arr[i] > 0.0)
+                short_brk = (close_arr[i] < bb_lo_arr[i] + self.breakout_atr_mult * atr_arr[i]) and (slope_arr[i] < 0.0)
 
-            long_brk = (close_arr[i] > bb_up_arr[i] - self.breakout_atr_mult * atr_arr[i]) and (slope_arr[i] > 0.0)
-            short_brk = (close_arr[i] < bb_lo_arr[i] + self.breakout_atr_mult * atr_arr[i]) and (slope_arr[i] < 0.0)
+                long_funding_ok = (fr_arr[i] < self.funding_long_cap) and (fr_z_arr[i] < self.funding_z_cap)
+                short_funding_ok = (fr_arr[i] > self.funding_short_floor) and (fr_z_arr[i] > -self.funding_z_cap)
 
-            long_funding_ok = (fr_arr[i] < self.funding_long_cap) and (fr_z_arr[i] < self.funding_z_cap)
-            short_funding_ok = (fr_arr[i] > self.funding_short_floor) and (fr_z_arr[i] > -self.funding_z_cap)
+                if long_brk and long_funding_ok and btc_ok_long[i]:
+                    fuel = 1.15 if fr_arr[i] < 0.0 else (0.85 if oi_arr[i] < -0.02 else 1.0)
+                    fired_dir = 1
+                    fired_raw = max(0.35, min(1.0, float(body_arr[i]) * 1.15 * fuel))
+                    fired_lev = max(self.min_leverage_scale, min(self.max_leverage_scale, lev_arr[i] * fuel))
+                    last_entry_i = i
+                elif short_brk and short_funding_ok and btc_ok_short[i]:
+                    fuel = 1.15 if fr_arr[i] > 0.0 else (0.85 if oi_arr[i] < -0.02 else 1.0)
+                    fired_dir = -1
+                    fired_raw = max(0.35, min(1.0, float(body_arr[i]) * 1.15 * fuel))
+                    fired_lev = max(self.min_leverage_scale, min(self.max_leverage_scale, lev_arr[i] * fuel))
+                    last_entry_i = i
 
-            if long_brk and long_funding_ok and btc_ok_long[i]:
-                fuel = 1.15 if fr_arr[i] < 0.0 else (0.85 if oi_arr[i] < -0.02 else 1.0)
-                mag = max(self.min_leverage_scale, min(self.max_leverage_scale, lev_arr[i] * fuel))
-                signals[i] = round(mag, 6)
-                last_entry_i = i
-            elif short_brk and short_funding_ok and btc_ok_short[i]:
-                fuel = 1.15 if fr_arr[i] > 0.0 else (0.85 if oi_arr[i] < -0.02 else 1.0)
-                mag = max(self.min_leverage_scale, min(self.max_leverage_scale, lev_arr[i] * fuel))
-                signals[i] = round(-mag, 6)
-                last_entry_i = i
+            if self.stateful_hold:
+                if fired_dir != 0:
+                    held_dir = fired_dir
+                    held_raw_mag = fired_raw
+                    held_lev_mag = fired_lev
+                    held_bars = 1
+                elif held_dir != 0:
+                    opposing_exit = (held_dir == 1 and exit_signals[i] == -1) or (held_dir == -1 and exit_signals[i] == 1)
+                    if opposing_exit or held_bars >= self.max_hold_bars:
+                        held_dir = 0
+                        held_raw_mag = 0.0
+                        held_lev_mag = 0.0
+                        held_bars = 0
+                    else:
+                        held_bars += 1
+                if held_dir != 0:
+                    decay_mult = max(0.45, 1.0 - 0.025 * max(0, held_bars - 1))
+                    raw_signals[i] = round(float(held_dir) * held_raw_mag * decay_mult, 6)
+                    signals[i] = round(float(held_dir) * held_lev_mag * decay_mult, 6)
+            else:
+                if fired_dir != 0:
+                    raw_signals[i] = round(float(fired_dir) * fired_raw, 6)
+                    signals[i] = round(float(fired_dir) * fired_lev, 6)
 
         out["ATR"] = atr_arr
         out["ATR_PCT"] = atr_pct_s.to_numpy(dtype=np.float64)
@@ -246,6 +305,7 @@ class VolSqueezeFundingStrategy(BaseStrategy):
         out["bb_width"] = bb_width.to_numpy(dtype=np.float64)
         out["funding_zscore"] = fr_z_arr
         out["oi_chg_4"] = oi_arr
+        out["ann_vol"] = ann_vol.to_numpy(dtype=np.float64)
         out["vol_leverage"] = lev_arr
         out["entry_style"] = entry_styles
         out["pullback_atr_mult"] = self.pullback_atr_mult
@@ -256,5 +316,6 @@ class VolSqueezeFundingStrategy(BaseStrategy):
             np.where(signals < 0.0, close_arr + self.pullback_atr_mult * atr_arr, close_arr),
         )
         out["exit_signal"] = exit_signals
-        out["signal"] = signals
+        out["raw_signal"] = raw_signals
+        out["signal"] = raw_signals if self.decouple_vol_sizing else signals
         return out

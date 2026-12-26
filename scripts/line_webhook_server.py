@@ -59,8 +59,8 @@ def _parse_port(raw_port: str | None, default: int = 8788) -> int:
         port = int((raw_port or str(default)).strip())
         if 1 <= port <= 65535:
             return port
-    except ValueError:
-        pass
+    except ValueError as _exc_l62:
+        _logger.debug("Suppressed %s at line_webhook_server.py:62: %s", type(_exc_l62).__name__, _exc_l62)
     return default
 
 
@@ -113,8 +113,8 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(out)
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
+        except (BrokenPipeError, ConnectionResetError, OSError) as _exc_l116:
+            _logger.debug("Suppressed %s at line_webhook_server.py:116: %s", type(_exc_l116).__name__, _exc_l116)
 
     def do_OPTIONS(self) -> None:
         clean_path = self.path.split("?", 1)[0].rstrip("/")

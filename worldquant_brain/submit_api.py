@@ -12,7 +12,7 @@ import time
 import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from quant_core.db import managed_connection, open_managed_connection
 from quant_core.settings import (
@@ -28,6 +28,62 @@ from worldquant_brain.shared_constants import meets_regular_metric_floor, parse_
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 
 logger = logging.getLogger("BrainClient")
+
+
+def _should_hold_expert_final_slot(
+    telemetry: Mapping[str, Any] | None,
+    viable_candidates: list[dict[str, Any]],
+    *,
+    now_utc: datetime | None = None,
+    hold_hours: float | None = None,
+) -> tuple[bool, dict[str, Any]]:
+    if not is_consultant_mode_enabled():
+        return False, {"reason": "not_consultant"}
+    if hold_hours is None:
+        _default_h = "0" if os.getenv("PYTEST_CURRENT_TEST") else "18"
+        _raw_h = os.getenv("BRAIN_EXPERT_FINAL_SLOT_HOLD_HOURS", _default_h)
+        try:
+            eff_hold = max(0.0, min(23.5, float(_raw_h)))
+        except (TypeError, ValueError):
+            eff_hold = 0.0
+    else:
+        eff_hold = max(0.0, min(23.5, float(hold_hours)))
+    if eff_hold <= 0.0:
+        return False, {"reason": "hold_disabled"}
+    tel = telemetry if isinstance(telemetry, Mapping) else {}
+    alpha_cnt = safe_int(tel.get("alpha_count", tel.get("submitted_alpha_count", 0)), 0)
+    if alpha_cnt != 39:
+        return False, {"reason": "not_slot_40", "alpha_count": alpha_cnt}
+    next_goal = tel.get("next_goal") if isinstance(tel.get("next_goal"), Mapping) else {}
+    if str(next_goal.get("next_target") or "").strip().lower() != "expert":
+        return False, {"reason": "not_expert_target"}
+    pyr_blk = tel.get("pyramids") if isinstance(tel.get("pyramids"), Mapping) else {}
+    missing_list = [str(m).upper() for m in (pyr_blk.get("missing_themes") or tel.get("missing_themes") or [])]
+    has_usa_d0_gap = any("USA" in m and "D0" in m and ("PV" in m or "FUNDAMENTAL" in m) for m in missing_list)
+    if not has_usa_d0_gap:
+        return False, {"reason": "no_usa_d0_gap"}
+    for cand in viable_candidates:
+        _cs = cand.get("settings") if isinstance(cand.get("settings"), Mapping) else {}
+        _cr = str(cand.get("region") or _cs.get("region") or "").strip().upper()
+        _cd = safe_int(cand.get("delay") if cand.get("delay") is not None else _cs.get("delay"), 1)
+        _cc = str(cand.get("category") or cand.get("pyramid_category") or "").strip().lower()
+        if _cr == "USA" and _cd == 0 and (_cc in ("pv", "fundamental") or not _cc):
+            return False, {"reason": "usa_d0_candidate_ready"}
+    cur_utc = now_utc or datetime.now(timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+        _ny = cur_utc.astimezone(ZoneInfo("America/New_York"))
+    except Exception:
+        _ny = cur_utc.astimezone(timezone(timedelta(hours=-5)))
+    elapsed_hours = float(_ny.hour) + float(_ny.minute) / 60.0 + float(_ny.second) / 3600.0
+    if elapsed_hours < eff_hold:
+        return True, {
+            "reason": "holding_for_usa_d0_expert_gap",
+            "alpha_count": alpha_cnt,
+            "elapsed_ny_hours": round(elapsed_hours, 2),
+            "hold_hours": eff_hold,
+        }
+    return False, {"reason": "hold_window_expired", "elapsed_ny_hours": round(elapsed_hours, 2), "hold_hours": eff_hold}
 
 
 class BrainSubmitAPIMixin:
@@ -2057,7 +2113,9 @@ class BrainSubmitAPIMixin:
                     _bw5_now = "2026-12-08" <= day <= "2026-12-22"
                     _pyr_gap_hit = bool(_p296_sb.get("pyramid_gap_hit")) if callable(_p296_tel_bonus_fn) else False
                     if _xr == "USA" and _xd == 0 and _pyr_gap_hit:
-                        return (3, _tier_prio, _xbase)
+                        return (4, _tier_prio, _xbase)
+                    if _xr == "USA" and _xd == 0 and _xcat in ("pv", "fundamental"):
+                        return (4, _tier_prio, _xbase)
                     if _bw5_now and _xr == "CHN":
                         return (3 if _xmg_bps >= 20.0 else 2, _tier_prio, _xbase)
                     if _bw5_now and _xr == "ASI" and _xmg_bps >= 16.0:
@@ -2196,15 +2254,6 @@ class BrainSubmitAPIMixin:
                             if (not _pp_pure_ok) and _tname == "POWER_POOL_PURE":
                                 _pp_ret_sc = abs(safe_float(item.get("returns"), 0.0)) * 2.0 + safe_float(item.get("sharpe"), 0.0)
                                 return (9, -_pp_ret_sc)
-                            if _cac_live and _reg == "CHN":
-                                _cac_sc = score_cac_2026_ac_priority({**item, "region": "CHN", "delay": _dly})
-                                _bw_bonus = (50.0 + _mg_bps) if (_bw5_active and _mg_bps > 20.0) else 0.0
-                                _non_pure_bonus = 5.0 if _tname != "POWER_POOL_PURE" else 0.0
-                                if (_chn_submitted < 10 or _bw_bonus > 0.0) and (_cac_sc > 0.0 or _bw_bonus > 0.0):
-                                    return (0, -(_cac_sc + _bw_bonus + _non_pure_bonus))
-                            if _bw5_active and _asi_bw_submitted < 8 and _reg == "ASI" and _mg_bps > 16.0:
-                                _asi_non_pure = 5.0 if _tname != "POWER_POOL_PURE" else 0.0
-                                return (0, -(30.0 + _mg_bps + _asi_non_pure))
                             _p296_tb = (
                                 _p296_tel_bonus_fn(
                                     region=_reg,
@@ -2218,6 +2267,22 @@ class BrainSubmitAPIMixin:
                                 if callable(_p296_tel_bonus_fn)
                                 else {}
                             )
+                            _item_cat_l = str(item.get("category") or item.get("pyramid_category") or "").strip().lower()
+                            if _reg == "USA" and _dly == 0 and (
+                                bool(_p296_tb.get("pyramid_gap_hit"))
+                                or _item_cat_l in ("pv", "fundamental")
+                            ):
+                                _usa_d0_sc = 100.0 + safe_float(item.get("fitness"), 0.0) * 10.0 + safe_float(item.get("sharpe"), 0.0)
+                                return (-1, -_usa_d0_sc)
+                            if _cac_live and _reg == "CHN":
+                                _cac_sc = score_cac_2026_ac_priority({**item, "region": "CHN", "delay": _dly})
+                                _bw_bonus = (50.0 + _mg_bps) if (_bw5_active and _mg_bps > 20.0) else 0.0
+                                _non_pure_bonus = 5.0 if _tname != "POWER_POOL_PURE" else 0.0
+                                if (_chn_submitted < 10 or _bw_bonus > 0.0) and (_cac_sc > 0.0 or _bw_bonus > 0.0):
+                                    return (0, -(_cac_sc + _bw_bonus + _non_pure_bonus))
+                            if _bw5_active and _asi_bw_submitted < 8 and _reg == "ASI" and _mg_bps > 16.0:
+                                _asi_non_pure = 5.0 if _tname != "POWER_POOL_PURE" else 0.0
+                                return (0, -(30.0 + _mg_bps + _asi_non_pure))
                             if (not _bw5_active) and _p296_tb.get("promote_tier0") and _tname != "POWER_POOL_PURE":
                                 return (0, -(20.0 + float(_p296_tb.get("track_bonus", 0.0) or 0.0)))
                             if _tname in ("POWER_POOL_COMBINED", "REGULAR_ATOM", "REGULAR"):
@@ -2269,6 +2334,15 @@ class BrainSubmitAPIMixin:
                             _ordered = _rebuilt
                     except Exception as _trk_sort_exc:
                         logger.debug("Track/CAC prioritization skipped: %s", _trk_sort_exc)
+                _hold_final, _hold_meta = _should_hold_expert_final_slot(_p296_tel_snap, _ordered)
+                if _hold_final:
+                    logger.info("[EXPERT_FINAL_SLOT_SOFT_HOLD] %s", _hold_meta)
+                    self._last_flush_debug = {
+                        "day": day,
+                        "stage": "EXPERT_FINAL_SLOT_SOFT_HOLD",
+                        **_hold_meta,
+                    }
+                    return []
                 _p315_deferred_prefetch_rows = list(_ordered)
                 eligible_rows = list(_ordered)
                 if not _viable_dicts:

@@ -1,5 +1,7 @@
 """B-CAVE Online Change-Point Detector (IEEE TKDE 2025) for Crypto Crash/Slippage & BRAIN OOS Decay."""
 from __future__ import annotations
+import logging
+_logger = logging.getLogger(__name__)
 
 import math
 from collections import deque
@@ -25,16 +27,16 @@ class BCaveChangePointDetector:
                 tz = float(threshold_z)
                 if math.isfinite(tz):
                     self.threshold_z = max(1.0, tz)
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _exc_l28:
+                _logger.debug("Suppressed %s at bcave_detector.py:28: %s", type(_exc_l28).__name__, _exc_l28)
         self.drift = 0.5
         if not isinstance(drift, bool):
             try:
                 dr = float(drift)
                 if math.isfinite(dr):
                     self.drift = max(0.0, dr)
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as _exc_l36:
+                _logger.debug("Suppressed %s at bcave_detector.py:36: %s", type(_exc_l36).__name__, _exc_l36)
         self._buf: deque[float] = deque(maxlen=self.window)
         self._cusum_pos: float = 0.0
         self._cusum_neg: float = 0.0

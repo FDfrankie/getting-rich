@@ -1,76 +1,97 @@
 {
+  "updated_at_utc": "2026-12-26T09:14:27.803165Z",
   "implementation_shortfall": {
     "ok": true,
-    "updated_at_utc": "2026-12-19T21:03:48.875127Z",
+    "updated_at_utc": "2026-12-26T09:14:27.802518Z",
     "db_path": "C:\\quant_envs\\state\\system_state.db",
-    "matched_orders": 14,
+    "matched_orders": 61,
     "outliers_dropped": 0,
     "nonzero_drift_orders": 4,
-    "total_notional_usdt": 35997.2741,
-    "total_fee_usdt": 17.7645,
+    "total_notional_usdt": 103799.9415,
+    "total_fee_usdt": 40.5312,
     "total_is_usdt": -0.0,
-    "avg_fee_bps": 4.9349,
-    "total_exec_drag_bps": 4.9349,
+    "avg_fee_bps": 3.9047,
+    "total_exec_drag_bps": 3.9047,
+    "maker_fills": 29,
+    "taker_fills": 32,
+    "maker_ratio_pct": 47.54,
+    "taker_ratio_pct": 52.46,
+    "cancel_replace_rate": 0.0,
+    "arrival_mid_is_bps": -0.0,
+    "post_p557_cohort": {
+      "cutoff_date": "2026-12-23",
+      "maker_fills": 14,
+      "taker_fills": 0,
+      "maker_ratio_pct": 100.0,
+      "avg_fee_bps": 2.0
+    },
     "implementation_shortfall": {
-      "count": 14,
+      "count": 61,
       "mean_bps": -0.0,
       "median_bps": 0.0,
-      "p95_bps": 0.0002,
-      "abs_mean_bps": 0.0002
+      "p95_bps": 0.0,
+      "abs_mean_bps": 0.0
     },
     "by_order_type": {
       "LIMIT": {
-        "count": 1,
+        "count": 29,
         "mean_bps": 0.0,
         "median_bps": 0.0,
         "p95_bps": 0.0,
         "abs_mean_bps": 0.0
       },
       "MARKET": {
-        "count": 13,
+        "count": 32,
         "mean_bps": -0.0,
         "median_bps": 0.0,
-        "p95_bps": 0.0002,
-        "abs_mean_bps": 0.0002
+        "p95_bps": 0.0,
+        "abs_mean_bps": 0.0001
       }
     },
     "top_symbols": {
       "SOL/USDT": {
-        "count": 4,
+        "count": 18,
+        "mean_bps": 0.0,
+        "median_bps": 0.0,
+        "p95_bps": 0.0,
+        "abs_mean_bps": 0.0
+      },
+      "BTC/USDT": {
+        "count": 13,
+        "mean_bps": 0.0,
+        "median_bps": 0.0,
+        "p95_bps": 0.0,
+        "abs_mean_bps": 0.0
+      },
+      "LINK/USDT": {
+        "count": 9,
         "mean_bps": 0.0,
         "median_bps": 0.0,
         "p95_bps": 0.0,
         "abs_mean_bps": 0.0
       },
       "SUI/USDT": {
-        "count": 2,
-        "mean_bps": -0.0006,
-        "median_bps": -0.0006,
-        "p95_bps": -0.0013,
-        "abs_mean_bps": 0.0008
+        "count": 7,
+        "mean_bps": -0.0002,
+        "median_bps": 0.0,
+        "p95_bps": 0.0,
+        "abs_mean_bps": 0.0002
       },
-      "LINK/USDT": {
-        "count": 2,
+      "ETH/USDT": {
+        "count": 5,
         "mean_bps": 0.0,
         "median_bps": 0.0,
         "p95_bps": 0.0,
         "abs_mean_bps": 0.0
       },
-      "DOT/USDT": {
-        "count": 1,
-        "mean_bps": 0.0011,
-        "median_bps": 0.0011,
-        "p95_bps": 0.0011,
-        "abs_mean_bps": 0.0011
-      },
-      "BTC/USDT": {
-        "count": 1,
-        "mean_bps": 0.0,
-        "median_bps": 0.0,
-        "p95_bps": 0.0,
+      "AVAX/USDT": {
+        "count": 2,
+        "mean_bps": -0.0,
+        "median_bps": -0.0,
+        "p95_bps": -0.0001,
         "abs_mean_bps": 0.0
       },
-      "APT/USDT": {
+      "BNB/USDT": {
         "count": 1,
         "mean_bps": 0.0,
         "median_bps": 0.0,
@@ -84,14 +105,14 @@
         "p95_bps": 0.0,
         "abs_mean_bps": 0.0
       },
-      "AVAX/USDT": {
-        "count": 1,
-        "mean_bps": -0.0001,
-        "median_bps": -0.0001,
-        "p95_bps": -0.0001,
-        "abs_mean_bps": 0.0001
-      },
       "ARB/USDT": {
+        "count": 1,
+        "mean_bps": 0.0,
+        "median_bps": 0.0,
+        "p95_bps": 0.0,
+        "abs_mean_bps": 0.0
+      },
+      "UNI/USDT": {
         "count": 1,
         "mean_bps": 0.0,
         "median_bps": 0.0,

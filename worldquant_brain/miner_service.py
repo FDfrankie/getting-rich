@@ -243,8 +243,8 @@ def hydrate_region_datasets_from_catalog(region_code: str, delay: int | None = N
                         try:
                             if float(_cov_raw) <= 0.05:
                                 continue
-                        except (TypeError, ValueError):
-                            pass
+                        except (TypeError, ValueError) as _exc_l246:
+                            _logger.debug("Suppressed %s at miner_service.py:246: %s", type(_exc_l246).__name__, _exc_l246)
                     if str(item.get("type") or "").upper() == "VECTOR":
                         fid = f"VEC:{fid}"
                     hydrated.setdefault(ds_k, [])
@@ -830,6 +830,25 @@ def run_region_agnostic_probe(
     return client.submit_and_poll_simulation(payload)
 
 
+def _can_clear_auth_block(client: Any, *, now_utc: datetime | None = None) -> bool:
+    cur = now_utc or datetime.now(timezone.utc)
+    try:
+        if hasattr(client, "get_auth_blocked_until_utc"):
+            rem = client.get_auth_blocked_until_utc(now_utc=cur)
+            if rem:
+                return False
+        if hasattr(client, "_load_auth_state"):
+            st = client._load_auth_state()
+            if isinstance(st, dict) and bool(st.get("biometrics_required")):
+                return False
+            blk = _parse_utc_iso(str((st or {}).get("auth_429_blocked_until_utc") or "")) if isinstance(st, dict) else None
+            if blk is not None and blk > cur:
+                return False
+    except Exception:
+        return False
+    return True
+
+
 def wait_in_auth_standby(
     blocked_until_utc: str | None,
     *,
@@ -839,14 +858,26 @@ def wait_in_auth_standby(
     max_sleep_cycles: int | None = None,
     standby_prescreen_fn: Callable[[], Any] | None = None,
     reason: str | None = None,
+    client: Any = None,
 ) -> bool:
     """Sleep in Watchdog-safe standby until blocked_until_utc without spawning new /authentication storms."""
     get_now = now_fn or (lambda: datetime.now(timezone.utc))
     target_dt = _parse_utc_iso(blocked_until_utc) or _parse_utc_iso(next_utc_midnight_plus_5m(get_now()))
     cycles = 0
     _reason_lbl = str(reason or "Auth 429 circuit breaker").strip() or "Auth 429 circuit breaker"
-    _ck_path = Path(os.getenv("BRAIN_SESSION_COOKIES_PATH", r"C:\quant_envs\state\brain_session_cookies.json"))
+    _ck_path = (
+        Path(client._effective_cookie_file())
+        if client is not None and hasattr(client, "_effective_cookie_file") and client._effective_cookie_file()
+        else Path(os.getenv("BRAIN_SESSION_COOKIES_PATH", r"C:\quant_envs\state\brain_session_cookies.json"))
+    )
     _ck_mtime = float(_ck_path.stat().st_mtime) if _ck_path.exists() else 0.0
+    if _ck_path.exists() and target_dt is not None:
+        _woke_entry, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
+        if _woke_entry:
+            _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected before standby; resuming immediately!"
+            print(_hot_msg, flush=True)
+            _logger.info(_hot_msg)
+            return True
     while True:
         cur = get_now()
         if cur.tzinfo is None:
@@ -977,10 +1008,11 @@ def authenticate_with_backoff(
                     now_fn=now_fn,
                     max_sleep_cycles=standby_cycles_left,
                     standby_prescreen_fn=standby_prescreen_fn,
+                    client=client,
                 )
                 if not ok:
                     return False
-                if hasattr(client, "_clear_auth_429_block"):
+                if hasattr(client, "_clear_auth_429_block") and _can_clear_auth_block(client):
                     client._clear_auth_429_block()
                 idx = 0
                 continue
@@ -1007,10 +1039,11 @@ def authenticate_with_backoff(
                 max_sleep_cycles=standby_cycles_left,
                 standby_prescreen_fn=standby_prescreen_fn,
                 reason=getattr(dle, "reason", None),
+                client=client,
             )
             if not ok:
                 return False
-            if hasattr(client, "_clear_auth_429_block"):
+            if hasattr(client, "_clear_auth_429_block") and _can_clear_auth_block(client):
                 client._clear_auth_429_block()
             idx = 0
             continue
@@ -1654,7 +1687,8 @@ def resolve_p570_dispatch_policy(
     return {
         "local_free_only": local_free_only,
         "allow_paid_local_stage1": not local_free_only,
-        "free_track_cadence_mod": 2 if local_free_only else 3,
+        "free_track_cadence_mod": 3,
+        "free_track_turn_rem": 2 if local_free_only else None,
         "prefer_ai_on_even_turn": local_free_only,
         "drain_oldest_ai": not ai_fresh_only,
     }
@@ -2464,7 +2498,15 @@ def run_headless_miner(
         taipei_now = datetime.now(timezone(timedelta(hours=8)))
         _p315_today_cnt = client.get_daily_submission_count()
         if _p315_today_cnt >= max_daily:
-            stats["last_flush_summary"] = {"at_utc": datetime.now(timezone.utc).isoformat(), "note": "DAILY_QUOTA_FULL", "submitted_today": _p315_today_cnt, "max_daily": max_daily}
+            _prev_fs = stats.get("last_flush_summary") if isinstance(stats.get("last_flush_summary"), dict) else {}
+            _now_utc = datetime.now(timezone.utc)
+            _prev_at = str(_prev_fs.get("at_utc") or "")
+            _keep_at = (
+                _prev_at
+                if str(_prev_fs.get("note") or "") == "DAILY_QUOTA_FULL" and _prev_at[:10] == _now_utc.strftime("%Y-%m-%d")
+                else _now_utc.isoformat()
+            )
+            stats["last_flush_summary"] = {"at_utc": _keep_at, "note": "DAILY_QUOTA_FULL", "submitted_today": _p315_today_cnt, "max_daily": max_daily}
             return
         if not submit_immediately and flush_hour >= 0 and taipei_now.hour < flush_hour:
             stats["last_flush_summary"] = {"at_utc": datetime.now(timezone.utc).isoformat(), "note": f"FLUSH_WAITING_HOUR<{flush_hour}", "submitted_today": _p315_today_cnt, "max_daily": max_daily}
@@ -2729,7 +2771,7 @@ def run_headless_miner(
         except Exception as _af_boot_exc:
             print(f"[AFV2_BOOT_WARN] Falling back to legacy funnel: {_af_boot_exc}", flush=True)
     _aimd: dict[str, int] = {"cap": max(1, min(_init_cap, eff_workers, _max_ms_cap)), "clean_streak": 0}
-    _timeout_backoff: dict[str, int] = {"remaining": 0, "cap": max(4, min(6, eff_batch))}
+    _timeout_backoff: dict[str, int] = {"remaining": 0, "cap": max(6, min(8, eff_batch))}
     _overflow_batches: list[list[dict[str, Any]]] = []
     _underutil_producer = None
     try:
@@ -2747,6 +2789,7 @@ def run_headless_miner(
     _bg_prescreen_state: dict[str, Any] = {"running": False, "last_ts": 0.0}
     in_flight: list[Future[list[dict[str, Any]]]] = []
     in_flight_modes: dict[Future[list[dict[str, Any]]], str] = {}
+    in_flight_started: dict[Future[list[dict[str, Any]]], float] = {}
     cooldown_until = 0.0
     auth_blocked = False
     _cookie_watch_path = (
@@ -2754,6 +2797,7 @@ def run_headless_miner(
         if hasattr(client, "_effective_cookie_file") and client._effective_cookie_file()
         else Path(os.getenv("BRAIN_SESSION_COOKIES_PATH", r"C:\quant_envs\state\brain_session_cookies.json"))
     )
+    _last_session_keepalive_ts: float = time.monotonic()
     _cookie_watch_state: dict[str, float] = {
         "mtime": float(_cookie_watch_path.stat().st_mtime) if _cookie_watch_path.exists() else 0.0
     }
@@ -2895,9 +2939,23 @@ def run_headless_miner(
             _flush_state["running"] = True
             _flush_state["last_ts"] = time.monotonic()
 
+        def _run_flush_with_retry() -> None:
+            _delays = (0.4, 0.8, 1.5)
+            for _att in range(len(_delays) + 1):
+                try:
+                    _flush_pending_if_due()
+                    return
+                except Exception as _r_exc:
+                    _msg = str(_r_exc).lower()
+                    if ("database is locked" in _msg or "table is locked" in _msg or "sqlite" in type(_r_exc).__module__.lower()) and _att < len(_delays):
+                        _logger.debug("flush retry %d after sqlite lock: %s", _att + 1, _r_exc)
+                        time.sleep(_delays[_att])
+                        continue
+                    raise
+
         def _bg_flush_worker() -> None:
             try:
-                _flush_pending_if_due()
+                _run_flush_with_retry()
             except Exception as _bg_fl_exc:
                 print(f"[FLUSH_ERROR] {_bg_fl_exc}")
             finally:
@@ -3161,8 +3219,24 @@ def run_headless_miner(
                 _check_and_apply_hot_cookie_wakeup()
                 still_running: list[Future[list[dict[str, Any]]]] = []
                 for fut in in_flight:
+                    _fut_mode = in_flight_modes.get(fut, "QUICK")
+                    _fut_start = float(in_flight_started.get(fut, time.monotonic()))
+                    _fut_wall_cap = float(get_int_env("BRAIN_SIM_TIMEOUT_SEC", 360) if _fut_mode == "FULL" else get_int_env("BRAIN_QUICK_SIM_TIMEOUT_SEC", 300)) + 180.0
+                    if (not fut.done()) and ((time.monotonic() - _fut_start) > _fut_wall_cap):
+                        in_flight_modes.pop(fut, None)
+                        in_flight_started.pop(fut, None)
+                        fut.cancel()
+                        stats["failed"] += 1
+                        _consec_zero["count"] = int(_consec_zero.get("count", 0)) + 1
+                        _consec_zero["last_err"] = f"IN_FLIGHT_WALL_TIMEOUT_{int(_fut_wall_cap)}s"
+                        stats["consec_zero_batches"] = int(_consec_zero["count"])
+                        stats["last_batch_error"] = _consec_zero["last_err"]
+                        _logger.warning("[IN_FLIGHT_WALL_TIMEOUT] Reclaimed hung %s future after %.0fs", _fut_mode, time.monotonic() - _fut_start)
+                        exhausted = True
+                        continue
                     if fut.done():
                         in_flight_modes.pop(fut, None)
+                        in_flight_started.pop(fut, None)
                         try:
                             batch_res = fut.result()
                             if any(
@@ -3190,18 +3264,23 @@ def run_headless_miner(
                                             raise
                                         time.sleep(0.4 * (_hb_try + 1))
                                 if _had_429_res:
+                                    _rl_cnt = sum(1 for r in (batch_res or []) if str(r.get("status") or "").upper() == "RATE_LIMITED" or "429" in str(r.get("error") or ""))
+                                    _whole_batch_429 = bool(batch_res) and (_rl_cnt >= len(batch_res) or all(not bool(r.get("success")) for r in batch_res))
                                     _is_conc = any("CONCURRENT_SIMULATION" in str(r.get("error") or "").upper() for r in (batch_res or []))
-                                    if _is_conc:
+                                    if _is_conc and _whole_batch_429:
                                         _daily_sim_guard["conc_429_streak"] = int(_daily_sim_guard.get("conc_429_streak", 0)) + 1
-                                    wait_s = compute_rate_limit_backoff_sec(max(1, _consec_429["count"]), concurrent_limit=_is_conc)
-                                    cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
-                                    print(f"[COOLDOWN] Hit BRAIN 429/{'concurrent' if _is_conc else 'auth'} throttle (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
+                                    if _whole_batch_429:
+                                        wait_s = compute_rate_limit_backoff_sec(max(1, _consec_429["count"]), concurrent_limit=_is_conc)
+                                        cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
+                                        print(f"[COOLDOWN] Hit BRAIN 429/{'concurrent' if _is_conc else 'auth'} throttle (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
+                                    else:
+                                        _logger.info("[PARTIAL_429_SKIP_GLOBAL_COOLDOWN] %d/%d items rate-limited; keeping other lanes active", _rl_cnt, len(batch_res or []))
                                     _rem_g = _daily_sim_guard.get("remaining")
                                     if infinite and _rem_g is not None and int(_rem_g) <= 60 and _daily_sim_guard["conc_429_streak"] >= 2:
                                         print(f"[DAILY_SIM_LIMIT_REACHED] Remaining~{_rem_g} & 429 limit hit; switching to offline local mining until EST midnight reset.", flush=True)
                                         stats["last_batch_error"] = f"DAILY_SIM_LIMIT_STANDBY(rem={_rem_g})"
                                         _maybe_sync_to_drive(force=True)
-                                        wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen)
+                                        wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen, client=client)
                                         stats["last_batch_error"] = ""
                                         _daily_sim_guard.update({"est_date": _current_est_date(), "remaining": None, "conserve_mode": False, "conc_429_streak": 0})
                                 elif batch_res and all(not bool(r.get("success")) for r in batch_res) and any("cancel" in str(r.get("error") or "").lower() for r in batch_res):
@@ -3249,14 +3328,21 @@ def run_headless_miner(
                     _consec_zero["reauth_attempts"] = 0
                     stats["last_batch_error"] = "AUTH_STANDBY_WAITING_RESET"
                     _maybe_sync_to_drive(force=True)
-                    wait_in_auth_standby(
+                    _woke_auth = wait_in_auth_standby(
                         next_utc_midnight_plus_5m(),
                         heartbeat_sec=45.0,
                         standby_prescreen_fn=_standby_prescreen,
+                        client=client,
                     )
                     stats["last_batch_error"] = ""
+                    if _woke_auth:
+                        cooldown_until = 0.0
+                        _empty_dispatch_streak = 0
+                        _timeout_backoff["remaining"] = 0
+                        _consec_zero["count"] = 0
+                        _last_session_keepalive_ts = time.monotonic()
                     if not _check_and_apply_hot_cookie_wakeup():
-                        if hasattr(client, "_clear_auth_429_block"):
+                        if hasattr(client, "_clear_auth_429_block") and _can_clear_auth_block(client):
                             client._clear_auth_429_block()
                         if hasattr(client, "_load_persisted_cookies"):
                             client._load_persisted_cookies()
@@ -3354,14 +3440,45 @@ def run_headless_miner(
                                 auth_blocked = True
                                 break
                             _consec_zero["reauth_attempts"] = 0
-                            wait_in_auth_standby(
+                            stats["last_batch_error"] = "AUTH_STANDBY_WAITING_RESET"
+                            _maybe_sync_to_drive(force=True)
+                            _woke_reauth = wait_in_auth_standby(
                                 next_utc_midnight_plus_5m(),
                                 heartbeat_sec=45.0,
                                 standby_prescreen_fn=_standby_prescreen,
                                 reason="REAUTH_EXHAUSTED_OR_DAILY_CAP",
+                                client=client,
                             )
+                            if _woke_reauth:
+                                cooldown_until = 0.0
+                                _empty_dispatch_streak = 0
+                                _timeout_backoff["remaining"] = 0
+                                _consec_zero["count"] = 0
+                                _last_session_keepalive_ts = time.monotonic()
                         if not _check_and_apply_hot_cookie_wakeup():
                             cooldown_until = max(cooldown_until, time.monotonic() + 120.0)
+
+                _ka_interval = max(120.0, float(os.getenv("BRAIN_SESSION_KEEPALIVE_SEC", "900") or "900"))
+                if (
+                    infinite
+                    and not auth_blocked
+                    and getattr(client, "authenticated", False)
+                    and getattr(client, "session", None) is not None
+                    and not getattr(client, "offline_mode", False)
+                    and (time.monotonic() - _last_session_keepalive_ts) >= _ka_interval
+                ):
+                    _last_session_keepalive_ts = time.monotonic()
+                    try:
+                        _ka_url = f"{str(getattr(client, 'BASE_URL', 'https://api.worldquantbrain.com')).rstrip('/')}/users/self"
+                        _ka_resp = client.session.get(_ka_url, timeout=10.0)
+                        _ka_code = int(getattr(_ka_resp, "status_code", 0) or 0)
+                        if _ka_code == 200:
+                            _logger.debug("[SESSION_KEEPALIVE] /users/self HTTP 200")
+                        elif _ka_code == 401:
+                            _logger.warning("[SESSION_KEEPALIVE] /users/self returned 401; marking for refresh")
+                            client.authenticated = False
+                    except Exception as _ka_exc:
+                        _logger.debug("[SESSION_KEEPALIVE] skipped: %s", _ka_exc)
 
                 exhausted = False
                 if (
@@ -3461,7 +3578,40 @@ def run_headless_miner(
                                         print(f"[DAILY_SIM_CONSERVE] Daily submission quota ({_q_cnt}/{max_daily}) filled for {_now_est_d}; conserving Stage-1 sims", flush=True)
                             except Exception as _qchk_exc:
                                 _logger.debug("daily submission quota conserve check skipped: %s", _qchk_exc)
-                        batch: list[dict[str, Any]] = _overflow_batches.pop(0) if _overflow_batches else []
+                        batch: list[dict[str, Any]] = []
+                        if _overflow_batches:
+                            _ready_idx = next((_oi for _oi, _ob in enumerate(_overflow_batches) if len(_ob) >= 4), None)
+                            if _ready_idx is not None:
+                                batch = _overflow_batches.pop(_ready_idx)
+                            elif len(_overflow_batches) >= 2:
+                                _head_ov = _overflow_batches.pop(0)
+                                _hs0 = dict(_head_ov[0].get("settings") or {})
+                                _hkey = (
+                                    str(_hs0.get("region") or "USA").upper(),
+                                    str(_hs0.get("universe") or "TOP3000").upper(),
+                                    int(_hs0.get("delay") if _hs0.get("delay") is not None else 1),
+                                    str(_hs0.get("simulationMode") or "QUICK").upper(),
+                                )
+                                for _mi in range(len(_overflow_batches) - 1, -1, -1):
+                                    _cand_ov = _overflow_batches[_mi]
+                                    if not _cand_ov:
+                                        _overflow_batches.pop(_mi)
+                                        continue
+                                    _cs0 = dict(_cand_ov[0].get("settings") or {})
+                                    _ckey = (
+                                        str(_cs0.get("region") or "USA").upper(),
+                                        str(_cs0.get("universe") or "TOP3000").upper(),
+                                        int(_cs0.get("delay") if _cs0.get("delay") is not None else 1),
+                                        str(_cs0.get("simulationMode") or "QUICK").upper(),
+                                    )
+                                    if _ckey == _hkey and len(_head_ov) + len(_cand_ov) <= 10:
+                                        _head_ov.extend(_overflow_batches.pop(_mi))
+                                if len(_head_ov) >= 4:
+                                    batch = _head_ov
+                                else:
+                                    _overflow_batches.append(_head_ov)
+                            elif exhausted or (not in_flight and len(_overflow_batches[0]) > 0):
+                                batch = _overflow_batches.pop(0)
                         _batch_is_qf_underutil = False
                         if batch:
                             try:
@@ -3537,7 +3687,7 @@ def run_headless_miner(
                                 str(_head_s.get("universe") or "TOP3000").strip().upper(),
                                 int(_head_s.get("delay") if _head_s.get("delay") is not None else 1),
                             )
-                            _promo_lim_p443 = min(eff_batch, 6 if _anchor_p443[0] in ("CHN", "IND", "ASI", "JPN", "GLB", "EUR") else _safe_cap_p443)
+                            _promo_lim_p443 = min(eff_batch, _safe_cap_p443)
                             _promo_batch_p443: list[dict[str, Any]] = []
                             _rem_promo_p443: list[dict[str, Any]] = []
                             for _qi in stage2_full_promote_queue:
@@ -3642,7 +3792,7 @@ def run_headless_miner(
                                     if _kb_ev_prio_breaker is not None:
                                         _kb_ev_prio_breaker.record_failure("kb_ev_priority_queue", exc=_kbe_prio_exc, reason=str(_kbe_prio_exc))
                                     _logger.debug("kb_ev_priority_queue priority pop skipped: %s", _kbe_prio_exc)
-                        _uf_turn_active = (_daily_sim_guard["conserve_mode"] or (_dispatched_turn % 2 == 1)) if _p570_local_free_only else (_daily_sim_guard["conserve_mode"] or (_dispatched_turn % 3 != 0))
+                        _uf_turn_active = (_daily_sim_guard["conserve_mode"] or (_dispatched_turn % 3 == 2)) if _p570_local_free_only else (_daily_sim_guard["conserve_mode"] or (_dispatched_turn % 3 != 0))
                         if not batch and _underutil_producer is not None and _underutil_producer.has_available_catalog() and (datasets is None) and _uf_turn_active:
                             try:
                                 _uf_excl = tuple(sorted(set(("KOR", "TWN", "HKG", "DEU", "GBR")) if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() not in ("1", "true", "yes") else {"DEU", "GBR"}))
@@ -3733,12 +3883,12 @@ def run_headless_miner(
                                     _p420_ai_streak_cap = 1
                                 _ai_safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
                                 _ai_batch_cap = min(eff_batch, _ai_safe_cap)
-                                _ai_probe_turn = _p443_ai_priority_only or (not _ai_glob_cold) or (_dispatched_turn % 12 == 11)
+                                _ai_probe_turn = _p443_ai_priority_only or _p570_local_free_only or (not _ai_glob_cold) or (_dispatched_turn % 12 == 10)
                                 if _ai_probe_turn:
                                     if _p443_ai_priority_only:
                                         _eff_ai_excl: list[str] = []
                                         _eff_rd_arg: list[str] = []
-                                    elif _dispatched_turn % 12 == 11:
+                                    elif _dispatched_turn % 12 == 10:
                                         _eff_ai_excl = list(_cold_ai_regs)
                                         _eff_rd_arg = list(_eff_ai_excl_rd)
                                     elif _p434_fast_drain or _p426_drain_old_turn:
@@ -3764,13 +3914,13 @@ def run_headless_miner(
                                     _ai_pad_cap = min(eff_batch, 10)
                                     _ai_pad_cap = max(_ai_pad_cap, _ai_batch_cap)
                                     _p423_ai_mode = str((batch[0].get("settings") or {}).get("simulationMode") or "FULL").strip().upper() or "FULL"
-                                    if (not _p443_ai_priority_only) and (not _p570_local_free_only) and _afv2_holder.get("engine") is not None:
+                                    if (not _p443_ai_priority_only) and _afv2_holder.get("engine") is not None:
                                         _p249_cat = _afv2_holder.get("catalog") or {}
                                         _p249_reg = str((batch[0].get("settings") or {}).get("region") or "USA").strip().upper()
                                         if datasets_fields and not _p249_cat.get(_p249_reg) and _p249_reg == str(funnel.base_settings.get("region") or "USA").strip().upper():
                                             _p249_cat[_p249_reg] = dict(datasets_fields)
                                         if _p423_ai_mode == "FULL" and hasattr(_afv2_holder["engine"], "_top_up_full_batch"):
-                                            _full_pad_cap = min(_ai_pad_cap, max(4, min(6, int(os.getenv("BRAIN_FULL_SIM_SAFE_BATCH_SIZE", "6") or "6"))))
+                                            _full_pad_cap = min(_ai_pad_cap, max(4, min(10, int(os.getenv("BRAIN_FULL_SIM_SAFE_BATCH_SIZE", "10") or "10"))))
                                             if len(batch) < _full_pad_cap:
                                                 try:
                                                     _orig_n = len(batch)
@@ -3782,9 +3932,9 @@ def run_headless_miner(
                                         elif _p423_ai_mode == "QUICK" and hasattr(_afv2_holder["engine"], "_top_up_quick_batch"):
                                             _q_pad_cap = _ai_pad_cap
                                             if _p249_reg in ("GLB", "JPN", "ASI", "EUR"):
-                                                _h_lim = max(2, min(6, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "6") or "6")))
+                                                _h_lim = max(4, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "10") or "10")))
                                                 if _p249_reg == "GLB":
-                                                    _h_lim = min(_h_lim, max(4, min(6, int(os.getenv("BRAIN_GLB_BATCH_SIZE", "4") or "4"))))
+                                                    _h_lim = min(_h_lim, max(4, min(10, int(os.getenv("BRAIN_GLB_BATCH_SIZE", "8") or "8"))))
                                                 _q_pad_cap = min(_q_pad_cap, _h_lim)
                                             if len(batch) < _q_pad_cap:
                                                 try:
@@ -4312,7 +4462,7 @@ def run_headless_miner(
                                             batch.append(_ti)
                             except Exception as _silent_exc:
                                 _logger.debug("Suppressed %s at miner_service.py:3576: %s", type(_silent_exc).__name__, _silent_exc)
-                            if len(batch) < min(4, eff_batch) and (not _p570_local_free_only) and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
+                            if len(batch) < eff_batch and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
                                 try:
                                     _af_cat_fb = _afv2_holder.get("catalog") or {}
                                     _af_fb_b = _afv2_holder["engine"].next_batch(
@@ -4363,9 +4513,8 @@ def run_headless_miner(
                             except Exception as _silent_exc:
                                 _logger.debug("Suppressed %s at miner_service.py:3626: %s", type(_silent_exc).__name__, _silent_exc)
                         if (
-                            not _p570_local_free_only
-                            and not _has_protected_job
-                            and len(batch) < min(4, eff_batch)
+                            not _has_protected_job
+                            and len(batch) < eff_batch
                             and _afv2_holder.get("engine") is not None
                             and not _daily_sim_guard["conserve_mode"]
                         ):
@@ -4382,7 +4531,7 @@ def run_headless_miner(
                                     batch = _af_p392_b
                             except Exception as _silent_exc:
                                 _logger.debug("Suppressed %s at miner_service.py:3645: %s", type(_silent_exc).__name__, _silent_exc)
-                        elif not _p570_local_free_only and not _all_pre_popped and not _is_afv2_managed and not _has_protected_job and len(batch) < eff_batch and not _daily_sim_guard["conserve_mode"]:
+                        elif not _all_pre_popped and not _is_afv2_managed and not _has_protected_job and len(batch) < eff_batch and not _daily_sim_guard["conserve_mode"]:
                             for _top_round in range(2):
                                 if len(batch) >= eff_batch:
                                     break
@@ -4472,20 +4621,19 @@ def run_headless_miner(
                                     str(_ov_s0.get("simulationMode") or "QUICK").upper(),
                                 )
                                 _merged_ov = False
-                                if len(_rem_ov) < 4:
-                                    for _ob in _overflow_batches:
-                                        if _ob and len(_ob) + len(_rem_ov) <= 10:
-                                            _os0 = dict(_ob[0].get("settings") or {})
-                                            _okey = (
-                                                str(_os0.get("region") or "USA").upper(),
-                                                str(_os0.get("universe") or "TOP3000").upper(),
-                                                int(_os0.get("delay") if _os0.get("delay") is not None else 1),
-                                                str(_os0.get("simulationMode") or "QUICK").upper(),
-                                            )
-                                            if _okey == _ov_key:
-                                                _ob.extend(_rem_ov)
-                                                _merged_ov = True
-                                                break
+                                for _ob in _overflow_batches:
+                                    if _ob and len(_ob) + len(_rem_ov) <= 10:
+                                        _os0 = dict(_ob[0].get("settings") or {})
+                                        _okey = (
+                                            str(_os0.get("region") or "USA").upper(),
+                                            str(_os0.get("universe") or "TOP3000").upper(),
+                                            int(_os0.get("delay") if _os0.get("delay") is not None else 1),
+                                            str(_os0.get("simulationMode") or "QUICK").upper(),
+                                        )
+                                        if _okey == _ov_key:
+                                            _ob.extend(_rem_ov)
+                                            _merged_ov = True
+                                            break
                                 if not _merged_ov:
                                     _overflow_batches.append(_rem_ov)
                             print(
@@ -4505,6 +4653,7 @@ def run_headless_miner(
                         _submitted_fut = pool.submit(simulate_multi_alpha, client, batch)
                         in_flight.append(_submitted_fut)
                         in_flight_modes[_submitted_fut] = _b_sim_mode
+                        in_flight_started[_submitted_fut] = time.monotonic()
 
                 else:
                     if _check_and_apply_hot_cookie_wakeup():
@@ -4517,7 +4666,18 @@ def run_headless_miner(
                     _trigger_async_flush_if_due()
                 else:
                     try:
-                        _flush_pending_if_due()
+                        _delays_s = (0.4, 0.8, 1.5)
+                        for _att_s in range(len(_delays_s) + 1):
+                            try:
+                                _flush_pending_if_due()
+                                break
+                            except Exception as _r_exc_s:
+                                _msg_s = str(_r_exc_s).lower()
+                                if ("database is locked" in _msg_s or "table is locked" in _msg_s) and _att_s < len(_delays_s):
+                                    _logger.debug("sync flush retry %d after sqlite lock: %s", _att_s + 1, _r_exc_s)
+                                    time.sleep(_delays_s[_att_s])
+                                    continue
+                                raise
                     except Exception as _fl_exc:
                         print(f"[FLUSH_ERROR] {_fl_exc}")
                         time.sleep(1.0)
@@ -4772,6 +4932,62 @@ def check_cookie_hot_wakeup(cookies_path: str | Path, last_mtime: float) -> tupl
     except OSError as _stat_exc:
         _logger.debug("check_cookie_hot_wakeup stat skipped: %s", _stat_exc)
     return False, float(last_mtime)
+
+
+def pack_homogeneous_multi_sim_batches(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    target_size: int = 10,
+    min_flush_size: int = 8,
+    top_up_fn: Callable[[tuple[str, str, int, str], list[dict[str, Any]], int], list[dict[str, Any]]] | None = None,
+) -> list[list[dict[str, Any]]]:
+    eff_target = max(1, min(10, int(target_size or 10)))
+    eff_min = max(1, min(eff_target, int(min_flush_size or eff_target)))
+    buckets: dict[tuple[str, str, int, str], list[dict[str, Any]]] = {}
+    for cand in candidates:
+        if not isinstance(cand, Mapping):
+            continue
+        item = dict(cand)
+        sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
+        reg = str(sett.get("region") or item.get("region") or "USA").strip().upper() or "USA"
+        univ = str(sett.get("universe") or item.get("universe") or "TOP3000").strip().upper() or "TOP3000"
+        dly_raw = sett.get("delay") if sett.get("delay") is not None else item.get("delay")
+        try:
+            dly = int(dly_raw) if dly_raw is not None else 1
+        except (TypeError, ValueError):
+            dly = 1
+        mode = str(sett.get("simulationMode") or item.get("simulationMode") or "FULL").strip().upper() or "FULL"
+        bkey = (reg, univ, dly, mode)
+        buckets.setdefault(bkey, []).append(item)
+    packed: list[list[dict[str, Any]]] = []
+    for bkey, items in sorted(buckets.items(), key=lambda kv: (-int(kv[0][0] == "USA" and kv[0][2] == 0), -len(kv[1]), kv[0])):
+        ordered = sorted(
+            items,
+            key=lambda x: (
+                float(x.get("ev_score") or x.get("ev_per_sec") or 0.0),
+                float(x.get("surrogate_pass_prob") or x.get("pass_prob") or 0.5),
+                -float(x.get("surrogate_corr_risk") or x.get("corr_risk_prob") or 0.0),
+            ),
+            reverse=True,
+        )
+        pos = 0
+        while pos < len(ordered):
+            chunk = ordered[pos:pos + eff_target]
+            pos += eff_target
+            if len(chunk) < eff_target and callable(top_up_fn):
+                need = eff_target - len(chunk)
+                try:
+                    extra = top_up_fn(bkey, list(chunk), need) or []
+                    for ex in extra:
+                        if isinstance(ex, Mapping) and len(chunk) < eff_target:
+                            chunk.append(dict(ex))
+                except Exception as _tu_exc:
+                    _logger.debug("pack_homogeneous_multi_sim_batches top_up skipped for %s: %s", bkey, _tu_exc)
+            if len(chunk) >= eff_min or not packed:
+                packed.append(chunk)
+            elif len(chunk) > 0:
+                packed.append(chunk)
+    return packed
 
 
 def run_p109_cooldown_and_rescue_hook(vault_db_path: str | Path, *, in_auth_cooldown: bool = False) -> dict[str, Any]:

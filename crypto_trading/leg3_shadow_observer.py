@@ -180,11 +180,107 @@ def compute_c_1d_c1_weights(close_df: pd.DataFrame, params: dict[str, Any] | Non
     return pd.DataFrame(w_full, index=sub.index, columns=cols)
 
 
+def compute_blend_bc_weights(
+    close_df: pd.DataFrame,
+    *,
+    b_weight: float = 0.50,
+    c_weight: float = 0.50,
+    b_params: dict[str, Any] | None = None,
+    c_params: dict[str, Any] | None = None,
+) -> pd.DataFrame:
+    wb = compute_b_1d_c0_weights(close_df, params=b_params)
+    wc = compute_c_1d_c1_weights(close_df, params=c_params)
+    common = [c for c in wb.columns if c in wc.columns]
+    if not common:
+        return pd.DataFrame(0.0, index=close_df.index, columns=[])
+    tot = max(1e-12, float(b_weight) + float(c_weight))
+    bw = float(b_weight) / tot
+    cw = float(c_weight) / tot
+    blend = wb[common].fillna(0.0) * bw + wc[common].fillna(0.0) * cw
+    row_net = blend.sum(axis=1)
+    active_cnt = (blend.abs() > 1e-9).sum(axis=1).replace(0, np.nan)
+    adj = (row_net / active_cnt).fillna(0.0)
+    mask = blend.abs() > 1e-9
+    blend = blend.where(~mask, blend.sub(adj, axis=0))
+    gross = blend.abs().sum(axis=1)
+    over = gross > 1.0
+    if bool(over.any()):
+        blend.loc[over] = blend.loc[over].div(gross.loc[over], axis=0)
+    return blend
+
+
+def load_daily_funding_panel(
+    market_cache_dir: Path,
+    symbols: tuple[str, ...] = SYMBOLS_12,
+) -> pd.DataFrame:
+    series_map: dict[str, pd.Series] = {}
+    for sym in symbols:
+        cand = market_cache_dir / f"{sym}_funding_full.csv"
+        if not cand.is_file():
+            cand = market_cache_dir / f"{sym}_funding_hist.csv"
+        if not cand.is_file():
+            continue
+        try:
+            df = pd.read_csv(cand)
+            if df.empty:
+                continue
+            ts_col = next((c for c in ("FundingTime", "fundingTime", "OpenTime", "timestamp", "time") if c in df.columns), df.columns[0])
+            fr_col = next((c for c in ("FundingRate", "fundingRate", "funding_rate", "rate") if c in df.columns), df.columns[-1])
+            raw_ts = df[ts_col]
+            if pd.api.types.is_numeric_dtype(raw_ts):
+                idx = pd.to_datetime(pd.to_numeric(raw_ts, errors="coerce"), unit="ms", utc=True, errors="coerce")
+            else:
+                idx = pd.to_datetime(raw_ts, utc=True, errors="coerce")
+            vals = pd.to_numeric(df[fr_col], errors="coerce").fillna(0.0)
+            s = pd.Series(vals.to_numpy(dtype=float), index=idx).dropna()
+            s = s[~s.index.duplicated(keep="last")].sort_index()
+            daily_s = s.resample("1D").sum()
+            daily_s.index = daily_s.index.normalize()
+            series_map[sym] = daily_s
+        except Exception as _exc:
+            _logger.debug("funding cache read skipped for %s: %s", sym, _exc)
+    if not series_map:
+        return pd.DataFrame()
+    return pd.DataFrame(series_map).sort_index().fillna(0.0)
+
+
+def compute_deflated_sharpe_ratio(
+    daily_returns: pd.Series | np.ndarray,
+    *,
+    n_trials: int = 12,
+    periods_per_year: float = 365.0,
+) -> float:
+    from statistics import NormalDist
+
+    arr = np.asarray(pd.to_numeric(pd.Series(daily_returns), errors="coerce").dropna().to_numpy(dtype=float), dtype=float)
+    n = int(len(arr))
+    if n < 30:
+        return 0.0
+    sd = float(np.std(arr, ddof=1))
+    if not math.isfinite(sd) or sd <= 1e-12:
+        return 0.0
+    sr_daily = float(np.mean(arr)) / sd
+    z = (arr - float(np.mean(arr))) / sd
+    skew = float(np.mean(z ** 3))
+    kurt = float(np.mean(z ** 4))
+    nd = NormalDist()
+    nt = max(2, int(n_trials))
+    gamma_e = 0.5772156649
+    e_max_z = (1.0 - gamma_e) * nd.inv_cdf(1.0 - 1.0 / nt) + gamma_e * nd.inv_cdf(1.0 - 1.0 / (nt * math.e))
+    sr_std = math.sqrt(max(1e-9, (1.0 - skew * sr_daily + ((kurt - 1.0) / 4.0) * (sr_daily ** 2)) / max(1.0, n - 1.0)))
+    sr0 = max(0.0, e_max_z / math.sqrt(max(1.0, n - 1.0)))
+    z_stat = (sr_daily - sr0) / sr_std
+    z_stat = max(-10.0, min(10.0, z_stat))
+    return round(float(nd.cdf(z_stat)), 4)
+
+
 def simulate_shadow_nav(
     weights_df: pd.DataFrame,
     close_df: pd.DataFrame,
     *,
     fee_bps_per_side: float,
+    slippage_bps_per_side: float = 0.0,
+    funding_df: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     common_cols = [c for c in weights_df.columns if c in close_df.columns]
     w = weights_df[common_cols].fillna(0.0).to_numpy(dtype=float)
@@ -192,24 +288,111 @@ def simulate_shadow_nav(
     w_prev = np.vstack([np.zeros((1, len(common_cols))), w[:-1]])
     gross_r = np.sum(w_prev * ret, axis=1)
     turn = np.sum(np.abs(w - w_prev), axis=1)
-    cost = turn * (float(fee_bps_per_side) / 10000.0)
-    net_r = gross_r - cost
-    nav = np.cumprod(1.0 + net_r)
+    eff_bps = float(fee_bps_per_side) + float(slippage_bps_per_side)
+    cost = turn * (eff_bps / 10000.0)
+    fund_carry = np.zeros(len(weights_df), dtype=float)
+    if funding_df is not None and not funding_df.empty:
+        f_aligned = funding_df.copy()
+        f_aligned.index = pd.to_datetime(f_aligned.index, utc=True).normalize()
+        w_idx_norm = pd.to_datetime(weights_df.index, utc=True).normalize()
+        f_mat = f_aligned.reindex(index=w_idx_norm, columns=common_cols).fillna(0.0).to_numpy(dtype=float)
+        fund_carry = -np.sum(w_prev * f_mat, axis=1)
+    net_r = gross_r - cost + fund_carry
+    nav = np.cumprod(np.maximum(0.01, 1.0 + net_r))
     peak = np.maximum.accumulate(nav)
     dd = (nav / np.maximum(peak, 1e-12)) - 1.0
     mu = float(np.mean(net_r))
     sd = float(np.std(net_r, ddof=1)) if len(net_r) > 1 else 0.0
     sharpe = (mu / sd) * math.sqrt(365.0) if sd > 1e-12 else 0.0
+    neg_r = net_r[net_r < 0.0]
+    neg_sd = float(np.std(neg_r, ddof=1)) if len(neg_r) > 5 else 0.0
+    sortino = (mu / neg_sd) * math.sqrt(365.0) if neg_sd > 1e-12 else 0.0
+    years = max(0.05, len(net_r) / 365.0)
+    cagr_pct = (float(nav[-1]) ** (1.0 / years) - 1.0) * 100.0 if len(nav) else 0.0
     return {
         "days": int(len(net_r)),
         "final_nav": round(float(nav[-1]) if len(nav) else 1.0, 6),
         "net_return_pct": round(float((nav[-1] - 1.0) * 100.0) if len(nav) else 0.0, 3),
+        "cagr_pct": round(float(cagr_pct), 3),
         "sharpe": round(float(sharpe), 4),
+        "sortino": round(float(sortino), 4),
         "max_dd_pct": round(float(abs(dd.min()) * 100.0) if len(dd) else 0.0, 3),
         "avg_daily_turnover": round(float(np.mean(turn)) if len(turn) else 0.0, 4),
         "fee_drag_sum_pct": round(float(np.sum(cost) * 100.0), 3),
+        "funding_carry_sum_pct": round(float(np.sum(fund_carry) * 100.0), 3),
+        "dsr": compute_deflated_sharpe_ratio(net_r, n_trials=12),
         "daily_returns": pd.Series(net_r, index=weights_df.index),
         "nav_series": pd.Series(nav, index=weights_df.index),
+    }
+
+
+def evaluate_leg3_promotion_gate(
+    close_df: pd.DataFrame,
+    funding_df: pd.DataFrame | None = None,
+    ref_trend_daily: pd.Series | None = None,
+) -> dict[str, Any]:
+    import itertools
+
+    w_blend = compute_blend_bc_weights(close_df)
+    s1 = simulate_shadow_nav(w_blend, close_df, fee_bps_per_side=2.0, slippage_bps_per_side=0.5, funding_df=funding_df)
+    s2 = simulate_shadow_nav(w_blend, close_df, fee_bps_per_side=4.0, slippage_bps_per_side=1.0, funding_df=funding_df)
+    s3 = simulate_shadow_nav(w_blend, close_df, fee_bps_per_side=6.0, slippage_bps_per_side=1.5, funding_df=funding_df)
+
+    grid_rets: list[np.ndarray] = []
+    for lb in (7, 10, 14, 20):
+        wb_g = compute_b_1d_c0_weights(close_df, params={"lookback": lb})
+        for mw in (14, 20, 30):
+            wc_g = compute_c_1d_c1_weights(close_df, params={"mom_win": mw})
+            common_g = [c for c in wb_g.columns if c in wc_g.columns]
+            wg = 0.5 * wb_g[common_g] + 0.5 * wc_g[common_g]
+            rg = simulate_shadow_nav(wg, close_df, fee_bps_per_side=4.0, slippage_bps_per_side=1.0, funding_df=funding_df)
+            grid_rets.append(rg["daily_returns"].to_numpy(dtype=float))
+    cscv_pbo = 1.0
+    if len(grid_rets) >= 4:
+        mat = np.column_stack(grid_rets)
+        s = 8
+        t_len = (mat.shape[0] // s) * s
+        if t_len >= 64:
+            blocks = np.array_split(mat[-t_len:, :], s, axis=0)
+            overfit = 0
+            combos = list(itertools.combinations(range(s), s // 2))
+            for is_idx in combos:
+                oos_idx = tuple(i for i in range(s) if i not in is_idx)
+                is_a = np.vstack([blocks[i] for i in is_idx])
+                oos_a = np.vstack([blocks[i] for i in oos_idx])
+                is_mu, is_sd = np.nanmean(is_a, axis=0), np.nanstd(is_a, axis=0, ddof=1)
+                oos_mu, oos_sd = np.nanmean(oos_a, axis=0), np.nanstd(oos_a, axis=0, ddof=1)
+                is_sr = np.where(is_sd > 1e-12, is_mu / is_sd, 0.0)
+                oos_sr = np.where(oos_sd > 1e-12, oos_mu / oos_sd, 0.0)
+                best_j = int(np.argmax(is_sr))
+                rank = float(np.sum(oos_sr <= oos_sr[best_j])) / float(len(oos_sr))
+                if rank <= 0.5:
+                    overfit += 1
+            cscv_pbo = round(overfit / max(1, len(combos)), 4)
+
+    corr_vs_trend = _corr_pair(s2["daily_returns"], ref_trend_daily, None) if ref_trend_daily is not None else 0.0
+    abs_corr = abs(float(corr_vs_trend)) if corr_vs_trend is not None else 0.0
+    folds = np.array_split(s2["daily_returns"].to_numpy(dtype=float), 4)
+    folds_pos = sum(1 for f in folds if len(f) > 20 and float(np.sum(f)) > 0.0)
+    passed = bool(
+        s2["sharpe"] > 0.60
+        and cscv_pbo < 0.25
+        and abs_corr < 0.25
+        and s2["dsr"] > 0.50
+    )
+    return {
+        "passed": passed,
+        "recommended_mode": "BINANCE_TESTNET_PAPER_ONLY" if passed else "SHADOW_ONLY",
+        "live_order_entry_approved": False,
+        "sharpe_2x": s2["sharpe"],
+        "dsr_2x": s2["dsr"],
+        "cscv_pbo": cscv_pbo,
+        "corr_vs_trend": corr_vs_trend,
+        "folds_positive_2x": f"{folds_pos}/4",
+        "fee_1x": {k: v for k, v in s1.items() if k not in ("daily_returns", "nav_series")},
+        "fee_2x": {k: v for k, v in s2.items() if k not in ("daily_returns", "nav_series")},
+        "fee_3x": {k: v for k, v in s3.items() if k not in ("daily_returns", "nav_series")},
+        "thresholds": {"sharpe_2x_gt": 0.60, "cscv_pbo_lt": 0.25, "abs_corr_lt": 0.25, "dsr_gt": 0.50},
     }
 
 
@@ -266,6 +449,73 @@ def _corr_pair(s1: pd.Series, s2: pd.Series, tail_days: int | None = None) -> fl
     return round(val, 4) if math.isfinite(val) else None
 
 
+def _refresh_closed_market_cache(
+    market_cache_dir: Path,
+    symbols: tuple[str, ...] = SYMBOLS_12,
+    intervals: tuple[tuple[str, str], ...] = (("1d", "1d_1500"), ("4h", "4h_7500")),
+) -> dict[str, int]:
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return {"skipped": 1, "appended": 0}
+    import urllib.request
+
+    appended_total = 0
+    errors = 0
+    try:
+        with urllib.request.urlopen("https://fapi.binance.com/fapi/v1/time", timeout=6) as r:
+            server_now_ms = int(json.loads(r.read().decode("utf-8")).get("serverTime") or 0)
+    except Exception as exc:
+        _logger.debug("Leg3 server time fetch skipped: %s", exc)
+        return {"skipped": 1, "appended": 0, "errors": 1}
+    if server_now_ms <= 0:
+        return {"skipped": 1, "appended": 0, "errors": 1}
+    for sym in symbols:
+        for iv, suffix in intervals:
+            csv_p = market_cache_dir / f"{sym}_{suffix}.csv"
+            if not csv_p.is_file():
+                continue
+            try:
+                df_old = pd.read_csv(csv_p)
+                if df_old.empty or "OpenTime" not in df_old.columns:
+                    continue
+                ts_col_name = "OpenTime" if "OpenTime" in df_old.columns else ("open_time" if "open_time" in df_old.columns else df_old.columns[0])
+                last_ot = int(pd.to_numeric(df_old[ts_col_name], errors="coerce").dropna().max())
+                url = f"https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval={iv}&startTime={last_ot + 1}&limit=100"
+                with urllib.request.urlopen(url, timeout=8) as kr:
+                    klines = json.loads(kr.read().decode("utf-8"))
+                if not isinstance(klines, list) or not klines:
+                    continue
+                new_rows = []
+                for k in klines:
+                    if not isinstance(k, list) or len(k) < 7:
+                        continue
+                    ct = int(k[6])
+                    if ct >= server_now_ms:
+                        continue
+                    new_rows.append({
+                        "OpenTime": int(k[0]),
+                        "Open": float(k[1]),
+                        "High": float(k[2]),
+                        "Low": float(k[3]),
+                        "Close": float(k[4]),
+                        "Volume": float(k[5]),
+                        "CloseTime": ct,
+                    })
+                if not new_rows:
+                    continue
+                df_new = pd.DataFrame(new_rows)
+                cols_keep = [c for c in df_old.columns if c in df_new.columns or c in df_old.columns]
+                merged = pd.concat([df_old, df_new.reindex(columns=cols_keep)], ignore_index=True)
+                merged = merged.drop_duplicates(subset=["OpenTime"], keep="last").sort_values("OpenTime")
+                tmp_csv = csv_p.with_suffix(csv_p.suffix + f".{os.getpid()}.tmp")
+                merged.to_csv(tmp_csv, index=False, lineterminator="\n")
+                os.replace(tmp_csv, csv_p)
+                appended_total += len(new_rows)
+            except Exception as exc:
+                errors += 1
+                _logger.debug("Leg3 kline refresh skipped for %s %s: %s", sym, iv, exc)
+    return {"skipped": 0, "appended": appended_total, "errors": errors}
+
+
 def update_leg3_shadow_log(
     root: Path | str | None = None,
     *,
@@ -275,6 +525,7 @@ def update_leg3_shadow_log(
     mc = base / "data_persistence" / "market_cache"
     target_out = Path(out_path) if out_path is not None else (base / "data_persistence" / "crypto_leg3_shadow_log.json")
 
+    refresh_stats = _refresh_closed_market_cache(mc, SYMBOLS_12)
     close_df = _load_daily_close_panel(mc)
     if close_df.empty or len(close_df) < 60:
         payload: dict[str, Any] = {
@@ -289,15 +540,18 @@ def update_leg3_shadow_log(
 
     w_b = compute_b_1d_c0_weights(close_df)
     w_c = compute_c_1d_c1_weights(close_df)
+    w_bc = compute_blend_bc_weights(close_df)
+    funding_df = load_daily_funding_panel(mc, SYMBOLS_12)
     refs = _load_active_reference_daily_returns(mc)
 
     strategies: dict[str, Any] = {}
     for sid, wdf, params in (
         ("B_cs_momentum_reversal_1d_c0", w_b, B_1D_C0_PARAMS),
         ("C_btc_resid_momentum_1d_c1", w_c, C_1D_C1_PARAMS),
+        ("BLEND_BC_market_neutral_1d", w_bc, {"b_weight": 0.5, "c_weight": 0.5}),
     ):
-        sim_m4 = simulate_shadow_nav(wdf, close_df, fee_bps_per_side=2.0)
-        sim_t10 = simulate_shadow_nav(wdf, close_df, fee_bps_per_side=5.0)
+        sim_m4 = simulate_shadow_nav(wdf, close_df, fee_bps_per_side=2.0, slippage_bps_per_side=0.5, funding_df=funding_df)
+        sim_t10 = simulate_shadow_nav(wdf, close_df, fee_bps_per_side=5.0, slippage_bps_per_side=1.0, funding_df=funding_df)
         corrs: dict[str, Any] = {}
         for rname, rser in refs.items():
             corrs[rname] = {
@@ -329,15 +583,31 @@ def update_leg3_shadow_log(
             "recent_30d_history": recent_30d,
         }
 
+    _ref_trend = refs.get("TREND_SLEEVE_EW")
+    if _ref_trend is None:
+        _ref_trend = refs.get("ETH_VT_TSMOM")
+    promo_gate = evaluate_leg3_promotion_gate(
+        close_df,
+        funding_df=funding_df,
+        ref_trend_daily=_ref_trend,
+    )
+    now_dt_utc = datetime.now(timezone.utc)
+    latest_1d_ts = close_df.index[-1]
+    data_stale_days = round(max(0.0, (now_dt_utc - latest_1d_ts.to_pydatetime()).total_seconds() / 86400.0), 2)
     payload = {
         "ok": True,
-        "schema_version": 1,
-        "shadow_only": SHADOW_ONLY,
+        "schema_version": 2,
+        "shadow_only": not bool(promo_gate.get("passed")),
         "live_order_entry_approved": LIVE_ORDER_ENTRY_APPROVED,
-        "updated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "latest_1d_bar_utc": close_df.index[-1].isoformat(),
+        "updated_at_utc": now_dt_utc.isoformat(),
+        "latest_1d_bar_utc": latest_1d_ts.isoformat(),
+        "data_stale_days": data_stale_days,
+        "stale_warning": bool(data_stale_days > 2.0),
+        "cache_refresh": refresh_stats,
+        "funding_panel_loaded": bool(not funding_df.empty),
         "symbols_loaded": list(close_df.columns),
         "days_loaded": int(len(close_df)),
+        "promotion_gate": promo_gate,
         "strategies": strategies,
     }
     _atomic_write_json(target_out, payload)

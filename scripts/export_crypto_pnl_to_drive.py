@@ -153,6 +153,195 @@ def _connect_sqlite_ro(db_path: Path) -> sqlite3.Connection:
         return sqlite3.connect(str(db_path), timeout=5.0)
 
 
+def reconcile_sqlite_from_exchange_income_events(
+    db_path: Path | None = None,
+    *,
+    cutoff_dt: datetime | None = None,
+) -> dict[str, Any]:
+    resolved = Path(
+        db_path
+        or resolve_sqlite_path(
+            "STATE_DB_PATH",
+            "system_state.db",
+            _resolve_data_dir() / "system_state.db",
+        )
+    )
+    if not resolved.exists():
+        return {"ok": False, "reason": "db_missing", "reconciled": False}
+    eff_cutoff = cutoff_dt or _resolve_cohort_cutoff_utc()
+    cutoff_ms = int(eff_cutoff.timestamp() * 1000)
+    conn = sqlite3.connect(str(resolved), timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        tables = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "exchange_income_events" not in tables:
+            return {"ok": True, "reconciled": False, "reason": "no_income_table"}
+        inc_rows = conn.execute(
+            "SELECT event_key, tran_id, symbol, income_type, income, event_time_ms "
+            "FROM exchange_income_events WHERE event_time_ms >= ?",
+            (cutoff_ms,),
+        ).fetchall()
+        if not inc_rows:
+            return {"ok": True, "reconciled": False, "reason": "no_post_cutoff_events"}
+        ex_realized = 0.0
+        ex_commission = 0.0
+        ex_funding = 0.0
+        max_ms = 0
+        for ir in inc_rows:
+            itype = str(ir["income_type"] or "").strip().upper()
+            val = _safe_finite_float(ir["income"], 0.0)
+            ems = int(ir["event_time_ms"] or 0)
+            if ems > max_ms:
+                max_ms = ems
+            if itype == "REALIZED_PNL":
+                ex_realized += val
+            elif itype == "COMMISSION":
+                ex_commission += val
+            elif itype == "FUNDING_FEE":
+                ex_funding += val
+        ex_net = ex_realized + ex_commission + ex_funding
+
+        sq_clean_pnl = 0.0
+        if "trade_logs" in tables:
+            t_cols = {r[1] for r in conn.execute("PRAGMA table_info(trade_logs)").fetchall()}
+            has_eid = "exchange_order_id" in t_cols
+            has_px = "price" in t_cols
+            has_pnl = "pnl" in t_cols
+            seen_k: set[tuple[str, str, str, float, float]] = set()
+            for tr in conn.execute("SELECT * FROM trade_logs ORDER BY id DESC LIMIT 50000").fetchall():
+                d = dict(tr)
+                px = _safe_finite_float(d.get("price"), 0.0) if has_px else 0.0
+                eid = str(d.get("exchange_order_id") or "").strip() if has_eid else ""
+                amt = _safe_finite_float(d.get("amount"), 0.0)
+                rl = str(d.get("reason") or "").strip().lower()
+                if rl == "unit_test" or (
+                    px in (45000.0, 50000.0, 55000.0, 65000.0)
+                    and (eid.startswith("PAPER_") or (not eid and amt in (0.01, 1.0)))
+                ):
+                    continue
+                act = str(d.get("action") or "").upper()
+                pv = _safe_finite_float(d.get("pnl"), 0.0) if has_pnl else 0.0
+                if not (("CLOSE" in act) or (pv != 0.0)):
+                    continue
+                sym_s = str(d.get("symbol") or "")
+                if eid:
+                    ck = (eid, sym_s, act, round(px, 4), round(amt, 6))
+                    if ck in seen_k:
+                        continue
+                    seen_k.add(ck)
+                dt_t = _parse_utc_ts(d.get("timestamp") or d.get("created_at") or "")
+                if dt_t is not None and dt_t >= eff_cutoff:
+                    sq_clean_pnl += pv
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS reconciliation_adjustments (
+                adjustment_id TEXT PRIMARY KEY,
+                event_ts_utc TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                delta_usdt REAL NOT NULL,
+                source_tran_id TEXT,
+                reason TEXT,
+                recorded_at_utc TEXT NOT NULL
+            )
+            """
+        )
+        manual_adj_sum = 0.0
+        for ar in conn.execute("SELECT adjustment_id, delta_usdt FROM reconciliation_adjustments").fetchall():
+            aid = str(ar["adjustment_id"] or "")
+            if not aid.startswith("EWM_"):
+                manual_adj_sum += _safe_finite_float(ar["delta_usdt"], 0.0)
+
+        realized_delta = round(ex_realized - sq_clean_pnl - manual_adj_sum, 4)
+        comm_delta = round(ex_commission, 4)
+        fund_delta = round(ex_funding, 4)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        ev_iso = datetime.fromtimestamp(max_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if max_ms > 0 else now_iso
+        wm_str = str(max_ms)
+
+        upserts = [
+            (
+                "EWM_REALIZED_PNL_DELTA",
+                ev_iso,
+                "ALL",
+                realized_delta,
+                f"WM_{wm_str}",
+                f"Idempotent watermark reconciliation of unbooked exchange REALIZED_PNL (ex={ex_realized:.4f}, sq_clean={sq_clean_pnl:.4f}, manual_adj={manual_adj_sum:.4f})",
+                now_iso,
+            ),
+            (
+                "EWM_COMMISSION_NET",
+                ev_iso,
+                "ALL",
+                comm_delta,
+                f"WM_{wm_str}",
+                f"Idempotent watermark reconciliation of exchange COMMISSION ({len(inc_rows)} total events)",
+                now_iso,
+            ),
+            (
+                "EWM_FUNDING_FEE_NET",
+                ev_iso,
+                "ALL",
+                fund_delta,
+                f"WM_{wm_str}",
+                f"Idempotent watermark reconciliation of exchange FUNDING_FEE ({len(inc_rows)} total events)",
+                now_iso,
+            ),
+        ]
+        with conn:
+            conn.executemany(
+                """
+                INSERT INTO reconciliation_adjustments
+                    (adjustment_id, event_ts_utc, symbol, delta_usdt, source_tran_id, reason, recorded_at_utc)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(adjustment_id) DO UPDATE SET
+                    event_ts_utc = excluded.event_ts_utc,
+                    delta_usdt = excluded.delta_usdt,
+                    source_tran_id = excluded.source_tran_id,
+                    reason = excluded.reason,
+                    recorded_at_utc = excluded.recorded_at_utc
+                """,
+                upserts,
+            )
+            if "bot_state" in tables:
+                conn.execute(
+                    "REPLACE INTO bot_state (key, value, updated_at) VALUES (?, ?, ?)",
+                    ("income_reconcile_watermark_ms", wm_str, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
+                )
+                conn.execute(
+                    "REPLACE INTO bot_state (key, value, updated_at) VALUES (?, ?, ?)",
+                    ("income_reconcile_event_count", str(len(inc_rows)), datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
+                )
+
+        sq_adj_total = manual_adj_sum + realized_delta + comm_delta + fund_delta
+        gap = round(ex_net - (sq_clean_pnl + sq_adj_total), 4)
+        return {
+            "ok": True,
+            "reconciled": True,
+            "events_scanned": len(inc_rows),
+            "watermark_ms": max_ms,
+            "exchange_realized_pnl_usdt": round(ex_realized, 4),
+            "exchange_commission_usdt": round(ex_commission, 4),
+            "exchange_funding_fee_usdt": round(ex_funding, 4),
+            "exchange_net_usdt": round(ex_net, 4),
+            "sqlite_clean_realized_pnl_usdt": round(sq_clean_pnl, 4),
+            "manual_adjustments_usdt": round(manual_adj_sum, 4),
+            "ewm_realized_delta_usdt": realized_delta,
+            "ewm_commission_usdt": comm_delta,
+            "ewm_funding_usdt": fund_delta,
+            "reconciliation_gap_usdt": gap,
+            "converged": abs(gap) < 0.5,
+        }
+    except Exception as exc:
+        _logger.warning("reconcile_sqlite_from_exchange_income_events skipped: %s", exc)
+        return {"ok": False, "reconciled": False, "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        conn.close()
+
+
 def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
     resolved = db_path or Path(
         resolve_sqlite_path(
@@ -598,8 +787,8 @@ def _extract_position_leverage(p: dict[str, Any]) -> int | float | None:
             val = float(raw_lev)
             if math.isfinite(val) and val > 0.0:
                 return int(val) if abs(val - round(val)) < 1e-6 else round(val, 2)
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc_l790:
+            _logger.debug("Suppressed %s at export_crypto_pnl_to_drive.py:790: %s", type(_exc_l790).__name__, _exc_l790)
     try:
         notional = abs(float(p.get("notional") or 0.0))
         init_margin = abs(float(p.get("initialMargin") or (p.get("info") or {}).get("initialMargin") or 0.0))
@@ -607,8 +796,8 @@ def _extract_position_leverage(p: dict[str, Any]) -> int | float | None:
             inferred = notional / init_margin
             if math.isfinite(inferred) and inferred > 0.0:
                 return int(round(inferred)) if abs(inferred - round(inferred)) < 0.08 else round(inferred, 2)
-    except (TypeError, ValueError):
-        pass
+    except (TypeError, ValueError) as _exc_l799:
+        _logger.debug("Suppressed %s at export_crypto_pnl_to_drive.py:799: %s", type(_exc_l799).__name__, _exc_l799)
     return None
 
 
@@ -1006,6 +1195,21 @@ def render_dashboard_md(payload: dict[str, Any]) -> str:
         lines.append(
             f"| {m_name} | `{m_info.get('deployment_stage', 'UNKNOWN')}` | `{m_info.get('timeframe', '')}` | `{m_info.get('trained_at', '')}` |"
         )
+    pa = payload.get("pnl_attribution") or {}
+    if isinstance(pa, dict) and pa.get("ok") and isinstance(pa.get("cumulative"), dict):
+        cf = (pa["cumulative"].get("factors") or {})
+        lines.extend([
+            "",
+            "## 5-Factor PnL Attribution (Cumulative, USDT)",
+            "| Factor | Value (USDT) |",
+            "|---|---:|",
+            f"| Directional Beta | `{cf.get('directional_beta_pnl_usdt', 0.0)}` |",
+            f"| Cross-Sectional Alpha | `{cf.get('cross_sectional_alpha_pnl_usdt', 0.0)}` |",
+            f"| Funding Carry | `{cf.get('funding_carry_pnl_usdt', 0.0)}` |",
+            f"| Fee Drag | `{cf.get('fee_drag_pnl_usdt', 0.0)}` |",
+            f"| Implementation Shortfall | `{cf.get('implementation_shortfall_pnl_usdt', 0.0)}` |",
+            f"| **Total Net (Check Error)** | `{pa['cumulative'].get('total_net_pnl_usdt', 0.0)}` (`err={pa['cumulative'].get('additivity_error_usdt', 0.0)}`) |",
+        ])
     lines.append("")
     return "\n".join(lines)
 
@@ -1023,6 +1227,11 @@ def export_crypto_pnl_to_drive(
     trading_mode = str(getattr(_raw_tm, "value", _raw_tm) or "LOCAL_PAPER").strip().upper()
     if trading_mode.startswith("TRADINGMODE."):
         trading_mode = trading_mode.split(".", 1)[1]
+    if _raw_tm and trading_mode != "LOCAL_PAPER":
+        try:
+            reconcile_sqlite_from_exchange_income_events(db_path=db_path)
+        except Exception as _ewm_exc:
+            _logger.debug("auto income reconciliation skipped: %s", _ewm_exc)
     sq_summary = read_sqlite_pnl_summary(db_path=db_path)
     ex_summary: dict[str, Any] | None = exchange_override
     if ex_summary is None and trading_mode == "LOCAL_PAPER":
@@ -1061,6 +1270,24 @@ def export_crypto_pnl_to_drive(
                 ex_summary["session_pnl_usdt"] = hb_meta.get("session_pnl_usdt")
     models = read_model_statuses()
     bot_running, bot_pids = detect_crypto_bot_processes(heartbeat_path=heartbeat_path)
+    pnl_attribution: dict[str, Any] = {}
+    try:
+        from observability.pnl_attribution import compute_five_factor_pnl_attribution
+        _attr_db = Path(
+            db_path
+            or resolve_sqlite_path(
+                "STATE_DB_PATH",
+                "system_state.db",
+                _resolve_data_dir() / "system_state.db",
+            )
+        )
+        pnl_attribution = compute_five_factor_pnl_attribution(
+            _attr_db,
+            market_cache_dir=BASE_DIR / "data_persistence" / "market_cache",
+            cutoff_utc=_resolve_cohort_cutoff_utc(),
+        )
+    except Exception as _attr_exc:
+        _logger.debug("pnl attribution skipped in export: %s", _attr_exc)
 
     ex_inc = (ex_summary or {}).get("exchange_income") if isinstance(ex_summary, dict) else {}
     if not isinstance(ex_inc, dict):
@@ -1069,11 +1296,14 @@ def export_crypto_pnl_to_drive(
     ex_win_cnt = int(ex_inc.get("records_count") or 0)
     sq_clean_pnl = round(_safe_finite_float(cln_cohort.get("realized_pnl_usdt"), 0.0), 4)
     sq_adj_usdt = round(_safe_finite_float(sq_summary.get("reconciliation_adjustment_usdt"), 0.0), 4)
+    _ex_net_val = round(_safe_finite_float(ex_inc.get("net_income_usdt"), 0.0), 4)
+    _sq_adj_total_val = round(sq_clean_pnl + sq_adj_usdt, 4)
+    _gap_val = round(_ex_net_val - _sq_adj_total_val, 4) if ex_win_cnt > 0 else 0.0
     reconciliation: dict[str, Any] = {
         "sqlite_clean_realized_pnl_usdt": sq_clean_pnl,
         "reconciliation_adjustment_usdt": sq_adj_usdt,
         "reconciliation_adjustments_count": int(sq_summary.get("reconciliation_adjustments_count") or 0),
-        "sqlite_adjusted_realized_pnl_usdt": round(sq_clean_pnl + sq_adj_usdt, 4),
+        "sqlite_adjusted_realized_pnl_usdt": _sq_adj_total_val,
         "sqlite_clean_fees_usdt": round(_safe_finite_float(cln_cohort.get("total_fees_usdt"), 0.0), 4),
         "sqlite_clean_closes": int(cln_cohort.get("total_closes") or 0),
         "deduped_close_rows_count": int(sq_summary.get("deduped_close_rows_count") or 0),
@@ -1083,7 +1313,9 @@ def export_crypto_pnl_to_drive(
         "exchange_recent_realized_pnl_usdt": round(_safe_finite_float(ex_inc.get("realized_pnl_usdt"), 0.0), 4),
         "exchange_recent_commission_usdt": round(_safe_finite_float(ex_inc.get("commission_usdt"), 0.0), 4),
         "exchange_recent_funding_usdt": round(_safe_finite_float(ex_inc.get("funding_fee_usdt"), 0.0), 4),
-        "exchange_recent_net_usdt": round(_safe_finite_float(ex_inc.get("net_income_usdt"), 0.0), 4),
+        "exchange_recent_net_usdt": _ex_net_val,
+        "reconciliation_gap_usdt": _gap_val,
+        "reconciliation_converged": bool(abs(_gap_val) < 0.5) if ex_win_cnt > 0 else True,
         "exchange_records_window": ex_win_cnt,
         "window_scope_note": f"exchange_income covers rolling last {ex_win_cnt} exchange events; sqlite.clean_post_p170 is cumulative since cutoff",
     }
@@ -1137,6 +1369,7 @@ def export_crypto_pnl_to_drive(
         "sqlite": sq_summary,
         "exchange": ex_summary,
         "reconciliation": reconciliation,
+        "pnl_attribution": pnl_attribution,
         "models": models,
     }
     if legacy_testnet_state:

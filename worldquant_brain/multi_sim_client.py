@@ -72,8 +72,35 @@ def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
                 return True
 
         if force_refresh:
-            client.authenticated = False
             _sess = getattr(client, "session", None)
+            _base_u = str(getattr(client, "BASE_URL", "https://api.worldquantbrain.com") or "https://api.worldquantbrain.com").rstrip("/")
+            _still_alive = False
+            if _sess is not None and hasattr(_sess, "get"):
+                try:
+                    _pr = _sess.get(f"{_base_u}/users/self", timeout=10.0)
+                    if int(getattr(_pr, "status_code", 0) or 0) == 200:
+                        _still_alive = True
+                except Exception as _pr_exc:
+                    logger.debug("401 pre-clear /users/self probe skipped: %s", _pr_exc)
+                if not _still_alive and hasattr(client, "_load_persisted_cookies"):
+                    try:
+                        client._load_persisted_cookies()
+                        _pr2 = _sess.get(f"{_base_u}/users/self", timeout=10.0)
+                        if int(getattr(_pr2, "status_code", 0) or 0) == 200:
+                            _still_alive = True
+                    except Exception as _pr2_exc:
+                        logger.debug("401 disk-cookie /users/self probe skipped: %s", _pr2_exc)
+            if _still_alive:
+                client.authenticated = True
+                now_alive = time.monotonic()
+                _LAST_AUTH_FAIL_TS = 0.0
+                try:
+                    setattr(client, "_multi_sim_last_auth_fail_ts", 0.0)
+                    setattr(client, "_multi_sim_last_auth_ok_ts", now_alive)
+                except Exception as _silent_exc:
+                    logger.debug("worldquant_brain/multi_sim_client.py:alive flag skipped: %s", _silent_exc)
+                return True
+            client.authenticated = False
             if _sess is not None and hasattr(_sess, "cookies"):
                 try:
                     _sess.cookies.clear()
@@ -570,10 +597,15 @@ def _request_with_retry(
     timeout = float(getattr(client, "timeout", 30.0) or 30.0)
     resp = None
     _sleep_cap = max(1.0, float(max_sleep_sec))
+    try:
+        import requests as _req_mod
+        _net_excs: tuple[type[BaseException], ...] = (OSError, TimeoutError, _req_mod.RequestException)
+    except Exception:
+        _net_excs = (OSError, TimeoutError)
     for attempt in range(max_retries + 1):
         try:
             resp = client.session.request(method, url, json=json_body, params=params, timeout=timeout)
-        except (OSError, TimeoutError):
+        except _net_excs:
             if attempt < max_retries:
                 time.sleep(min(1.0 * (2**attempt), min(15.0, _sleep_cap)))
                 continue
@@ -587,18 +619,21 @@ def _request_with_retry(
             return resp
         if code == 429:
             resp_text = str(getattr(resp, "text", "") or "")
-            if (not retry_on_429) or _is_auth_rate_or_captcha_error(resp_text) or attempt >= max_retries:
-                return resp
             raw_ra = resp.headers.get("Retry-After")
             try:
-                retry_after = float(raw_ra) if raw_ra else (5.0 * (attempt + 1))
+                retry_after = float(raw_ra) if raw_ra else (3.0 * (2**attempt))
             except (TypeError, ValueError):
-                retry_after = 5.0 * (attempt + 1)
+                retry_after = 3.0 * (2**attempt)
+            _SIM_TOKEN_BUCKET.record_429(retry_after)
+            if (not retry_on_429) or _is_auth_rate_or_captcha_error(resp_text) or attempt >= max_retries:
+                return resp
             time.sleep(min(max(1.0, retry_after), _sleep_cap))
             continue
         if code in (500, 502, 503, 504) and attempt < max_retries:
             time.sleep(min(2.0 * (2**attempt), min(30.0, _sleep_cap)))
             continue
+        if 200 <= code < 300:
+            _SIM_TOKEN_BUCKET.record_success()
         return resp
     return resp
 
@@ -830,15 +865,61 @@ def _get_global_sim_semaphore() -> threading.BoundedSemaphore:
 def _pace_global_sim_post(min_spacing: float | None = None) -> None:
     global _GLOBAL_LAST_POST_TS
     spacing = api_min_spacing_seconds() if min_spacing is None else max(0.0, float(min_spacing))
-    if spacing <= 0.0:
-        return
+    limiter_wait = _SIM_TOKEN_BUCKET.acquire(base_spacing=spacing)
+    if limiter_wait > 0.0:
+        time.sleep(limiter_wait)
     with _GLOBAL_POST_PACE_LOCK:
-        now = time.monotonic()
-        reserved_ts = max(now, _GLOBAL_LAST_POST_TS + spacing)
-        wait = reserved_ts - now
-        _GLOBAL_LAST_POST_TS = reserved_ts
-    if wait > 0.0:
-        time.sleep(wait)
+        _GLOBAL_LAST_POST_TS = time.monotonic()
+
+
+class _SimTokenBucketLimiter:
+    def __init__(self, *, base_spacing_sec: float = 1.2, max_spacing_sec: float = 20.0) -> None:
+        self._lock = threading.Lock()
+        self._base_spacing = max(0.0, float(base_spacing_sec))
+        self._max_spacing = max(self._base_spacing, float(max_spacing_sec))
+        self._cur_spacing = self._base_spacing
+        self._next_allowed_ts = 0.0
+        self._backoff_until_ts = 0.0
+        self._consec_ok = 0
+
+    def acquire(self, *, base_spacing: float | None = None) -> float:
+        with self._lock:
+            now = time.monotonic()
+            eff_base = self._base_spacing if base_spacing is None else max(0.0, float(base_spacing))
+            eff_sp = max(eff_base, self._cur_spacing)
+            slot = max(now, self._next_allowed_ts, self._backoff_until_ts)
+            wait = max(0.0, slot - now)
+            self._next_allowed_ts = slot + eff_sp
+            return wait
+
+    def record_429(self, retry_after_sec: float | None = None) -> float:
+        with self._lock:
+            self._consec_ok = 0
+            now = time.monotonic()
+            ra = max(0.0, float(retry_after_sec)) if retry_after_sec is not None else 0.0
+            self._cur_spacing = min(self._max_spacing, max(self._base_spacing * 1.5, self._cur_spacing * 1.6, min(ra * 0.25, self._max_spacing)))
+            penalty = min(60.0, max(2.0, ra if ra > 0.0 else self._cur_spacing * 2.0))
+            self._backoff_until_ts = max(self._backoff_until_ts, now + penalty)
+            return penalty
+
+    def record_success(self) -> float:
+        with self._lock:
+            self._consec_ok += 1
+            if self._consec_ok >= 3 and self._cur_spacing > self._base_spacing:
+                self._cur_spacing = max(self._base_spacing, self._cur_spacing * 0.85)
+                self._consec_ok = 0
+            return self._cur_spacing
+
+    def snapshot(self) -> dict[str, float]:
+        with self._lock:
+            return {
+                "current_spacing_sec": round(self._cur_spacing, 3),
+                "base_spacing_sec": round(self._base_spacing, 3),
+                "backoff_remaining_sec": round(max(0.0, self._backoff_until_ts - time.monotonic()), 3),
+            }
+
+
+_SIM_TOKEN_BUCKET = _SimTokenBucketLimiter()
 
 
 def _simulate_single_fallback(
@@ -1202,6 +1283,7 @@ def simulate_multi_alpha(
     _fallback_code = 0
     _fallback_body = ""
     parent_data: dict[str, Any] = {}
+    _poll_location: str | None = None
     _sem = _get_global_sim_semaphore()
     with _sem:
         if fallback_item_delay > 0:
@@ -1211,8 +1293,9 @@ def simulate_multi_alpha(
             "POST",
             f"{base_url}/simulations",
             json_body=payloads,
-            max_retries=1,
-            retry_on_429=False,
+            max_retries=3,
+            retry_on_429=True,
+            max_sleep_sec=30.0,
         )
         code = int(getattr(resp, "status_code", 0) or 0)
         location = resp.headers.get("Location") or resp.headers.get("location") if resp is not None else None
@@ -1273,59 +1356,59 @@ def simulate_multi_alpha(
                 for idx in range(len(items))
             ]
         else:
-            if location.startswith("/"):
-                location = f"{base_url}{location}"
+            _poll_location = f"{base_url}{location}" if location.startswith("/") else location
 
-            _poll_started = time.monotonic()
-            deadline = _poll_started + float(max_wait_seconds)
-            _hard_cap = _poll_started + min(float(max_wait_seconds) + 180.0, float(max_wait_seconds) * 2.0)
-            _last_progress = -1.0
-            _last_progress_ts = _poll_started
-            _timed_out = False
-            while True:
-                poll = _request_with_retry(client, "GET", location, max_retries=1, max_sleep_sec=15.0)
-                p_code = int(getattr(poll, "status_code", 0) or 0)
-                if p_code == 200 and getattr(poll, "content", None):
-                    pdata = poll.json() if hasattr(poll, "json") else {}
-                    if isinstance(pdata, Mapping):
-                        parent_data = dict(pdata)
-                        _raw_p_live = parent_data.get("progress")
-                        if _raw_p_live is not None:
-                            try:
-                                _live_p = float(_raw_p_live)
-                                if _live_p > _last_progress + 0.005:
-                                    _last_progress = _live_p
-                                    _last_progress_ts = time.monotonic()
-                            except (TypeError, ValueError):
-                                _live_p = -1.0
-                        status = str(parent_data.get("status") or "").upper()
-                        if status in ("COMPLETE", "COMPLETED", "WARNING", "ERROR", "FAIL", "FAILED"):
-                            break
-                _now_m = time.monotonic()
-                if _now_m >= deadline:
-                    _cur_p_raw = parent_data.get("progress") if isinstance(parent_data, Mapping) else None
-                    try:
-                        _cur_p = float(_cur_p_raw) if _cur_p_raw is not None else 0.0
-                    except (TypeError, ValueError):
-                        _cur_p = 0.0
-                    if (
-                        _now_m < _hard_cap
-                        and float(max_wait_seconds) >= 30.0
-                        and float(poll_interval) >= 0.25
-                        and _cur_p > 0.0
-                        and _cur_p < 1.0
-                        and (_now_m - _last_progress_ts) <= 90.0
-                    ):
-                        deadline = min(_hard_cap, _now_m + 60.0)
-                    else:
-                        _timed_out = True
+    if _poll_location is not None:
+        _poll_started = time.monotonic()
+        deadline = _poll_started + float(max_wait_seconds)
+        _hard_cap = _poll_started + min(float(max_wait_seconds) + 180.0, float(max_wait_seconds) * 2.0)
+        _last_progress = -1.0
+        _last_progress_ts = _poll_started
+        _timed_out = False
+        while True:
+            poll = _request_with_retry(client, "GET", _poll_location, max_retries=1, max_sleep_sec=15.0)
+            p_code = int(getattr(poll, "status_code", 0) or 0)
+            if p_code == 200 and getattr(poll, "content", None):
+                pdata = poll.json() if hasattr(poll, "json") else {}
+                if isinstance(pdata, Mapping):
+                    parent_data = dict(pdata)
+                    _raw_p_live = parent_data.get("progress")
+                    if _raw_p_live is not None:
+                        try:
+                            _live_p = float(_raw_p_live)
+                            if _live_p > _last_progress + 0.005:
+                                _last_progress = _live_p
+                                _last_progress_ts = time.monotonic()
+                        except (TypeError, ValueError):
+                            _live_p = -1.0
+                    status = str(parent_data.get("status") or "").upper()
+                    if status in ("COMPLETE", "COMPLETED", "WARNING", "ERROR", "FAIL", "FAILED"):
                         break
-                retry_after = poll.headers.get("Retry-After") if poll is not None else None
+            _now_m = time.monotonic()
+            if _now_m >= deadline:
+                _cur_p_raw = parent_data.get("progress") if isinstance(parent_data, Mapping) else None
                 try:
-                    sleep_s = float(retry_after) if retry_after else float(poll_interval)
+                    _cur_p = float(_cur_p_raw) if _cur_p_raw is not None else 0.0
                 except (TypeError, ValueError):
-                    sleep_s = float(poll_interval)
-                time.sleep(min(max(sleep_s, 0.05), 30.0))
+                    _cur_p = 0.0
+                if (
+                    _now_m < _hard_cap
+                    and float(max_wait_seconds) >= 30.0
+                    and float(poll_interval) >= 0.25
+                    and _cur_p > 0.0
+                    and _cur_p < 1.0
+                    and (_now_m - _last_progress_ts) <= 90.0
+                ):
+                    deadline = min(_hard_cap, _now_m + 60.0)
+                else:
+                    _timed_out = True
+                    break
+            retry_after = poll.headers.get("Retry-After") if poll is not None else None
+            try:
+                sleep_s = float(retry_after) if retry_after else float(poll_interval)
+            except (TypeError, ValueError):
+                sleep_s = float(poll_interval)
+            time.sleep(min(max(sleep_s, 0.05), 30.0))
 
     if _fallback_needed:
         if _fallback_code == 403:
@@ -1455,8 +1538,12 @@ def simulate_multi_alpha(
         expr = payloads[idx]["regular"] if idx < len(payloads) else ""
         sett = payloads[idx]["settings"] if idx < len(payloads) else dict(DEFAULT_SIM_SETTINGS)
         c_url = child_id if str(child_id).startswith("http") else f"{base_url}/simulations/{child_id}"
-        c_resp = _request_with_retry(client, "GET", c_url, max_retries=2)
+        c_resp = _request_with_retry(client, "GET", c_url, max_retries=3, retry_on_429=True, max_sleep_sec=15.0)
         c_code = int(getattr(c_resp, "status_code", 0) or 0)
+        if (c_resp is None or c_code in (0, 500, 502, 503, 504)) and float(poll_interval) >= 0.1:
+            time.sleep(min(2.0, max(0.2, float(poll_interval))))
+            c_resp = _request_with_retry(client, "GET", c_url, max_retries=2, retry_on_429=True, max_sleep_sec=15.0)
+            c_code = int(getattr(c_resp, "status_code", 0) or 0)
         try:
             c_data = c_resp.json() if (c_code == 200 and getattr(c_resp, "content", None)) else {}
         except Exception as _json_exc:
@@ -1567,7 +1654,16 @@ def simulate_multi_alpha(
                 if len(cancelled_items) >= 4
                 else len(cancelled_items)
             )
-            _retry_wait = min(float(max_wait_seconds or 240.0), 240.0)
+            _has_full_retry = any(
+                str((_ci.get("settings") or {}).get("simulationMode") or "").strip().upper() == "FULL"
+                or str((_ci.get("settings") or {}).get("testPeriod") or "").strip().upper() in ("P0Y0M", "P0Y")
+                for _ci in cancelled_items
+            )
+            _retry_wait = (
+                max(float(max_wait_seconds or 360.0), 360.0)
+                if _has_full_retry
+                else min(float(max_wait_seconds or 240.0), 240.0)
+            )
             logger.warning(
                 "[CHILD_CANCEL_SPLIT_RETRY] Concurrently retrying %d/%d cancelled child sim(s) in chunk_size=%d (wait=%.0fs)",
                 len(cancelled_items),
