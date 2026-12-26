@@ -88,17 +88,9 @@ def _parse_utc_iso(ts_str: str | None) -> datetime | None:
 
 
 def _atomic_write_json_file(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-    try:
-        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError as _unlink_exc:
-                logger.debug("Cookie temp file unlink skipped: %s", _unlink_exc)
+    from quant_core.io_utils import atomic_write_json
+
+    atomic_write_json(path, dict(payload), indent=2, ensure_ascii=False, fsync=True, max_retries=8)
 
 
 @contextlib.contextmanager

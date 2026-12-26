@@ -346,7 +346,11 @@ def _backfill_archived_elites_into_pending(
             f"ORDER BY {order_expr} LIMIT 120"
         ).fetchall()
         now_iso = datetime.now(timezone.utc).isoformat()
-        today_str = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        try:
+            from zoneinfo import ZoneInfo as _ZI
+            today_str = datetime.now(_ZI("America/New_York")).strftime("%Y-%m-%d")
+        except Exception:
+            today_str = datetime.now(timezone(timedelta(hours=-5))).strftime("%Y-%m-%d")
         blue_regs = {"EUR", "IND", "GBR", "ASI", "GLB", "JPN", "CHN", "DEU"}
         cands = []
         for row in q_rows:
@@ -1549,35 +1553,17 @@ def sync_vault_snapshot_to_drive(
         "miner_stats_cumulative": _p219_cum_stats,
     }
     try:
+        from quant_core.io_utils import atomic_write_bytes as _atomic_wb
+
         _payload_bytes = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         if status_json_path is None and not os.getenv("PYTEST_CURRENT_TEST"):
             try:
                 _local_sd = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
-                _local_sd.mkdir(parents=True, exist_ok=True)
                 _local_sp = _local_sd / "brain_pending_status.json"
-                _local_tmp = _local_sd / f".brain_pending_status.{os.getpid()}.tmp"
-                try:
-                    _local_tmp.write_bytes(_payload_bytes)
-                    os.replace(_local_tmp, _local_sp)
-                finally:
-                    if _local_tmp.exists():
-                        try:
-                            _local_tmp.unlink()
-                        except OSError as _ul_exc:
-                            _logger.debug("local status tmp unlink skipped: %s", _ul_exc)
+                _atomic_wb(_local_sp, _payload_bytes, max_retries=8)
             except Exception as _lsw_exc:
                 _logger.debug("local brain_pending_status write skipped: %s", _lsw_exc)
-        status_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_json = status_path.parent / f".{status_path.name}.{os.getpid()}.tmp"
-        try:
-            tmp_json.write_bytes(_payload_bytes)
-            os.replace(tmp_json, status_path)
-        finally:
-            if tmp_json.exists():
-                try:
-                    tmp_json.unlink()
-                except Exception as _exc:
-                    _logger.debug('Suppressed non-fatal exception: %s', _exc)
+        _atomic_wb(status_path, _payload_bytes, max_retries=8)
         out["status_written"] = True
         out["pending_count"] = len(pending_alphas)
         try:
@@ -4955,13 +4941,15 @@ def save_region_fields_cache(region_datasets_fields: dict[str, dict[str, list[st
 
     fp = resolve_region_fields_cache_path()
     try:
-        fp.parent.mkdir(parents=True, exist_ok=True)
-        tmp = fp.with_suffix(".json.tmp")
-        tmp.write_text(
-            _json.dumps({"updated_at_epoch": _time.time(), "regions": region_datasets_fields}, ensure_ascii=False),
-            encoding="utf-8",
+        from quant_core.io_utils import atomic_write_json
+
+        atomic_write_json(
+            fp,
+            {"updated_at_epoch": _time.time(), "regions": region_datasets_fields},
+            indent=None,
+            ensure_ascii=False,
+            max_retries=8,
         )
-        tmp.replace(fp)
     except Exception as _cache_exc:
         _logger.debug("save_region_fields_cache skipped: %s", _cache_exc)
 

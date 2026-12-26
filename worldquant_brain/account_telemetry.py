@@ -26,12 +26,9 @@ def _load_json_safe(path: Path) -> dict[str, Any]:
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-    with tmp.open("w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
-    tmp.replace(path)
+    from quant_core.io_utils import atomic_write_json
+
+    atomic_write_json(path, payload, indent=2, ensure_ascii=False, fsync=False, max_retries=8)
 
 
 def _safe_int(val: Any, default: int = 0) -> int:

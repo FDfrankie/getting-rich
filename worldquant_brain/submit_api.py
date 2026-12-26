@@ -30,6 +30,39 @@ from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 logger = logging.getLogger("BrainClient")
 
 
+def _infer_submission_category(item: Mapping[str, Any]) -> str:
+    explicit = str(item.get("category") or item.get("pyramid_category") or "").strip().lower()
+    if explicit:
+        return explicit
+    ds_l = str(item.get("dataset_id") or "").strip().lower()
+    if ds_l:
+        if ds_l.startswith("pv") or "_pv" in ds_l:
+            return "pv"
+        if ds_l.startswith(("fnd", "fund")):
+            return "fundamental"
+        if ds_l.startswith(("anl", "analyst")):
+            return "analyst"
+        if ds_l.startswith(("mdl", "model")):
+            return "model"
+        if ds_l.startswith("opt"):
+            return "option"
+        if ds_l.startswith(("nws", "news", "snt")):
+            return "news"
+    expr_l = str(item.get("expression") or "").lower()
+    if any(
+        tok in expr_l
+        for tok in (
+            "sales", "assets", "equity", "debt", "ebitda", "cashflow",
+            "capex", "operating_income", "net_income", "revenue",
+            "fnd6_", "fnd2_", "fnd17_", "bookvalue", "cogs", "working_capital",
+        )
+    ):
+        return "fundamental"
+    if any(tok in expr_l for tok in ("close", "open", "high", "low", "vwap", "volume", "returns", "adv20")):
+        return "pv"
+    return ""
+
+
 def _should_hold_expert_final_slot(
     telemetry: Mapping[str, Any] | None,
     viable_candidates: list[dict[str, Any]],
@@ -924,18 +957,9 @@ class BrainSubmitAPIMixin:
             "submitted": submitted,
         }
         if output_path is not None:
-            out_p = _Path(output_path)
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            tmp_p = out_p.parent / f".{out_p.name}.{os.getpid()}.tmp"
-            try:
-                tmp_p.write_text(_json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
-                os.replace(tmp_p, out_p)
-            finally:
-                if tmp_p.exists():
-                    try:
-                        tmp_p.unlink()
-                    except Exception as _unlink_exc:
-                        logger.debug("Temp vault unlink skipped: %s", _unlink_exc)
+            from quant_core.io_utils import atomic_write_json
+
+            atomic_write_json(output_path, payload, indent=2, ensure_ascii=False, trailing_newline=False, max_retries=8)
         return payload
 
     def backfill_all_passed_alphas(
@@ -1729,6 +1753,13 @@ class BrainSubmitAPIMixin:
                 """,
                 (day,),
             )
+            conn.execute(
+                "UPDATE brain_candidate_pool SET candidate_date = ? "
+                "WHERE status IN ('PENDING', 'CONSULTANT_RESERVE') "
+                "AND candidate_date > ? "
+                "AND created_at <= datetime('now', '+5 minutes')",
+                (day, day),
+            )
             all_pending = conn.execute(
                 f"SELECT p.alpha_id, p.expression, p.score, p.sharpe, p.fitness, p.turnover, p.margin, "
                 f"p.status, q.source, q.settings_json, q.sub_universe_sharpe "
@@ -2072,7 +2103,7 @@ class BrainSubmitAPIMixin:
                     _xsett = x.get("settings") if isinstance(x.get("settings"), dict) else {}
                     _xr = str(x.get("region") or _xsett.get("region") or "").strip().upper()
                     _xd = safe_int(x.get("delay") if x.get("delay") is not None else _xsett.get("delay"), 1)
-                    _xcat = str(x.get("category") or x.get("pyramid_category") or "").strip().lower()
+                    _xcat = _infer_submission_category(x)
                     _xmg_raw = safe_float(x.get("margin"), 0.0)
                     _xmg_bps = (_xmg_raw * 10000.0) if abs(_xmg_raw) < 0.5 else _xmg_raw
                     _xbase = safe_float(x.get("fitness"), 0.0) * 1.5 + safe_float(x.get("sharpe"), 0.0)
@@ -2254,11 +2285,12 @@ class BrainSubmitAPIMixin:
                             if (not _pp_pure_ok) and _tname == "POWER_POOL_PURE":
                                 _pp_ret_sc = abs(safe_float(item.get("returns"), 0.0)) * 2.0 + safe_float(item.get("sharpe"), 0.0)
                                 return (9, -_pp_ret_sc)
+                            _item_cat_l = _infer_submission_category(item)
                             _p296_tb = (
                                 _p296_tel_bonus_fn(
                                     region=_reg,
                                     delay=_dly,
-                                    category=str(item.get("category") or item.get("pyramid_category") or ""),
+                                    category=_item_cat_l,
                                     telemetry=_p296_tel_snap,
                                     live_pyr_map=_live_pyr_map,
                                     reg_submitted_count=_reg_counts.get((_reg, _dly), 0),
@@ -2267,7 +2299,6 @@ class BrainSubmitAPIMixin:
                                 if callable(_p296_tel_bonus_fn)
                                 else {}
                             )
-                            _item_cat_l = str(item.get("category") or item.get("pyramid_category") or "").strip().lower()
                             if _reg == "USA" and _dly == 0 and (
                                 bool(_p296_tb.get("pyramid_gap_hit"))
                                 or _item_cat_l in ("pv", "fundamental")

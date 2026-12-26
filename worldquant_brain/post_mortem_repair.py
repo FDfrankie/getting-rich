@@ -37,10 +37,9 @@ def _utc_now_iso() -> str:
 
 
 def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    from quant_core.io_utils import atomic_write_json
+
+    atomic_write_json(path, dict(payload), indent=2, ensure_ascii=False, fsync=False, max_retries=8)
 
 
 _SHORT_WIN_OPS_RE = re.compile(r"\b(ts_delta|ts_rank|ts_zscore|ts_mean|ts_std_dev)\s*\(([^()]+),\s*([1-9]|1[0-9])\s*\)", re.IGNORECASE)

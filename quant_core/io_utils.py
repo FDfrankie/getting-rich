@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import threading
 import time
 import uuid
@@ -11,6 +12,56 @@ from pathlib import Path
 from typing import Any
 
 _logger = logging.getLogger(__name__)
+
+
+def _is_transient_win_lock_error(exc: BaseException) -> bool:
+    if isinstance(exc, PermissionError):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (5, 32, 33):
+        return True
+    return False
+
+
+def atomic_replace_with_retry(
+    src: Path | str,
+    dst: Path | str,
+    *,
+    max_retries: int = 8,
+    base_delay: float = 0.05,
+) -> Path:
+    src_p = Path(src)
+    dst_p = Path(dst)
+    retries = max(1, min(50, int(max_retries))) if not isinstance(max_retries, bool) else 8
+    for attempt in range(retries):
+        try:
+            os.replace(src_p, dst_p)
+            return dst_p
+        except Exception as exc:
+            if (not _is_transient_win_lock_error(exc)) or attempt >= (retries - 1):
+                raise
+            delay_s = min(1.5, float(base_delay) * (1.7 ** attempt) + random.uniform(0.0, 0.03))
+            time.sleep(delay_s)
+    return dst_p
+
+
+def atomic_read_bytes(
+    path: Path | str,
+    *,
+    max_retries: int = 5,
+    base_delay: float = 0.03,
+) -> bytes:
+    target = Path(path)
+    retries = max(1, min(50, int(max_retries))) if not isinstance(max_retries, bool) else 5
+    for attempt in range(retries):
+        try:
+            with target.open("rb") as fh:
+                return fh.read()
+        except Exception as exc:
+            if (not _is_transient_win_lock_error(exc)) or attempt >= (retries - 1):
+                raise
+            delay_s = min(0.8, float(base_delay) * (1.7 ** attempt) + random.uniform(0.0, 0.02))
+            time.sleep(delay_s)
+    raise RuntimeError(f"Unreachable retry loop for {target}")
 
 
 def atomic_write_bytes(
@@ -49,14 +100,7 @@ def atomic_write_bytes(
             fh.flush()
             if fsync:
                 os.fsync(fh.fileno())
-        for attempt in range(retries):
-            try:
-                os.replace(tmp, target)
-                break
-            except PermissionError:
-                if attempt >= retries - 1:
-                    raise
-                time.sleep(0.05 * (2**attempt))
+        atomic_replace_with_retry(tmp, target, max_retries=retries)
     finally:
         if tmp.exists():
             try:

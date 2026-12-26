@@ -165,9 +165,7 @@ def run_srm_maintenance(
         "alerts": alerts,
     }
     if out_path is not None:
-        op = Path(out_path)
-        op.parent.mkdir(parents=True, exist_ok=True)
-        tmp = op.with_suffix(op.suffix + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-        os.replace(tmp, op)
+        from quant_core.io_utils import atomic_write_json
+
+        atomic_write_json(out_path, payload, indent=2, ensure_ascii=False, fsync=False, max_retries=8)
     return payload

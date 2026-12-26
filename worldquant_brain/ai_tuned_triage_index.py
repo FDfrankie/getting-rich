@@ -591,6 +591,7 @@ def build_ai_tuned_triage_index(
     seen_hashes: set[str] = set()
     pool_seen_norms: set[tuple[str, int, str]] = set()
     pool_seen_skels: set[tuple[str, int, tuple[str, ...], frozenset[str]]] = set()
+    lint_cache: dict[tuple[str, int, str, int, str, float], dict[str, Any]] = {}
 
     rows_x: list[tuple[str, str, str, str, int, str, float, float, float, str, str]] = []
     survivors: list[dict[str, Any]] = []
@@ -646,8 +647,20 @@ def build_ai_tuned_triage_index(
                     {t.lower() for t in _IDENT_RE.findall(expr)} & _USA_ONLY_UNIVERSE_FLAGS
                 ):
                     x_reason = "X:USA_ONLY_UNIVERSE_FLAG"
+            norm = _canon_norm(expr)
             if not x_reason:
-                lint_res = lint_fastexpr(expr, sett, consultant_mode=True)
+                lint_k = (
+                    reg_u,
+                    dly,
+                    norm,
+                    int(sett.get("decay") or 0),
+                    str(sett.get("neutralization") or ""),
+                    round(float(sett.get("truncation") or 0.0), 4),
+                )
+                lint_res = lint_cache.get(lint_k)
+                if lint_res is None:
+                    lint_res = lint_fastexpr(expr, sett, consultant_mode=True)
+                    lint_cache[lint_k] = lint_res
                 if not lint_res.get("ok", False):
                     err_list = lint_res.get("errors") or lint_res.get("violations") or []
                     code_txt = ""
@@ -668,7 +681,6 @@ def build_ai_tuned_triage_index(
                 rows_x.append((chash, "X", x_reason, reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
                 continue
 
-            norm = _canon_norm(expr)
             op_set, field_set, sorted_ops = _extract_ast_tokens(expr)
             norm_k = (reg_u, dly, norm)
             skel_k = (reg_u, dly, sorted_ops, field_set)
