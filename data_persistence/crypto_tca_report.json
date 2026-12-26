@@ -1,0 +1,237 @@
+{
+  "ok": true,
+  "generated_at_utc": "2026-12-26T23:45:16.961917+00:00",
+  "db_path": "C:\\quant_envs\\state\\system_state.db",
+  "lookback_orders": 500,
+  "overall": {
+    "maker_fills": 48,
+    "taker_fills": 30,
+    "maker_ratio_pct": 61.54,
+    "rejected_orders": 422,
+    "partial_fills": 1,
+    "total_notional_usdt": 97302.93,
+    "total_fees_usdt": 32.5997,
+    "avg_fee_bps": 3.35,
+    "taker_5bps_baseline_fee_usdt": 48.6515,
+    "estimated_fee_savings_usdt": 16.0518
+  },
+  "post_p557_cohort": {
+    "since_utc": "2026-12-23",
+    "maker_fills": 33,
+    "taker_fills": 0,
+    "maker_ratio_pct": 100.0,
+    "notional_usdt": 26341.07,
+    "fees_usdt": 5.2682,
+    "avg_fee_bps": 2.0
+  },
+  "rapid_churn_audit": {
+    "window_seconds": 600.0,
+    "rapid_churn_count": 10,
+    "total_realized_pnl_usdt": -14.5002,
+    "total_est_maker_fee_drag_usdt": 8.5292,
+    "events": [
+      {
+        "symbol": "SOL/USDT",
+        "held_seconds": 66.0,
+        "open_price": 56.92,
+        "close_price": 57.07,
+        "close_amount": 155.14,
+        "realized_pnl": 6.6718,
+        "est_rt_maker_fee_usdt": 4.4214,
+        "reason": "P104 緊急強平保護減倉 (EMERGENCY_DELEV (buf=0.038 < 0.100))",
+        "timestamp": "2026-12-14 19:04:27"
+      },
+      {
+        "symbol": "SOL/USDT",
+        "held_seconds": 214.0,
+        "open_price": 57.57,
+        "close_price": 57.8,
+        "close_amount": 39.06,
+        "realized_pnl": -10.5624,
+        "est_rt_maker_fee_usdt": 0.9013,
+        "reason": "P107 分層全平止損 (base_sl=57.79)",
+        "timestamp": "2026-12-22 01:51:06"
+      },
+      {
+        "symbol": "SOL/USDT",
+        "held_seconds": 596.0,
+        "open_price": 56.89,
+        "close_price": 57.09,
+        "close_amount": 40.05,
+        "realized_pnl": -9.6089,
+        "est_rt_maker_fee_usdt": 0.913,
+        "reason": "策略通道離場信號 (Donchian Exit)",
+        "timestamp": "2026-12-22 08:27:03"
+      },
+      {
+        "symbol": "LINK/USDT",
+        "held_seconds": 191.0,
+        "open_price": 7.633,
+        "close_price": 7.633,
+        "close_amount": 28.87,
+        "realized_pnl": -0.284,
+        "est_rt_maker_fee_usdt": 0.284,
+        "reason": "CONTINUOUS_MAKER_REBALANCE(cur=-0.509->tgt=-0.302)",
+        "timestamp": "2026-12-23 03:46:19"
+      },
+      {
+        "symbol": "ETH/USDT",
+        "held_seconds": 161.0,
+        "open_price": 1568.66,
+        "close_price": 1569.33,
+        "close_amount": 0.319,
+        "realized_pnl": -0.4139,
+        "est_rt_maker_fee_usdt": 0.3979,
+        "reason": "CONTINUOUS_MAKER_REBALANCE(cur=-0.323->tgt=-0.214)",
+        "timestamp": "2026-12-26 09:33:56"
+      },
+      {
+        "symbol": "LINK/USDT",
+        "held_seconds": 152.0,
+        "open_price": 7.812,
+        "close_price": 7.817,
+        "close_amount": 75.86,
+        "realized_pnl": 0.709,
+        "est_rt_maker_fee_usdt": 0.3092,
+        "reason": "CONTINUOUS_MAKER_REBALANCE(cur=-0.334->tgt=-0.205)",
+        "timestamp": "2026-12-26 09:34:00"
+      },
+      {
+        "symbol": "LTC/USDT",
+        "held_seconds": 128.0,
+        "open_price": 42.02,
+        "close_price": 42.04,
+        "close_amount": 9.653,
+        "realized_pnl": 0.0308,
+        "est_rt_maker_fee_usdt": 0.2266,
+        "reason": "CONTINUOUS_MAKER_REBALANCE(cur=0.157->tgt=0.070)",
+        "timestamp": "2026-12-26 19:49:04"
+      },
+      {
+        "symbol": "BNB/USDT",
+        "held_seconds": 91.0,
+        "open_price": 467.31,
+        "close_price": 467.33,
+        "close_amount": 0.93,
+        "realized_pnl": -0.1924,
+        "est_rt_maker_fee_usdt": 0.2439,
+        "reason": "CONTINUOUS_MAKER_REBALANCE(cur=-0.170->tgt=-0.075)",
+        "timestamp": "2026-12-26 19:50:29"
+      },
+      {
+        "symbol": "ETH/USDT",
+        "held_seconds": 73.0,
+        "open_price": 1579.98,
+        "close_price": 1579.39,
+        "close_amount": 0.721,
+        "realized_pnl": -0.881,
+        "est_rt_maker_fee_usdt": 0.4591,
+        "reason": "CONTINUOUS_MAKER_REBALANCE(cur=0.251->tgt=0.004)",
+        "timestamp": "2026-12-26 20:02:01"
+      },
+      {
+        "symbol": "UNI/USDT",
+        "held_seconds": 71.0,
+        "open_price": 4.481,
+        "close_price": 4.483,
+        "close_amount": 149.0,
+        "realized_pnl": 0.0309,
+        "est_rt_maker_fee_usdt": 0.3729,
+        "reason": "CONTINUOUS_MAKER_REBALANCE(cur=0.260->tgt=0.114)",
+        "timestamp": "2026-12-26 20:04:26"
+      }
+    ]
+  },
+  "by_symbol_trade_logs": {
+    "ADA/USDT": {
+      "closes": 1,
+      "win_rate_pct": 0.0,
+      "realized_pnl_usdt": -7.5375,
+      "rapid_churn_count": 0
+    },
+    "APT/USDT": {
+      "closes": 1,
+      "win_rate_pct": 0.0,
+      "realized_pnl_usdt": -27.2644,
+      "rapid_churn_count": 0
+    },
+    "ARB/USDT": {
+      "closes": 2,
+      "win_rate_pct": 0.0,
+      "realized_pnl_usdt": -12.445,
+      "rapid_churn_count": 0
+    },
+    "AVAX/USDT": {
+      "closes": 3,
+      "win_rate_pct": 66.67,
+      "realized_pnl_usdt": 11.0074,
+      "rapid_churn_count": 0
+    },
+    "BNB/USDT": {
+      "closes": 4,
+      "win_rate_pct": 25.0,
+      "realized_pnl_usdt": -2.1505,
+      "rapid_churn_count": 1
+    },
+    "BTC/USDT": {
+      "closes": 7,
+      "win_rate_pct": 14.29,
+      "realized_pnl_usdt": -37.6366,
+      "rapid_churn_count": 0
+    },
+    "DOT/USDT": {
+      "closes": 1,
+      "win_rate_pct": 0.0,
+      "realized_pnl_usdt": -15.093,
+      "rapid_churn_count": 0
+    },
+    "ETH/USDT": {
+      "closes": 5,
+      "win_rate_pct": 0.0,
+      "realized_pnl_usdt": -995.8153,
+      "rapid_churn_count": 2
+    },
+    "LINK/USDT": {
+      "closes": 7,
+      "win_rate_pct": 57.14,
+      "realized_pnl_usdt": -50.8115,
+      "rapid_churn_count": 2
+    },
+    "LTC/USDT": {
+      "closes": 4,
+      "win_rate_pct": 75.0,
+      "realized_pnl_usdt": 26.6871,
+      "rapid_churn_count": 1
+    },
+    "NEAR/USDT": {
+      "closes": 4,
+      "win_rate_pct": 25.0,
+      "realized_pnl_usdt": 4.4943,
+      "rapid_churn_count": 0
+    },
+    "SOL/USDT": {
+      "closes": 9,
+      "win_rate_pct": 33.33,
+      "realized_pnl_usdt": -98.1115,
+      "rapid_churn_count": 3
+    },
+    "SUI/USDT": {
+      "closes": 6,
+      "win_rate_pct": 33.33,
+      "realized_pnl_usdt": -117.5166,
+      "rapid_churn_count": 0
+    },
+    "UNI/USDT": {
+      "closes": 3,
+      "win_rate_pct": 66.67,
+      "realized_pnl_usdt": 2.6959,
+      "rapid_churn_count": 1
+    },
+    "XRP/USDT": {
+      "closes": 1,
+      "win_rate_pct": 0.0,
+      "realized_pnl_usdt": -21.5716,
+      "rapid_churn_count": 0
+    }
+  }
+}

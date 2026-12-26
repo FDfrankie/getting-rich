@@ -326,7 +326,7 @@ def run_post_mortem_auto_repair(
                        COALESCE(sharpe, 0.0), COALESCE(turnover, 0.0), {_ds_sel}
                 FROM funnel_reference_db
                 WHERE outcome IN ('NEAR_MISS', 'SUBMIT_FAILED')
-                  AND updated_at >= datetime('now', '-72 hours')
+                  AND datetime(updated_at) >= datetime('now', '-72 hours')
                   AND expression IS NOT NULL AND expression != ''
                 ORDER BY
                   CASE WHEN UPPER(COALESCE(json_extract(settings_json, '$.region'), '')) = 'USA'

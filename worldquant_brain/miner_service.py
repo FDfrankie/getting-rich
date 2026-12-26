@@ -338,7 +338,7 @@ def _backfill_archived_elites_into_pending(
         ]
         where_st = "UPPER(COALESCE(submit_status, '')) IN ('ARCHIVED', 'CONSULTANT_RESERVE')" if "submit_status" in q_cols else "1=1"
         order_expr = "CASE WHEN COALESCE(archived_at, '') >= date('now', '-6 days') THEN 0 ELSE 1 END, COALESCE(sharpe, 0) DESC, COALESCE(fitness, 0) DESC" if "archived_at" in q_cols else "COALESCE(sharpe, 0) DESC, COALESCE(fitness, 0) DESC"
-        fresh_guard = "AND COALESCE(archived_at, datetime('now')) >= datetime('now', '-6 days') " if "archived_at" in q_cols else ""
+        fresh_guard = "AND datetime(COALESCE(archived_at, datetime('now'))) >= datetime('now', '-6 days') " if "archived_at" in q_cols else ""
         q_rows = conn.execute(
             f"SELECT {', '.join(sel_cols)} FROM qualified_alpha_archive "
             f"WHERE {where_st} {fresh_guard}AND COALESCE(sharpe, 0) >= 1.58 AND COALESCE(fitness, 0) >= 1.0 "
@@ -712,7 +712,14 @@ def maybe_run_daily_super_alpha(
         return {"ran": False, "reason": "SUPERALPHA_DISABLED_UNTIL_EXPERT_PERMISSIONED"}
     if getattr(client, "offline_mode", True) or not hasattr(client, "simulate_super_alpha"):
         return {"ran": False, "reason": "OFFLINE_OR_UNSUPPORTED"}
-    day = day_str or datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    if day_str:
+        day = day_str
+    else:
+        try:
+            from zoneinfo import ZoneInfo as _ZI_SA
+            day = datetime.now(_ZI_SA("America/New_York")).strftime("%Y-%m-%d")
+        except Exception:
+            day = datetime.now(timezone(timedelta(hours=-5))).strftime("%Y-%m-%d")
     db_s = str(vault_db_path)
     prior_attempts = 0
     submitted_pool_count = 0
@@ -3960,7 +3967,7 @@ def run_headless_miner(
                                                 "SUM(CASE WHEN outcome IN ('PASSED', 'SUBMITTED') THEN 1 ELSE 0 END), "
                                                 "SUM(CASE WHEN outcome = 'NEAR_MISS' THEN 1 ELSE 0 END) "
                                                 "FROM funnel_reference_db "
-                                                "WHERE stage IN ('AI_TUNED_RESCUE', 'AI_TUNED_QUICK') AND updated_at >= datetime('now', '-7 days')"
+                                                "WHERE stage IN ('AI_TUNED_RESCUE', 'AI_TUNED_QUICK') AND datetime(updated_at) >= datetime('now', '-7 days')"
                                             ).fetchone()
                                             _g_cnt = int((_g_ai[0] if _g_ai else 0) or 0)
                                             _g_pass = int((_g_ai[1] if _g_ai else 0) or 0)
@@ -3974,7 +3981,7 @@ def run_headless_miner(
                                                 "SUM(CASE WHEN outcome IN ('PASSED', 'SUBMITTED') THEN 1 ELSE 0 END) AS passes, "
                                                 "SUM(CASE WHEN outcome = 'NEAR_MISS' THEN 1 ELSE 0 END) AS nms "
                                                 "FROM funnel_reference_db "
-                                                "WHERE stage IN ('AI_TUNED_RESCUE', 'AI_TUNED_QUICK') AND updated_at >= datetime('now', '-7 days') "
+                                                "WHERE stage IN ('AI_TUNED_RESCUE', 'AI_TUNED_QUICK') AND datetime(updated_at) >= datetime('now', '-7 days') "
                                                 "GROUP BY reg, dly"
                                             ).fetchall():
                                                 _cr_r = str(_cr_row[0] or "").strip().upper()

@@ -235,7 +235,12 @@ def count_verified_quota_free_items(
         if exclude_rate_limited:
             st = str(item.get("status") or "").strip().upper()
             err_l = str(item.get("error") or "").lower()
-            if st == "RATE_LIMITED" or "429" in err_l or "too many requests" in err_l:
+            if (
+                st in ("RATE_LIMITED", "MULTI_SIM_TIMEOUT", "SUBMIT_ERROR", "AUTH_FAILED", "SKIPPED", "CANCELLED")
+                or "429" in err_l
+                or "too many requests" in err_l
+                or "multi_sim_timeout" in err_l
+            ):
                 continue
         sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
         reg = str(sett.get("region") or item.get("region") or "USA").strip().upper()

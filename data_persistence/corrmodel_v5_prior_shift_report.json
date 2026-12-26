@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-26T23:47:32.194803+00:00",
+  "total_corr_rows": 1668,
+  "has_xgboost": true,
+  "strict_winners": [
+    "XGB_RAW",
+    "XGB_PRIOR_SHIFT",
+    "PER_REGION_LOGIT_SHIFT"
+  ],
+  "verdict": "PROMOTE_XGB_RAW",
+  "models": {
+    "BASE_LOGIT": {
+      "oof": {
+        "n": 750,
+        "pos_rate": 0.6573,
+        "auc": 0.3646,
+        "brier": 0.3509,
+        "ece": 0.3515,
+        "recall_fp5": 0.0365,
+        "fp_rate": 0.0467
+      },
+      "tail": {
+        "n": 251,
+        "pos_rate": 0.1912,
+        "auc": 0.87,
+        "brier": 0.1251,
+        "ece": 0.1856,
+        "recall_fp5": 0.7292,
+        "fp_rate": 0.0493
+      }
+    },
+    "XGB_RAW": {
+      "oof": {
+        "n": 750,
+        "pos_rate": 0.6573,
+        "auc": 0.4146,
+        "brier": 0.3407,
+        "ece": 0.3009,
+        "recall_fp5": 0.0487,
+        "fp_rate": 0.0467
+      },
+      "tail": {
+        "n": 251,
+        "pos_rate": 0.1912,
+        "auc": 0.8613,
+        "brier": 0.098,
+        "ece": 0.1149,
+        "recall_fp5": 0.6875,
+        "fp_rate": 0.0493
+      }
+    },
+    "XGB_PRIOR_SHIFT": {
+      "oof": {
+        "n": 750,
+        "pos_rate": 0.6573,
+        "auc": 0.7249,
+        "brier": 0.2144,
+        "ece": 0.1199,
+        "recall_fp5": 0.4158,
+        "fp_rate": 0.0467
+      },
+      "tail": {
+        "n": 251,
+        "pos_rate": 0.1912,
+        "auc": 0.8661,
+        "brier": 0.0622,
+        "ece": 0.0715,
+        "recall_fp5": 0.8125,
+        "fp_rate": 0.0493
+      }
+    },
+    "PER_REGION_LOGIT_SHIFT": {
+      "oof": {
+        "n": 750,
+        "pos_rate": 0.6573,
+        "auc": 0.7295,
+        "brier": 0.211,
+        "ece": 0.1023,
+        "recall_fp5": 0.2819,
+        "fp_rate": 0.0467
+      },
+      "tail": {
+        "n": 251,
+        "pos_rate": 0.1912,
+        "auc": 0.8694,
+        "brier": 0.0823,
+        "ece": 0.1219,
+        "recall_fp5": 0.7708,
+        "fp_rate": 0.0493
+      }
+    }
+  },
+  "elapsed_seconds": 8.73
+}

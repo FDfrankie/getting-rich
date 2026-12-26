@@ -1,0 +1,262 @@
+{
+  "ok": true,
+  "generated_at_utc": "2026-12-26T23:47:23.086906+00:00",
+  "total_historical_trials": 76133,
+  "train_trials": 53293,
+  "test_trials": 22840,
+  "counterfactual_replay": {
+    "static_mean_emv_per_sim": 0.023482,
+    "bandit_top_quartile_mean_emv_per_sim": 0.002497,
+    "bandit_top_quartile_obs": 2568,
+    "bandit_top_quartile_clean_hits": 1,
+    "emv_lift_ratio": 0.106
+  },
+  "recommended_8slot_allocation": [
+    {
+      "region": "ASI",
+      "delay": 1,
+      "category": "other",
+      "emv_score": 0.167371
+    },
+    {
+      "region": "ASI",
+      "delay": 1,
+      "category": "other",
+      "emv_score": 0.167371
+    },
+    {
+      "region": "ASI",
+      "delay": 1,
+      "category": "other",
+      "emv_score": 0.167371
+    },
+    {
+      "region": "CHN",
+      "delay": 1,
+      "category": "pv",
+      "emv_score": 0.064211
+    },
+    {
+      "region": "CHN",
+      "delay": 1,
+      "category": "pv",
+      "emv_score": 0.064211
+    },
+    {
+      "region": "CHN",
+      "delay": 1,
+      "category": "pv",
+      "emv_score": 0.064211
+    },
+    {
+      "region": "JPN",
+      "delay": 1,
+      "category": "news",
+      "emv_score": 0.052103
+    },
+    {
+      "region": "JPN",
+      "delay": 1,
+      "category": "news",
+      "emv_score": 0.052103
+    }
+  ],
+  "top_15_arms_ucb": [
+    {
+      "region": "ASI",
+      "delay": 1,
+      "category": "other",
+      "pulls": 501,
+      "accepts": 26,
+      "corr_fails": 1,
+      "submitted": 0,
+      "posterior_accept": 0.04815,
+      "posterior_corr_survive": 0.9333,
+      "marginal_value_mult": 3.25,
+      "expected_marginal_usd_score": 0.155149
+    },
+    {
+      "region": "DEU",
+      "delay": 1,
+      "category": "fundamental",
+      "pulls": 39,
+      "accepts": 0,
+      "corr_fails": 0,
+      "submitted": 0,
+      "posterior_accept": 0.00598,
+      "posterior_corr_survive": 0.75,
+      "marginal_value_mult": 6.075,
+      "expected_marginal_usd_score": 0.076156
+    },
+    {
+      "region": "CHN",
+      "delay": 1,
+      "category": "pv",
+      "pulls": 2502,
+      "accepts": 36,
+      "corr_fails": 2,
+      "submitted": 0,
+      "posterior_accept": 0.01432,
+      "posterior_corr_survive": 0.925,
+      "marginal_value_mult": 5.0625,
+      "expected_marginal_usd_score": 0.073312
+    },
+    {
+      "region": "JPN",
+      "delay": 1,
+      "category": "news",
+      "pulls": 20,
+      "accepts": 0,
+      "corr_fails": 0,
+      "submitted": 0,
+      "posterior_accept": 0.0076,
+      "posterior_corr_survive": 0.75,
+      "marginal_value_mult": 4.0,
+      "expected_marginal_usd_score": 0.06778
+    },
+    {
+      "region": "USA",
+      "delay": 0,
+      "category": "option",
+      "pulls": 42,
+      "accepts": 0,
+      "corr_fails": 0,
+      "submitted": 0,
+      "posterior_accept": 0.00578,
+      "posterior_corr_survive": 0.75,
+      "marginal_value_mult": 4.25,
+      "expected_marginal_usd_score": 0.051412
+    },
+    {
+      "region": "CHN",
+      "delay": 1,
+      "category": "other",
+      "pulls": 835,
+      "accepts": 5,
+      "corr_fails": 0,
+      "submitted": 0,
+      "posterior_accept": 0.00625,
+      "posterior_corr_survive": 0.8889,
+      "marginal_value_mult": 6.4125,
+      "expected_marginal_usd_score": 0.048856
+    },
+    {
+      "region": "AMR",
+      "delay": 1,
+      "category": "other",
+      "pulls": 29,
+      "accepts": 0,
+      "corr_fails": 0,
+      "submitted": 0,
+      "posterior_accept": 0.00673,
+      "posterior_corr_survive": 0.75,
+      "marginal_value_mult": 3.375,
+      "expected_marginal_usd_score": 0.048564
+    },
+    {
+      "region": "IND",
+      "delay": 1,
+      "category": "pv",
+      "pulls": 3545,
+      "accepts": 148,
+      "corr_fails": 11,
+      "submitted": 13,
+      "posterior_accept": 0.04132,
+      "posterior_corr_survive": 0.9211,
+      "marginal_value_mult": 1.1,
+      "expected_marginal_usd_score": 0.043001
+    },
+    {
+      "region": "DEU",
+      "delay": 1,
+      "category": "news",
+      "pulls": 118,
+      "accepts": 0,
+      "corr_fails": 0,
+      "submitted": 0,
+      "posterior_accept": 0.00317,
+      "posterior_corr_survive": 0.75,
+      "marginal_value_mult": 6.075,
+      "expected_marginal_usd_score": 0.042553
+    },
+    {
+      "region": "EUR",
+      "delay": 1,
+      "category": "option",
+      "pulls": 20,
+      "accepts": 0,
+      "corr_fails": 0,
+      "submitted": 0,
+      "posterior_accept": 0.0076,
+      "posterior_corr_survive": 0.75,
+      "marginal_value_mult": 2.5,
+      "expected_marginal_usd_score": 0.042363
+    },
+    {
+      "region": "USA",
+      "delay": 1,
+      "category": "pv",
+      "pulls": 3218,
+      "accepts": 86,
+      "corr_fails": 40,
+      "submitted": 0,
+      "posterior_accept": 0.02648,
+      "posterior_corr_survive": 0.5444,
+      "marginal_value_mult": 2.75,
+      "expected_marginal_usd_score": 0.041414
+    },
+    {
+      "region": "USA",
+      "delay": 0,
+      "category": "pv",
+      "pulls": 661,
+      "accepts": 0,
+      "corr_fails": 0,
+      "submitted": 0,
+      "posterior_accept": 0.00075,
+      "posterior_corr_survive": 0.75,
+      "marginal_value_mult": 16.0,
+      "expected_marginal_usd_score": 0.040276
+    },
+    {
+      "region": "DEU",
+      "delay": 1,
+      "category": "other",
+      "pulls": 149,
+      "accepts": 0,
+      "corr_fails": 0,
+      "submitted": 0,
+      "posterior_accept": 0.00267,
+      "posterior_corr_survive": 0.75,
+      "marginal_value_mult": 6.075,
+      "expected_marginal_usd_score": 0.037209
+    },
+    {
+      "region": "USA",
+      "delay": 1,
+      "category": "news",
+      "pulls": 1938,
+      "accepts": 22,
+      "corr_fails": 0,
+      "submitted": 0,
+      "posterior_accept": 0.01133,
+      "posterior_corr_survive": 0.9615,
+      "marginal_value_mult": 3.0,
+      "expected_marginal_usd_score": 0.037088
+    },
+    {
+      "region": "GBR",
+      "delay": 1,
+      "category": "option",
+      "pulls": 63,
+      "accepts": 0,
+      "corr_fails": 0,
+      "submitted": 0,
+      "posterior_accept": 0.00471,
+      "posterior_corr_survive": 0.75,
+      "marginal_value_mult": 3.75,
+      "expected_marginal_usd_score": 0.037001
+    }
+  ],
+  "elapsed_seconds": 12.9
+}

@@ -640,6 +640,26 @@ def run_continuous_feedback_cycle(
                 }
             except Exception as _pm_exc:
                 payload["brain"]["post_mortem_repair"] = {"ok": False, "error": str(_pm_exc)}
+            try:
+                from worldquant_brain.ai_tuned_triage_index import update_ai_tuned_triage_incremental
+
+                _tr_inc = update_ai_tuned_triage_incremental(
+                    pool_dir=root / "ai_tuned_alphas",
+                    vault_db_path=st_dir / "alpha_vault.db",
+                    index_path=st_dir / "ai_tuned_triage_index.sqlite",
+                    feedback_path=root / "data_persistence" / "failed_checks_feedback.json",
+                    surrogate_model_dir=st_dir / "models",
+                )
+                payload["brain"]["triage_incremental"] = {
+                    "ok": bool(_tr_inc.get("ok")),
+                    "modified_files_scanned": int(_tr_inc.get("modified_files_scanned") or 0),
+                    "new_rows_added": int(_tr_inc.get("new_rows_added") or 0),
+                    "marked_simulated_x": int(_tr_inc.get("marked_simulated_x") or 0),
+                    "tier_c_cooled_repromoted": int(_tr_inc.get("tier_c_cooled_repromoted") or 0),
+                    "tier_counts": _tr_inc.get("tier_counts") or {},
+                }
+            except Exception as _tr_exc:
+                payload["brain"]["triage_incremental"] = {"ok": False, "error": str(_tr_exc)}
     if eff_scope in ("all", "crypto"):
         payload["crypto"] = run_crypto_feedback_cycle(root, st_dir)
         try:

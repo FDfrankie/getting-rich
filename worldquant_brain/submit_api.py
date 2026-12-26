@@ -1702,7 +1702,7 @@ class BrainSubmitAPIMixin:
                     SET status = 'LOW_VF_STANDBY'
                     WHERE status = 'PENDING'
                       AND (COALESCE(sharpe, 0.0) < 1.58 OR COALESCE(fitness, 0.0) < 1.00)
-                      AND created_at < datetime('now', '-2 days')
+                      AND datetime(created_at) < datetime('now', '-2 days')
                     """
                 )
             if _has_cc_tbl:
@@ -1727,7 +1727,7 @@ class BrainSubmitAPIMixin:
                   AND sharpe >= 1.58
                   AND fitness >= 1.00
                   AND turnover BETWEEN 0.01 AND 0.70
-                  AND created_at >= datetime('now', '-25 days')
+                  AND datetime(created_at) >= datetime('now', '-25 days')
                   AND alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
                   {_cc_guard_sql}
                 """,
@@ -1748,7 +1748,7 @@ class BrainSubmitAPIMixin:
                   AND COALESCE(q.sharpe, 0.0) >= 1.58
                   AND COALESCE(q.fitness, 0.0) >= 1.00
                   AND COALESCE(q.turnover, 1.0) BETWEEN 0.01 AND 0.70
-                  AND COALESCE(q.archived_at, datetime('now')) >= datetime('now', '-6 days')
+                  AND datetime(COALESCE(q.archived_at, datetime('now'))) >= datetime('now', '-6 days')
                   AND q.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
                 """,
                 (day,),
@@ -1757,7 +1757,7 @@ class BrainSubmitAPIMixin:
                 "UPDATE brain_candidate_pool SET candidate_date = ? "
                 "WHERE status IN ('PENDING', 'CONSULTANT_RESERVE') "
                 "AND candidate_date > ? "
-                "AND created_at <= datetime('now', '+5 minutes')",
+                "AND datetime(created_at) <= datetime('now', '+5 minutes')",
                 (day, day),
             )
             all_pending = conn.execute(

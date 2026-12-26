@@ -1,0 +1,258 @@
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import sqlite3
+import time
+from collections import defaultdict
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from quant_core.io_utils import atomic_write_json
+from worldquant_brain.ai_tuned_triage_index import _parse_region_delay, default_vault_db_path
+from worldquant_brain.consultant_rules import LIVE_Q4_2026_PYRAMID_MULTIPLIERS
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_DEFAULT_EVAL_OUT = _REPO_ROOT / "data_persistence" / "marginal_usd_allocator_eval_p585.json"
+
+
+def _infer_arm_category(dataset_id: str, expr: str) -> str:
+    ds_l = str(dataset_id or "").lower()
+    if ds_l.startswith("pv") or "_pv" in ds_l:
+        return "pv"
+    if ds_l.startswith(("fnd", "fund")):
+        return "fundamental"
+    if ds_l.startswith(("anl", "analyst")):
+        return "analyst"
+    if ds_l.startswith(("mdl", "model")):
+        return "model"
+    if ds_l.startswith("opt"):
+        return "option"
+    if ds_l.startswith(("nws", "news", "snt")):
+        return "news"
+    ex_l = str(expr or "").lower()
+    if any(k in ex_l for k in ("sales", "assets", "equity", "debt", "ebitda", "cashflow", "revenue", "fnd6_")):
+        return "fundamental"
+    if any(k in ex_l for k in ("close", "vwap", "volume", "returns", "adv20")):
+        return "pv"
+    return "other"
+
+
+_LOCKED_GOLD_REGIONS: frozenset[str] = frozenset({"KOR", "TWN", "HKG"})
+
+
+def _sample_beta(alpha: float, beta: float, rng: random.Random) -> float:
+    return rng.betavariate(max(0.1, float(alpha)), max(0.1, float(beta)))
+
+
+class MarginalUSDContextualBandit:
+    def __init__(
+        self,
+        *,
+        expert_gaps: Sequence[tuple[str, int, str]] = (("USA", 0, "pv"), ("USA", 0, "fundamental")),
+        prior_alpha: float = 0.5,
+        prior_beta: float = 49.5,
+        include_locked_regions: bool = False,
+        seed: int = 585,
+    ) -> None:
+        self.expert_gaps = {(r.upper(), int(d), c.lower()) for r, d, c in expert_gaps}
+        self.prior_alpha = float(prior_alpha)
+        self.prior_beta = float(prior_beta)
+        self.include_locked_regions = bool(include_locked_regions)
+        self.rng = random.Random(seed)
+        self.arms: dict[tuple[str, int, str], dict[str, float]] = defaultdict(
+            lambda: {"pulls": 0.0, "accepts": 0.0, "corr_fails": 0.0, "submitted": 0.0}
+        )
+
+    def update(
+        self,
+        region: str,
+        delay: int,
+        category: str,
+        *,
+        accepted: bool = False,
+        corr_failed: bool = False,
+        submitted: bool = False,
+    ) -> None:
+        key = (str(region or "USA").upper(), int(delay), str(category or "other").lower())
+        st = self.arms[key]
+        st["pulls"] += 1.0
+        if accepted:
+            st["accepts"] += 1.0
+        if corr_failed:
+            st["corr_fails"] += 1.0
+        if submitted:
+            st["submitted"] += 1.0
+
+    def expected_marginal_multiplier(self, region: str, delay: int, category: str) -> float:
+        key = (str(region or "USA").upper(), int(delay), str(category or "other").lower())
+        st = self.arms[key]
+        pyr_mult = float(LIVE_Q4_2026_PYRAMID_MULTIPLIERS.get(key, 1.0))
+        empty_pyr_boost = 2.5 if st["submitted"] <= 0.0 else (1.4 if st["submitted"] < 3.0 else 1.0)
+        distinct_regs = len({k[0] for k, v in self.arms.items() if v["submitted"] > 0.0})
+        osmosis_boost = 1.35 if (distinct_regs < 10 and all(v["submitted"] <= 0.0 for k, v in self.arms.items() if k[0] == key[0])) else 1.0
+        expert_boost = 4.0 if key in self.expert_gaps else 1.0
+        return round(pyr_mult * empty_pyr_boost * osmosis_boost * expert_boost, 4)
+
+    def score_arms(self, *, mode: str = "thompson", c_ucb: float = 0.02, min_pulls_for_eval: int = 0) -> list[dict[str, Any]]:
+        total_pulls = max(1.0, sum(v["pulls"] for v in self.arms.values()))
+        scored: list[dict[str, Any]] = []
+        for key, st in self.arms.items():
+            if (not self.include_locked_regions) and key[0] in _LOCKED_GOLD_REGIONS:
+                continue
+            if st["pulls"] < float(min_pulls_for_eval):
+                continue
+            a_acc = self.prior_alpha + st["accepts"]
+            b_acc = self.prior_beta + max(0.0, st["pulls"] - st["accepts"])
+            a_surv = 3.0 + max(0.0, st["accepts"] - st["corr_fails"])
+            b_surv = 1.0 + st["corr_fails"]
+            mean_acc = a_acc / (a_acc + b_acc)
+            mean_surv = a_surv / (a_surv + b_surv)
+            if mode == "ucb":
+                bonus = c_ucb * math.sqrt(math.log(total_pulls + 1.0) / max(1.0, st["pulls"]))
+                p_eff = min(1.0, mean_acc + bonus)
+            else:
+                p_eff = _sample_beta(a_acc, b_acc, self.rng)
+            marg_mult = self.expected_marginal_multiplier(*key)
+            emv = p_eff * mean_surv * marg_mult
+            scored.append({
+                "region": key[0],
+                "delay": key[1],
+                "category": key[2],
+                "pulls": int(st["pulls"]),
+                "accepts": int(st["accepts"]),
+                "corr_fails": int(st["corr_fails"]),
+                "submitted": int(st["submitted"]),
+                "posterior_accept": round(mean_acc, 5),
+                "posterior_corr_survive": round(mean_surv, 4),
+                "marginal_value_mult": marg_mult,
+                "expected_marginal_usd_score": round(emv, 6),
+            })
+        scored.sort(key=lambda x: x["expected_marginal_usd_score"], reverse=True)
+        return scored
+
+    def allocate_slots(self, total_slots: int = 8, *, mode: str = "thompson", max_share_per_arm: int = 3) -> list[dict[str, Any]]:
+        ranked = self.score_arms(mode=mode)
+        if not ranked:
+            return []
+        alloc: list[dict[str, Any]] = []
+        counts: dict[tuple[str, int, str], int] = defaultdict(int)
+        for _ in range(max(1, int(total_slots))):
+            for cand in ranked:
+                k = (cand["region"], cand["delay"], cand["category"])
+                if counts[k] < max_share_per_arm:
+                    counts[k] += 1
+                    alloc.append({"region": k[0], "delay": k[1], "category": k[2], "emv_score": cand["expected_marginal_usd_score"]})
+                    break
+        return alloc
+
+
+def evaluate_marginal_usd_bandit(
+    *,
+    vault_db_path: str | Path | None = None,
+    output_path: str | Path | None = None,
+) -> dict[str, Any]:
+    t0 = time.monotonic()
+    v_path = Path(vault_db_path) if vault_db_path else default_vault_db_path()
+    out_p = Path(output_path) if output_path else _DEFAULT_EVAL_OUT
+    bandit = MarginalUSDContextualBandit()
+    if not v_path.is_file():
+        return {"ok": False, "error": "vault_db_missing"}
+
+    rows: list[tuple[str, int, str, bool, bool, bool]] = []
+    uri = f"file:{v_path.as_posix()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+        sub_map: dict[tuple[str, int, str], int] = defaultdict(int)
+        for reg, dly, cat in conn.execute("SELECT region, delay, pyramid_category FROM brain_daily_submissions"):
+            sub_map[(str(reg or "USA").upper(), int(dly if dly is not None else 1), str(cat or "other").lower())] += 1
+        for k, cnt in sub_map.items():
+            bandit.arms[k]["submitted"] = float(cnt)
+
+        cur = conn.execute(
+            """
+            SELECT settings_json, dataset_id, expression, outcome, reason
+            FROM funnel_reference_db
+            ORDER BY updated_at ASC
+            """
+        )
+        for sj, ds_id, expr, outcome, reason in cur:
+            reg, dly = _parse_region_delay(sj)
+            cat = _infer_arm_category(str(ds_id or ""), str(expr or ""))
+            out_u = str(outcome or "").upper()
+            rsn_u = str(reason or "").upper()
+            acc = out_u in ("PASSED", "SUBMITTED")
+            c_fail = ("CORR" in out_u) or ("PROD_CORRELATION" in rsn_u) or ("SELF_CORRELATION" in rsn_u)
+            sub = out_u == "SUBMITTED"
+            rows.append((reg, dly, cat, acc, c_fail, sub))
+
+    split = max(1, int(len(rows) * 0.7))
+    tr_accepts = sum(1 for r in rows[:split] if r[3])
+    emp_rate = max(0.002, min(0.10, tr_accepts / float(max(1, split))))
+    bandit.prior_alpha = round(emp_rate * 50.0, 4)
+    bandit.prior_beta = round((1.0 - emp_rate) * 50.0, 4)
+    for reg, dly, cat, acc, c_fail, sub in rows[:split]:
+        bandit.update(reg, dly, cat, accepted=acc, corr_failed=c_fail, submitted=sub)
+
+    ucb_top = bandit.score_arms(mode="ucb", min_pulls_for_eval=20)
+    n_test = max(1, len(rows) - split)
+    static_emv = 0.0
+    bandit_top_k_hits = 0
+    bandit_emv_sum = 0.0
+    top_k_arms = {(x["region"], x["delay"], x["category"]) for x in ucb_top[: max(3, len(ucb_top) // 4)]}
+    top_k_obs = 0
+    for reg, dly, cat, acc, c_fail, _sub in rows[split:]:
+        if reg in _LOCKED_GOLD_REGIONS:
+            continue
+        rew = (1.0 if acc else 0.0) * (0.2 if c_fail else 1.0) * bandit.expected_marginal_multiplier(reg, dly, cat)
+        static_emv += rew
+        if (reg, dly, cat) in top_k_arms:
+            top_k_obs += 1
+            bandit_emv_sum += rew
+            if acc and not c_fail:
+                bandit_top_k_hits += 1
+
+    static_mean_emv = static_emv / float(n_test)
+    bandit_mean_emv = bandit_emv_sum / float(max(1, top_k_obs))
+    lift_ratio = bandit_mean_emv / max(1e-9, static_mean_emv) if static_mean_emv > 0 else 0.0
+
+    for reg, dly, cat, acc, c_fail, sub in rows[split:]:
+        bandit.update(reg, dly, cat, accepted=acc, corr_failed=c_fail, submitted=sub)
+
+    final_ranking = bandit.score_arms(mode="ucb", min_pulls_for_eval=20)
+    report = {
+        "ok": True,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "total_historical_trials": len(rows),
+        "train_trials": split,
+        "test_trials": len(rows) - split,
+        "counterfactual_replay": {
+            "static_mean_emv_per_sim": round(static_mean_emv, 6),
+            "bandit_top_quartile_mean_emv_per_sim": round(bandit_mean_emv, 6),
+            "bandit_top_quartile_obs": top_k_obs,
+            "bandit_top_quartile_clean_hits": bandit_top_k_hits,
+            "emv_lift_ratio": round(lift_ratio, 3),
+        },
+        "recommended_8slot_allocation": bandit.allocate_slots(total_slots=8, mode="thompson"),
+        "top_15_arms_ucb": final_ranking[:15],
+        "elapsed_seconds": round(time.monotonic() - t0, 2),
+    }
+    atomic_write_json(out_p, report, indent=2, ensure_ascii=False)
+    return report
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="P585 Consultant Expected-Marginal-USD Contextual Bandit Allocator")
+    parser.add_argument("--vault-db", type=str, default=None)
+    parser.add_argument("--output", type=str, default=None)
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    rep = evaluate_marginal_usd_bandit(vault_db_path=args.vault_db, output_path=args.output)
+    print(json.dumps(rep, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

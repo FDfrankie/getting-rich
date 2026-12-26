@@ -790,7 +790,17 @@ class MultiSymbolBotManager:
             os.getenv("CRYPTO_MULTI_SLEEVE_NETTING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
             and os.getenv("CRYPTO_VENUE", "BINANCE_TESTNET").strip().upper() != "BITUNIX_LIVE"
         )
+        _active_signal_bots_warmed = True
         if _netting_on:
+            _sc_syms_chk = getattr(self, "sleeve_c_symbols", None) or set()
+            _non_passive_bots = [
+                b for s_k, b in self.bots.items()
+                if (not isinstance(getattr(b, "strategy", None), PassiveNeutralSleeveStrategy))
+                and _normalize_usdt_symbol(str(getattr(b, "symbol", s_k))) not in _sc_syms_chk
+            ]
+            if _non_passive_bots and any(getattr(b, "_last_raw_strategy_weight", None) is None for b in _non_passive_bots):
+                _active_signal_bots_warmed = False
+        if _netting_on and _active_signal_bots_warmed:
             try:
                 _panel_df = self._load_cached_daily_close_panel()
                 _net_res = self.compute_multi_sleeve_netted_targets(close_panel_df=_panel_df)
@@ -807,7 +817,9 @@ class MultiSymbolBotManager:
                 real_sym = str(getattr(bot, "symbol", sym))
                 _norm_real = _normalize_usdt_symbol(real_sym)
                 _is_passive_sc = isinstance(getattr(bot, "strategy", None), PassiveNeutralSleeveStrategy) or (_norm_real in (getattr(self, "sleeve_c_symbols", None) or set()))
-                if _netting_on and _netted_weights_map:
+                if _netting_on and (not _active_signal_bots_warmed) and _is_passive_sc:
+                    bot._netted_target_weight_override = None
+                elif _netting_on and _netted_weights_map:
                     if _norm_real in _netted_weights_map:
                         bot._netted_target_weight_override = float(_netted_weights_map[_norm_real])
                     elif _is_passive_sc:

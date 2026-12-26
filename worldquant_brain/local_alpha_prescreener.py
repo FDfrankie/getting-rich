@@ -1228,6 +1228,29 @@ _SURROGATE_CACHE_LOCK = threading.Lock()
 _SURROGATE_CACHE: dict[str, Any] = {"path": "", "mtime": 0.0, "artifact": None}
 
 
+def apply_causal_prior_shift(
+    p_raw: float,
+    train_prior: float,
+    recent_labels: list[int] | tuple[int, ...],
+    *,
+    damp: float = 0.75,
+    min_obs: int = 12,
+    window: int = 30,
+    pseudo_count: float = 4.0,
+) -> float:
+    p_c = min(1.0 - 1e-5, max(1e-5, float(p_raw)))
+    if len(recent_labels) < max(1, int(min_obs)):
+        return p_c
+    pi_tr = min(0.95, max(0.02, float(train_prior)))
+    tail_obs = recent_labels[-max(1, int(window)):]
+    pi_est = (float(sum(1 for y in tail_obs if y)) + float(pseudo_count) * pi_tr) / (float(len(tail_obs)) + float(pseudo_count))
+    pi_est = min(0.95, max(0.02, pi_est))
+    delta_lo = float(damp) * (math.log(pi_est / (1.0 - pi_est)) - math.log(pi_tr / (1.0 - pi_tr)))
+    z = math.log(p_c / (1.0 - p_c)) + delta_lo
+    z = min(20.0, max(-20.0, z))
+    return float(1.0 / (1.0 + math.exp(-z)))
+
+
 def _is_transient_win_lock_error(exc: BaseException) -> bool:
     if isinstance(exc, PermissionError):
         return True

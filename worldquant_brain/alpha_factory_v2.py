@@ -632,7 +632,7 @@ def compute_adaptive_region_dataset_weights(
                        COALESCE(outcome, ''),
                        COALESCE(reason, '')
                 FROM funnel_reference_db
-                WHERE updated_at >= datetime('now', ?)
+                WHERE datetime(updated_at) >= datetime('now', ?)
                 """,
                 (f"-{days_i} days",),
             ).fetchall()

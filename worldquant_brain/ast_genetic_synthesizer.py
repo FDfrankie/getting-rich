@@ -1,0 +1,578 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import math
+import os
+import random
+import re
+import sqlite3
+import time
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from quant_core.io_utils import atomic_write_json
+from worldquant_brain.ai_tuned_triage_index import (
+    _POSTING_CAP,
+    _RegionDelayInvertedIndex,
+    _USA_D0_DEAD_DATASETS,
+    _extract_ast_tokens,
+    _load_surrogate_artifact,
+    _parse_region_delay,
+    _score_batch_with_surrogate,
+    default_surrogate_model_dir,
+    default_vault_db_path,
+)
+from worldquant_brain.d0_and_ast_engine import validate_usa_d0_expression
+from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper, lint_fastexpr
+from worldquant_brain.shared_constants import NON_FIELD_TOKENS
+
+_logger = logging.getLogger(__name__)
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_DEFAULT_BATCH_OUT = _REPO_ROOT / "ai_tuned_alphas" / "ai_tuned_batch_20261227_usa_d0_genetic_p585.json"
+_DEFAULT_REPORT_OUT = _REPO_ROOT / "data_persistence" / "ast_genetic_synthesis_p585.json"
+
+_POISON_RE = re.compile(r"\bfnd110_[a-z0-9_]*\b|\bfundamental110\b|\bts_target_tvr_decay\b", re.IGNORECASE)
+_LONG_WIN_RE = re.compile(r"\bts_[a-z0-9_]+\([^;]+,\s*(?:[6-9]\d\d|\d{4,})\s*(?:,|\))", re.IGNORECASE)
+
+_D0_NEUTS: tuple[str, ...] = ("CROWDING", "FAST", "REVERSION_AND_MOMENTUM", "INDUSTRY")
+_D1_NEUTS: tuple[str, ...] = ("CROWDING", "FAST", "REVERSION_AND_MOMENTUM", "SUBINDUSTRY", "INDUSTRY")
+_UNIV_MAP: dict[str, str] = {
+    "USA": "TOP3000",
+    "EUR": "TOP2500",
+    "ASI": "MINVOL1M",
+    "GLB": "TOP3000",
+    "JPN": "TOP1600",
+    "CHN": "TOP2000U",
+    "IND": "TOP500",
+}
+_MAX_TRADE_ON: frozenset[str] = frozenset({"ASI", "JPN", "CHN"})
+_ORTHO_WRAPS: tuple[str, ...] = (
+    "winsorize(zscore({x}), std=3.0)",
+    "winsorize(rank({x}), std=3.0)",
+    "winsorize(group_rank({x}, industry), std=3.0)",
+    "winsorize(zscore(ts_decay_linear({x}, 5)), std=3.0)",
+    "hump(winsorize(zscore({x}), std=3.0), hump=0.005)",
+    "vector_neut(winsorize(zscore({x}), std=3.0), rank(returns))",
+)
+_TS_SMOOTH_MUTS: tuple[tuple[str, str], ...] = (
+    ("ts_zscore", "ts_rank"),
+    ("group_zscore", "group_rank"),
+    ("ts_delta", "ts_av_diff"),
+    ("ts_mean", "ts_decay_linear"),
+)
+_D0_WIN_MAP: dict[int, int] = {5: 10, 10: 15, 20: 25, 30: 40, 40: 60, 60: 45, 63: 40, 120: 60, 252: 120}
+
+
+@dataclass
+class ASTNode:
+    kind: str
+    value: str
+    args: list[ASTNode]
+
+    def to_expr(self) -> str:
+        if self.kind == "call":
+            return f"{self.value}({', '.join(a.to_expr() for a in self.args)})"
+        if self.kind == "binop":
+            return f"({self.args[0].to_expr()} {self.value} {self.args[1].to_expr()})"
+        if self.kind == "unary":
+            return f"{self.value}{self.args[0].to_expr()}"
+        return self.value
+
+    def size(self) -> int:
+        return 1 + sum(a.size() for a in self.args)
+
+    def clone(self) -> ASTNode:
+        return ASTNode(self.kind, self.value, [a.clone() for a in self.args])
+
+
+def _tokenize_fastexpr(expr: str) -> list[str]:
+    pat = re.compile(r'"[^"]*"|\'[^\']*\'|[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?|<=|>=|==|!=|[()+\-*/,<>=]')
+    return pat.findall(str(expr or "").strip())
+
+
+class _FastExprParser:
+    def __init__(self, tokens: list[str]) -> None:
+        self.tokens = tokens
+        self.pos = 0
+
+    def peek(self) -> str:
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else ""
+
+    def take(self) -> str:
+        tok = self.peek()
+        self.pos += 1
+        return tok
+
+    def parse_expr(self) -> ASTNode:
+        return self.parse_add()
+
+    def parse_add(self) -> ASTNode:
+        node = self.parse_mul()
+        while self.peek() in ("+", "-"):
+            op = self.take()
+            right = self.parse_mul()
+            node = ASTNode("binop", op, [node, right])
+        return node
+
+    def parse_mul(self) -> ASTNode:
+        node = self.parse_unary()
+        while self.peek() in ("*", "/"):
+            op = self.take()
+            right = self.parse_unary()
+            node = ASTNode("binop", op, [node, right])
+        return node
+
+    def parse_unary(self) -> ASTNode:
+        if self.peek() in ("-", "+"):
+            op = self.take()
+            return ASTNode("unary", op, [self.parse_unary()])
+        return self.parse_primary()
+
+    def parse_primary(self) -> ASTNode:
+        tok = self.peek()
+        if not tok:
+            return ASTNode("atom", "0", [])
+        if tok == "(":
+            self.take()
+            inner = self.parse_expr()
+            if self.peek() == ")":
+                self.take()
+            return inner
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", tok):
+            name = self.take()
+            if self.peek() == "(":
+                self.take()
+                args: list[ASTNode] = []
+                if self.peek() != ")":
+                    while True:
+                        if (
+                            self.pos + 1 < len(self.tokens)
+                            and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", self.peek())
+                            and self.tokens[self.pos + 1] == "="
+                        ):
+                            kw = self.take()
+                            self.take()
+                            val = self.parse_expr()
+                            args.append(ASTNode("atom", f"{kw}={val.to_expr()}", []))
+                        else:
+                            args.append(self.parse_expr())
+                        if self.peek() == ",":
+                            self.take()
+                            continue
+                        break
+                if self.peek() == ")":
+                    self.take()
+                return ASTNode("call", name, args)
+            return ASTNode("atom", name, [])
+        return ASTNode("atom", self.take(), [])
+
+
+def parse_fastexpr_ast(expr: str) -> ASTNode | None:
+    s = str(expr or "").strip()
+    if not s or ";" in s or "?" in s:
+        return None
+    toks = _tokenize_fastexpr(s)
+    if not toks or len(toks) > 120:
+        return None
+    parser = _FastExprParser(toks)
+    node = parser.parse_expr()
+    if parser.pos != len(toks):
+        return None
+    return node
+
+
+def _collect_signal_subtrees(node: ASTNode, out: list[ASTNode]) -> None:
+    if node.kind == "call" and node.value.lower() not in ("vec_avg", "vec_sum", "ts_backfill"):
+        if 2 <= node.size() <= 14:
+            out.append(node)
+    for arg in node.args:
+        _collect_signal_subtrees(arg, out)
+
+
+def _extract_core_subtree(expr: str) -> str:
+    node = parse_fastexpr_ast(expr)
+    if node is None:
+        return ""
+    cur = node
+    unwrap_ops = {"winsorize", "rank", "zscore", "group_rank", "group_neutralize", "hump", "quantile", "scale", "normalize"}
+    for _ in range(4):
+        if cur.kind == "call" and cur.value.lower() in unwrap_ops and cur.args:
+            first = cur.args[0]
+            if first.kind == "atom" and "=" in first.value:
+                break
+            cur = first
+        else:
+            break
+    rendered = cur.to_expr()
+    return rendered if 4 <= len(rendered) <= 140 else ""
+
+
+def crossover_expressions(parent_a: str, parent_b: str, rng: random.Random) -> list[str]:
+    children: list[str] = []
+    core_a = _extract_core_subtree(parent_a)
+    core_b = _extract_core_subtree(parent_b)
+    if core_a and core_b and core_a != core_b:
+        children.append(f"winsorize(zscore(add(rank({core_a}), rank({core_b}))), std=3.0)")
+        children.append(f"winsorize(zscore(subtract(rank({core_a}), rank({core_b}))), std=3.0)")
+        children.append(f"vector_neut(winsorize(zscore({core_a}), std=3.0), winsorize(zscore({core_b}), std=3.0))")
+        children.append(f"winsorize(group_rank(add(zscore({core_a}), zscore({core_b})), industry), std=3.0)")
+    node_a = parse_fastexpr_ast(parent_a)
+    node_b = parse_fastexpr_ast(parent_b)
+    if node_a is not None and node_b is not None:
+        subs_a: list[ASTNode] = []
+        subs_b: list[ASTNode] = []
+        _collect_signal_subtrees(node_a, subs_a)
+        _collect_signal_subtrees(node_b, subs_b)
+        if subs_a and subs_b:
+            ca = node_a.clone()
+            ca_subs: list[ASTNode] = []
+            _collect_signal_subtrees(ca, ca_subs)
+            if ca_subs:
+                target = rng.choice(ca_subs)
+                donor = rng.choice(subs_b).clone()
+                if donor.value.lower() != target.value.lower():
+                    target.kind, target.value, target.args = donor.kind, donor.value, donor.args
+                    children.append(ca.to_expr())
+    return list(dict.fromkeys(children))
+
+
+def mutate_expression_orthogonal(expr: str, *, delay: int, rng: random.Random) -> list[str]:
+    out: list[str] = []
+    core = _extract_core_subtree(expr) or expr.strip()
+    wrap = rng.choice(_ORTHO_WRAPS)
+    out.append(wrap.format(x=core))
+    if core.startswith("-"):
+        out.append(f"winsorize(zscore({core[1:].strip()}), std=3.0)")
+    else:
+        out.append(f"winsorize(zscore(-({core})), std=3.0)")
+    for src_op, dst_op in _TS_SMOOTH_MUTS:
+        if f"{src_op}(" in expr.lower():
+            swapped = re.sub(rf"\b{re.escape(src_op)}\s*\(", f"{dst_op}(", expr, count=1, flags=re.IGNORECASE)
+            out.append(swapped)
+            break
+    if delay == 0:
+        for old_w, new_w in _D0_WIN_MAP.items():
+            pat = rf",\s*{old_w}\s*\)"
+            if re.search(pat, expr):
+                out.append(re.sub(pat, f", {new_w})", expr, count=1))
+                break
+    return list(dict.fromkeys(out))
+
+
+def _dominates(a: Mapping[str, Any], b: Mapping[str, Any], keys: Sequence[str]) -> bool:
+    ge_all = True
+    gt_one = False
+    for k in keys:
+        va = float(a[k])
+        vb = float(b[k])
+        if va < vb - 1e-12:
+            ge_all = False
+            break
+        if va > vb + 1e-12:
+            gt_one = True
+    return ge_all and gt_one
+
+
+def select_pareto_frontier(
+    candidates: list[dict[str, Any]],
+    *,
+    objective_keys: Sequence[str] = ("pass_prob", "ortho_score", "novelty_score", "low_to_score"),
+    limit: int = 60,
+) -> list[dict[str, Any]]:
+    remaining = list(candidates)
+    selected: list[dict[str, Any]] = []
+    while remaining and len(selected) < limit:
+        front_idx: list[int] = []
+        for i, ci in enumerate(remaining):
+            if not any(_dominates(remaining[j], ci, objective_keys) for j in range(len(remaining)) if j != i):
+                front_idx.append(i)
+        front = [remaining[i] for i in front_idx]
+        front.sort(
+            key=lambda c: (
+                1 if (c["region"] == "USA" and int(c["delay"]) == 0) else 0,
+                float(c["pass_prob"]) * float(c["ortho_score"]) * (0.6 + 0.4 * float(c["novelty_score"])),
+            ),
+            reverse=True,
+        )
+        for item in front:
+            if len(selected) >= limit:
+                break
+            selected.append(item)
+        idx_set = set(front_idx)
+        remaining = [remaining[i] for i in range(len(remaining)) if i not in idx_set]
+    return selected
+
+
+def load_clean_genetic_seeds(
+    vault_db_path: Path,
+    *,
+    max_per_bucket: int = 36,
+) -> dict[tuple[str, int], list[dict[str, Any]]]:
+    buckets: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    if not vault_db_path.is_file():
+        return buckets
+    uri = f"file:{vault_db_path.as_posix()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+        rows = conn.execute(
+            """
+            SELECT alpha_id, expression, settings_json, dataset_id, outcome, reason, sharpe, fitness, turnover
+            FROM funnel_reference_db
+            WHERE sharpe >= 1.15
+              AND sharpe <= 7.5
+              AND COALESCE(turnover, 1.0) >= 0.01
+              AND COALESCE(turnover, 1.0) < 0.70
+              AND outcome IN ('PASSED', 'NEAR_MISS', 'SUBMITTED')
+              AND UPPER(COALESCE(reason, '')) NOT LIKE '%CORR%'
+              AND expression IS NOT NULL
+              AND length(expression) BETWEEN 8 AND 260
+            ORDER BY
+              CASE WHEN UPPER(json_extract(settings_json, '$.region')) = 'USA'
+                    AND COALESCE(CAST(json_extract(settings_json, '$.delay') AS INT), 1) = 0
+                   THEN 0 ELSE 1 END ASC,
+              COALESCE(fitness, 0.0) DESC,
+              COALESCE(sharpe, 0.0) DESC
+            LIMIT 2500
+            """
+        ).fetchall()
+    seen_exprs: set[tuple[str, int, str]] = set()
+    for aid, expr, sj, ds_id, outcome, _rsn, sh, fit, to_v in rows:
+        expr_s = str(expr or "").strip()
+        if not expr_s or _POISON_RE.search(expr_s) or _LONG_WIN_RE.search(expr_s):
+            continue
+        if has_nested_turnover_wrapper(expr_s):
+            continue
+        reg, dly = _parse_region_delay(sj)
+        if reg not in _UNIV_MAP or dly not in (0, 1):
+            continue
+        ds_l = str(ds_id or "unknown").strip().lower()
+        if reg == "USA" and dly == 0 and ds_l in _USA_D0_DEAD_DATASETS:
+            continue
+        if _POISON_RE.search(ds_l):
+            continue
+        bkey = (reg, dly)
+        cur = buckets.setdefault(bkey, [])
+        if len(cur) >= max_per_bucket:
+            continue
+        ek = (reg, dly, re.sub(r"\s+", "", expr_s.lower()))
+        if ek in seen_exprs:
+            continue
+        seen_exprs.add(ek)
+        cur.append({
+            "alpha_id": str(aid or ""),
+            "expression": expr_s,
+            "region": reg,
+            "delay": dly,
+            "dataset_id": ds_l,
+            "outcome": str(outcome or ""),
+            "sharpe": float(sh or 0.0),
+            "fitness": float(fit or 0.0),
+            "turnover": float(to_v or 0.25),
+        })
+    return buckets
+
+
+def _build_vault_clone_index(vault_db_path: Path) -> _RegionDelayInvertedIndex:
+    idx = _RegionDelayInvertedIndex(posting_cap=_POSTING_CAP)
+    if not vault_db_path.is_file():
+        return idx
+    uri = f"file:{vault_db_path.as_posix()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+        for expr, sj in conn.execute("SELECT expression, settings_json FROM funnel_reference_db LIMIT 90000"):
+            if expr:
+                reg, dly = _parse_region_delay(sj)
+                idx.add(reg, dly, str(expr), include_ast_clone=True, include_field_overlap=False)
+    return idx
+
+
+def _build_candidate_settings(reg: str, dly: int, neut: str, decay: int) -> dict[str, Any]:
+    return {
+        "instrumentType": "EQUITY",
+        "region": reg,
+        "universe": _UNIV_MAP.get(reg, "TOP3000"),
+        "delay": int(dly),
+        "decay": int(decay),
+        "neutralization": neut,
+        "truncation": 0.04 if (reg == "USA" and dly == 0) else 0.05,
+        "pasteurization": "ON",
+        "unitHandling": "VERIFY",
+        "nanHandling": "ON",
+        "maxTrade": "ON" if reg in _MAX_TRADE_ON else "OFF",
+        "language": "FASTEXPR",
+        "visualization": False,
+        "simulationMode": "FULL" if (reg == "USA" and dly == 0) else "QUICK",
+        "testPeriod": "P0Y0M" if (reg == "USA" and dly == 0) else "P2Y0M",
+    }
+
+
+def run_ast_genetic_synthesis(
+    *,
+    vault_db_path: str | Path | None = None,
+    surrogate_model_dir: str | Path | None = None,
+    batch_output_path: str | Path | None = None,
+    report_output_path: str | Path | None = None,
+    target_usa_d0: int = 36,
+    target_blue_ocean: int = 24,
+    seed: int = 585,
+) -> dict[str, Any]:
+    t0 = time.monotonic()
+    rng = random.Random(seed)
+    v_path = Path(vault_db_path) if vault_db_path else default_vault_db_path()
+    m_dir = Path(surrogate_model_dir) if surrogate_model_dir else default_surrogate_model_dir()
+    out_batch = Path(batch_output_path) if batch_output_path else _DEFAULT_BATCH_OUT
+    out_rep = Path(report_output_path) if report_output_path else _DEFAULT_REPORT_OUT
+
+    buckets = load_clean_genetic_seeds(v_path)
+    vault_idx = _build_vault_clone_index(v_path)
+    surrogate_art, _ = _load_surrogate_artifact(m_dir)
+
+    seen_norms: set[tuple[str, int, str]] = set()
+    raw_pool: list[dict[str, Any]] = []
+    seed_counts = {f"{r}|D{d}": len(lst) for (r, d), lst in sorted(buckets.items())}
+
+    target_buckets: list[tuple[str, int]] = [("USA", 0), ("GLB", 1), ("ASI", 1), ("JPN", 1), ("EUR", 1), ("IND", 1)]
+    for reg, dly in target_buckets:
+        seeds = buckets.get((reg, dly)) or []
+        if not seeds:
+            continue
+        neuts = _D0_NEUTS if (reg == "USA" and dly == 0) else _D1_NEUTS
+        offspring_exprs: list[tuple[str, str, str, float]] = []
+        max_pairs = 90 if (reg == "USA" and dly == 0) else 45
+        for _ in range(max_pairs):
+            pa = rng.choice(seeds)
+            pb = rng.choice(seeds)
+            if pa["alpha_id"] != pb["alpha_id"]:
+                for child_e in crossover_expressions(pa["expression"], pb["expression"], rng):
+                    ds_tag = pa["dataset_id"] if pa["dataset_id"] != "unknown" else pb["dataset_id"]
+                    to_est = 0.5 * (pa["turnover"] + pb["turnover"])
+                    offspring_exprs.append((child_e, ds_tag, f"{pa['alpha_id']}x{pb['alpha_id']}", to_est))
+        for sd in seeds[:24]:
+            for mut_e in mutate_expression_orthogonal(sd["expression"], delay=dly, rng=rng):
+                offspring_exprs.append((mut_e, sd["dataset_id"], f"mut:{sd['alpha_id']}", max(0.05, sd["turnover"] * 0.85)))
+
+        for expr, ds_tag, parent_tag, to_est in offspring_exprs:
+            if not expr or _POISON_RE.search(expr) or _LONG_WIN_RE.search(expr) or has_nested_turnover_wrapper(expr):
+                continue
+            norm = re.sub(r"\s+", "", expr.lower())
+            nk = (reg, dly, norm)
+            if nk in seen_norms:
+                continue
+            seen_norms.add(nk)
+            neut = rng.choice(neuts)
+            decay = rng.choice((2, 3, 4, 6)) if dly == 0 else rng.choice((4, 6, 8, 10))
+            sett = _build_candidate_settings(reg, dly, neut, decay)
+            if not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
+                continue
+            if reg == "USA" and dly == 0 and not validate_usa_d0_expression(expr, sett).get("ok", False):
+                continue
+            op_set, field_set, sorted_ops = _extract_ast_tokens(expr)
+            if not field_set or len(field_set) > 8:
+                continue
+            vault_sim = vault_idx.max_ast_similarity(reg, dly, norm, op_set, field_set, sorted_ops)
+            if vault_sim > 0.85:
+                continue
+            raw_pool.append({
+                "expression": expr,
+                "region": reg,
+                "delay": dly,
+                "dataset_id": ds_tag or "ast_genetic_p585",
+                "settings": sett,
+                "parent_alpha_id": parent_tag,
+                "novelty_score": round(max(0.0, 1.0 - vault_sim), 4),
+                "low_to_score": round(max(0.0, 1.0 - min(1.0, to_est)), 4),
+                "field_count": len(field_set),
+                "op_count": len(op_set),
+            })
+
+    pass_p, corr_r, _ = _score_batch_with_surrogate(raw_pool, surrogate_art)
+    for i, item in enumerate(raw_pool):
+        item["pass_prob"] = round(float(pass_p[i]), 4)
+        item["corr_risk"] = round(float(corr_r[i]), 4)
+        item["ortho_score"] = round(max(0.0, 1.0 - float(corr_r[i])), 4)
+
+    usa_d0_pool = [c for c in raw_pool if c["region"] == "USA" and int(c["delay"]) == 0]
+    blue_pool = [c for c in raw_pool if not (c["region"] == "USA" and int(c["delay"]) == 0)]
+
+    selected_d0 = select_pareto_frontier(usa_d0_pool, limit=target_usa_d0)
+    selected_blue = select_pareto_frontier(blue_pool, limit=target_blue_ocean)
+    elites = selected_d0 + selected_blue
+
+    batch_candidates = [
+        {
+            "expression": e["expression"],
+            "settings": e["settings"],
+            "dataset_id": e["dataset_id"],
+            "source": "AST_GENETIC_PARETO_P585",
+            "parent_alpha_id": e["parent_alpha_id"],
+            "priority": 140 if (e["region"] == "USA" and int(e["delay"]) == 0) else 115,
+            "tuning_rationale": (
+                f"P585 Pareto AST elite (pass={e['pass_prob']}, ortho={e['ortho_score']}, "
+                f"novelty={e['novelty_score']}, low_to={e['low_to_score']})"
+            ),
+            "track_hint": "EXPERT_USA_D0" if (e["region"] == "USA" and int(e["delay"]) == 0) else "REGULAR",
+        }
+        for e in elites
+    ]
+
+    if batch_candidates:
+        atomic_write_json(
+            out_batch,
+            {
+                "batch_id": f"ast_genetic_p585_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}",
+                "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                "generator": "worldquant_brain.ast_genetic_synthesizer",
+                "candidates": batch_candidates,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    by_rd: dict[str, int] = {}
+    for e in elites:
+        rk = f"{e['region']}|D{e['delay']}"
+        by_rd[rk] = by_rd.get(rk, 0) + 1
+
+    report = {
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "vault_db_path": str(v_path),
+        "surrogate_model_loaded": surrogate_art is not None,
+        "seed_counts_by_bucket": seed_counts,
+        "raw_valid_offspring": len(raw_pool),
+        "selected_elites_total": len(elites),
+        "selected_by_region_delay": dict(sorted(by_rd.items())),
+        "usa_d0_elite_stats": {
+            "count": len(selected_d0),
+            "avg_pass_prob": round(sum(x["pass_prob"] for x in selected_d0) / max(1, len(selected_d0)), 4),
+            "avg_corr_risk": round(sum(x["corr_risk"] for x in selected_d0) / max(1, len(selected_d0)), 4),
+            "avg_novelty": round(sum(x["novelty_score"] for x in selected_d0) / max(1, len(selected_d0)), 4),
+        },
+        "batch_output_path": str(out_batch) if batch_candidates else "",
+        "elapsed_seconds": round(time.monotonic() - t0, 2),
+    }
+    atomic_write_json(out_rep, report, indent=2, ensure_ascii=False)
+    return report
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="P585 Multi-Objective AST Genetic Crossover Synthesizer")
+    parser.add_argument("--vault-db", type=str, default=None)
+    parser.add_argument("--target-usa-d0", type=int, default=36)
+    parser.add_argument("--target-blue-ocean", type=int, default=24)
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    rep = run_ast_genetic_synthesis(
+        vault_db_path=args.vault_db,
+        target_usa_d0=args.target_usa_d0,
+        target_blue_ocean=args.target_blue_ocean,
+    )
+    print(json.dumps(rep, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
