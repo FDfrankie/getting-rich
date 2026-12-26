@@ -236,15 +236,17 @@ def net_cross_sleeve_target_weights(
                 scale = float(target_portfolio_vol) / exp_vol
 
     scaled_vec = w_vec * scale
+    eff_port_vol = exp_vol * scale
     gross_scaled = float(np.sum(np.abs(scaled_vec)))
     if gross_scaled > max_gross_leverage and gross_scaled > 1e-12:
-        scaled_vec *= float(max_gross_leverage) / gross_scaled
+        cap_mult = float(max_gross_leverage) / gross_scaled
+        scaled_vec *= cap_mult
+        eff_port_vol *= cap_mult
         gross_scaled = float(np.sum(np.abs(scaled_vec)))
-        exp_vol *= float(max_gross_leverage) / max(float(np.sum(np.abs(w_vec * scale))), 1e-12)
     elif min_gross_floor > 0.0 and 1e-6 < gross_scaled < min_gross_floor:
         boost = min(float(max_gross_leverage), float(min_gross_floor)) / gross_scaled
         scaled_vec *= boost
-        exp_vol *= boost
+        eff_port_vol *= boost
         gross_scaled = float(np.sum(np.abs(scaled_vec)))
 
     gross_after_raw = float(np.sum(np.abs(w_vec)))
@@ -257,5 +259,5 @@ def net_cross_sleeve_target_weights(
         "raw_gross_after_netting": round(float(gross_after_raw), 6),
         "netting_savings_pct": round(float(max(0.0, savings_pct)), 2),
         "net_exposure": round(float(sum(final_weights.values())), 6),
-        "expected_port_vol": round(float(exp_vol * scale if (exp_vol > 0.0 and gross_scaled <= max_gross_leverage) else exp_vol), 4),
+        "expected_port_vol": round(float(eff_port_vol), 4),
     }

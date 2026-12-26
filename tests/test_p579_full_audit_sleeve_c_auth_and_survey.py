@@ -52,10 +52,19 @@ def test_p579_sleeve_c_live_netting_and_bitunix_block(monkeypatch) -> None:
     assert res["LINK/USDT"]["ok"] is True
     alloc = getattr(mgr, "_last_regime_allocation", None)
     assert isinstance(alloc, dict)
-    assert alloc.get("sleeve_c_enabled") is True
+    assert alloc.get("sleeve_c_enabled") is False
+    assert "INSUFFICIENT_COVERAGE" in str(alloc.get("sleeve_c_block_reason") or "")
     assert alloc.get("live_order_entry_approved") is False
-    assert b_eth._netted_target_weight_override is not None
+    assert b_eth._netted_target_weight_override is None
     assert b_eth._last_raw_strategy_weight == 0.40
+
+    full_res = mgr.compute_multi_sleeve_netted_targets(
+        sleeve_a_weights={"ETH/USDT": 0.40, "LINK/USDT": -0.20},
+        sleeve_c_weights={"ETH/USDT": 0.25, "LINK/USDT": -0.25},
+    )
+    assert full_res.get("sleeve_c_enabled") is True
+    assert full_res.get("sleeve_c_block_reason") == ""
+    assert float(full_res.get("sleeve_c_coverage") or 0.0) >= 0.99
 
     monkeypatch.setenv("CRYPTO_VENUE", "BITUNIX_LIVE")
     mgr.step_all()

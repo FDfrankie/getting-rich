@@ -1328,6 +1328,20 @@ def _run_headless_crypto_loop(
             _all_managed_syms.add(_mb_sym)
     if _statarb_runner is not None:
         _all_managed_syms.update(getattr(_statarb_runner, "universe", ()) or ())
+    if (
+        os.getenv("CRYPTO_MULTI_SLEEVE_NETTING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+        and os.getenv("CRYPTO_SLEEVE_C_FULL_UNIVERSE", "false").strip().lower() in ("1", "true", "yes", "on")
+        and os.getenv("CRYPTO_VENUE", "BINANCE_TESTNET").strip().upper() != "BITUNIX_LIVE"
+    ):
+        try:
+            from crypto_trading.leg3_shadow_observer import SYMBOLS_12
+            for _s12 in SYMBOLS_12:
+                _s12_u = str(_s12).strip().upper()
+                if "/" not in _s12_u and _s12_u.endswith("USDT") and len(_s12_u) > 4:
+                    _s12_u = f"{_s12_u[:-4]}/USDT"
+                _all_managed_syms.add(_s12_u)
+        except Exception as _s12_exc:
+            _emit_log(bot_logger, "warning", f"[SLEEVE_C_UNIVERSE_WARN] {_s12_exc}")
     if _adapter is not None:
         _enforce_exchange_leverage(_adapter, sorted(_all_managed_syms), bot_logger, settings=settings)
         _reap_first_bot = next(iter(getattr(mgr, "bots", {}).values()), None)

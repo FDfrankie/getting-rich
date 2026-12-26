@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import pandas as pd
+import numpy as np
 
 from crypto_trading.bot_runner import CryptoTradingBot
 from crypto_trading.instruments import get_instrument_spec
@@ -262,6 +263,54 @@ def _btc_benchmark_ttl_sec(timeframe: str) -> float:
     return 60.0
 
 
+class PassiveNeutralSleeveStrategy(BaseStrategy):
+    def __init__(self, timeframe: str = "4h") -> None:
+        self.timeframe = str(timeframe or "4h").strip().lower()
+        self.preferred_timeframe = self.timeframe
+        self.name = "passive_neutral_sleeve_c"
+        self.min_history_bars = 30
+        self.enable_pyramiding = False
+
+    def generate_signals(
+        self,
+        df: pd.DataFrame,
+        btc_df: pd.DataFrame | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
+        del btc_df, kwargs
+        out = df.copy()
+        if out.empty:
+            out["signal"] = 0.0
+            out["raw_signal"] = 0.0
+            out["target_weight"] = 0.0
+            out["signal_dir"] = 0
+            out["ann_vol"] = 0.0
+            out["momentum_ret"] = 0.0
+            return out
+        h_col = "High" if "High" in out.columns else ("high" if "high" in out.columns else "")
+        l_col = "Low" if "Low" in out.columns else ("low" if "low" in out.columns else "")
+        c_col = "Close" if "Close" in out.columns else ("close" if "close" in out.columns else "")
+        if h_col and l_col and c_col:
+            high_s = pd.to_numeric(out[h_col], errors="coerce")
+            low_s = pd.to_numeric(out[l_col], errors="coerce")
+            close_s = pd.to_numeric(out[c_col], errors="coerce")
+            prev_c = close_s.shift(1)
+            tr = pd.concat(
+                [(high_s - low_s).abs(), (high_s - prev_c).abs(), (low_s - prev_c).abs()],
+                axis=1,
+            ).max(axis=1)
+            atr_s = tr.rolling(14, min_periods=5).mean().fillna(0.0)
+            out["ATR"] = atr_s
+            out["ATR_PCT"] = (atr_s / close_s.replace(0.0, np.nan)).fillna(0.0)
+        out["signal"] = 0.0
+        out["raw_signal"] = 0.0
+        out["target_weight"] = 0.0
+        out["signal_dir"] = 0
+        out["ann_vol"] = 0.0
+        out["momentum_ret"] = 0.0
+        return out
+
+
 class MultiSymbolBotManager:
     """Coordinates independent CryptoTradingBot instances with portfolio-level risk allocation."""
 
@@ -333,9 +382,43 @@ class MultiSymbolBotManager:
                 }
             except Exception:
                 self.statarb_symbols = set()
+        self.sleeve_c_symbols: set[str] = set()
+        if (
+            os.getenv("CRYPTO_MULTI_SLEEVE_NETTING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+            and os.getenv("CRYPTO_SLEEVE_C_FULL_UNIVERSE", "false").strip().lower() in ("1", "true", "yes", "on")
+            and os.getenv("CRYPTO_VENUE", "BINANCE_TESTNET").strip().upper() != "BITUNIX_LIVE"
+        ):
+            try:
+                from crypto_trading.leg3_shadow_observer import SYMBOLS_12
+                _existing_syms = {_normalize_usdt_symbol(str(getattr(b, "symbol", k)).split(":")[0]) for k, b in self.bots.items()}
+                for _s12 in SYMBOLS_12:
+                    _s_norm = _normalize_usdt_symbol(str(_s12))
+                    if not _s_norm or _s_norm in _existing_syms:
+                        continue
+                    _c_bot = CryptoTradingBot(
+                        symbol=_s_norm,
+                        strategy=PassiveNeutralSleeveStrategy(timeframe="4h"),
+                        exchange_adapter=exchange_adapter,
+                        exec_timeframe="4h",
+                    )
+                    _c_bot.strategy_execution_mode = "CONTINUOUS_REBALANCE_MAKER"
+                    _c_bot._continuous_rebalance_meta = {
+                        "execution_mode": "CONTINUOUS_REBALANCE_MAKER",
+                        "deadband": 0.05,
+                        "emergency_atr_mult": 4.5,
+                        "max_weight": 0.35,
+                        "sleeve_c_passive": True,
+                    }
+                    attach_bot_safety_context(_c_bot, reconciliation_service)
+                    self.bots[_s_norm] = _c_bot
+                    self.sleeve_c_symbols.add(_s_norm)
+                    _existing_syms.add(_s_norm)
+            except Exception as _sc_init_exc:
+                _logger.warning("Sleeve C 12-symbol passive bot expansion skipped: %s", _sc_init_exc)
         if self.portfolio_allocator is None:
             _env_max_pos = int(os.getenv("CRYPTO_MAX_OPEN_POSITIONS", "4") or 4)
-            self.portfolio_allocator = PortfolioRiskAllocator(max_open_positions=max(1, min(_env_max_pos, max(2, len(self.bots)))))
+            _eff_max_pos = max(_env_max_pos, len(self.bots)) if self.sleeve_c_symbols else max(1, min(_env_max_pos, max(2, len(self.bots))))
+            self.portfolio_allocator = PortfolioRiskAllocator(max_open_positions=_eff_max_pos)
 
     def sync_external_positions(self, force: bool = False) -> dict[str, float]:
         """Sync exchange positions for symbols NOT managed by self.bots into external_positions_notional."""
@@ -535,10 +618,12 @@ class MultiSymbolBotManager:
             vol_mult = max(0.25, min(1.50, float(target_ann_vol) / float(realized_ann_vol)))
             scaled_req *= vol_mult
         _sleeve_syms = _resolve_trend_sleeve_symbols()
+        _sleeve_c_syms = getattr(self, "sleeve_c_symbols", None) or set()
         if (
             not is_reduce_only
             and os.getenv("CRYPTO_TREND_SLEEVE_TESTNET_ENABLED", "false").strip().lower() in ("1", "true", "yes")
             and _normalize_usdt_symbol(symbol) in _sleeve_syms
+            and _normalize_usdt_symbol(symbol) not in _sleeve_c_syms
         ):
             _raw_sleeve_lev = float(getattr(self.portfolio_allocator, "max_total_exposure_pct", getattr(self.portfolio_allocator, "max_gross_leverage", 1.0)) or 1.0)
             _env_sleeve_lev = os.getenv("CRYPTO_TREND_SLEEVE_MAX_GROSS_LEV")
@@ -581,7 +666,7 @@ class MultiSymbolBotManager:
                     reason=f"TREND_SLEEVE_BUCKET_CAP(used={_sleeve_used:.2f}/{_bucket['sleeve_max_notional_usdt']:.2f},same_side_rem={_same_side_rem:.2f})",
                 )
             scaled_req = min(scaled_req, _bucket_allow)
-        _sa_exempt = getattr(self, "statarb_symbols", None) or set()
+        _sa_exempt = (getattr(self, "statarb_symbols", None) or set()) | (getattr(self, "sleeve_c_symbols", None) or set())
         _alloc_kwargs: dict[str, Any] = {
             "symbol": symbol,
             "requested_notional_usdt": scaled_req,
@@ -721,8 +806,16 @@ class MultiSymbolBotManager:
             try:
                 real_sym = str(getattr(bot, "symbol", sym))
                 _norm_real = _normalize_usdt_symbol(real_sym)
-                if _netting_on and _norm_real in _netted_weights_map:
-                    bot._netted_target_weight_override = float(_netted_weights_map[_norm_real])
+                _is_passive_sc = isinstance(getattr(bot, "strategy", None), PassiveNeutralSleeveStrategy) or (_norm_real in (getattr(self, "sleeve_c_symbols", None) or set()))
+                if _netting_on and _netted_weights_map:
+                    if _norm_real in _netted_weights_map:
+                        bot._netted_target_weight_override = float(_netted_weights_map[_norm_real])
+                    elif _is_passive_sc:
+                        bot._netted_target_weight_override = 0.0
+                    else:
+                        bot._netted_target_weight_override = None
+                elif _is_passive_sc:
+                    bot._netted_target_weight_override = 0.0
                 else:
                     bot._netted_target_weight_override = None
                 approved_notional: float | None = None
@@ -948,6 +1041,8 @@ class MultiSymbolBotManager:
         sleeve_c_weights: dict[str, float] | None = None,
         target_portfolio_vol: float = 0.32,
         max_gross_leverage: float = 1.50,
+        min_sleeve_c_coverage: float = 0.95,
+        max_sleeve_c_net_ratio: float = 0.10,
     ) -> dict[str, Any]:
         from portfolio.regime_risk_allocator import (
             allocate_regime_sleeve_budgets,
@@ -957,6 +1052,7 @@ class MultiSymbolBotManager:
 
         root_dir = Path(__file__).resolve().parents[1]
         leg3_approved = False
+        l3_stale = False
         l3_weights: dict[str, float] = {}
         l3_path = root_dir / "data_persistence" / "crypto_leg3_shadow_log.json"
         if sleeve_c_weights is not None:
@@ -969,6 +1065,7 @@ class MultiSymbolBotManager:
         elif l3_path.is_file():
             try:
                 l3_raw = json.loads(l3_path.read_text(encoding="utf-8"))
+                l3_stale = bool(isinstance(l3_raw, dict) and l3_raw.get("stale_warning") is True)
                 pg = l3_raw.get("promotion_gate") if isinstance(l3_raw, dict) else {}
                 if isinstance(pg, dict) and pg.get("passed") is True:
                     leg3_approved = True
@@ -984,8 +1081,11 @@ class MultiSymbolBotManager:
         sa_w = dict(sleeve_a_weights or {})
         sb_w = dict(sleeve_b_weights or {})
         if not sa_w and not sb_w:
+            _sc_set = getattr(self, "sleeve_c_symbols", None) or set()
             for sym, bot in self.bots.items():
                 real_sym = _normalize_usdt_symbol(str(getattr(bot, "symbol", sym)))
+                if isinstance(getattr(bot, "strategy", None), PassiveNeutralSleeveStrategy) or real_sym in _sc_set:
+                    continue
                 reb = getattr(bot, "_last_rebalance_state", None) or {}
                 raw_saved = getattr(bot, "_last_raw_strategy_weight", None)
                 tw = float(raw_saved if raw_saved is not None else (reb.get("target_weight", 0.0) or 0.0))
@@ -995,19 +1095,82 @@ class MultiSymbolBotManager:
                     sa_w[real_sym] = tw
 
         returns_df = None
+        sleeve_ret_df = None
         if close_panel_df is not None and not close_panel_df.empty:
             regime_metrics = compute_market_regime_metrics(close_panel_df)
             returns_df = close_panel_df.apply(pd.to_numeric, errors="coerce").pct_change().dropna(how="all")
+            if len(close_panel_df) >= 40:
+                try:
+                    from crypto_trading.leg3_shadow_observer import compute_blend_bc_weights
+                    _c_norm = close_panel_df.apply(pd.to_numeric, errors="coerce").copy()
+                    _c_norm.columns = [_normalize_usdt_symbol(str(c)) for c in _c_norm.columns]
+                    _r1 = _c_norm.pct_change().fillna(0.0)
+                    _sa_cols = [c for c in ("ETH/USDT", "LINK/USDT", "SUI/USDT") if c in _c_norm.columns]
+                    if _sa_cols:
+                        _sa_d = (_c_norm[_sa_cols].pct_change(20).shift(1).apply(np.sign).fillna(0.0) * _r1[_sa_cols]).mean(axis=1)
+                    else:
+                        _sa_d = _r1.mean(axis=1)
+                    if "XRP/USDT" in _c_norm.columns:
+                        _sb_d = np.sign(_c_norm["XRP/USDT"].pct_change(10).shift(1)).fillna(0.0) * _r1["XRP/USDT"]
+                    else:
+                        _sb_d = _r1.mean(axis=1)
+                    _c_raw = _c_norm.copy()
+                    _c_raw.columns = [str(c).replace("/", "") for c in _c_norm.columns]
+                    _w_bc = compute_blend_bc_weights(_c_raw)
+                    _r1_raw = _r1.copy()
+                    _r1_raw.columns = [str(c).replace("/", "") for c in _r1.columns]
+                    _bc_cols = [c for c in _w_bc.columns if c in _r1_raw.columns]
+                    if _bc_cols:
+                        _sc_d = (_w_bc[_bc_cols].shift(1).fillna(0.0) * _r1_raw[_bc_cols]).sum(axis=1)
+                    else:
+                        _sc_d = pd.Series(0.0, index=_r1.index)
+                    _sr_cand = pd.DataFrame(
+                        {
+                            "sleeve_a_trend": _sa_d,
+                            "sleeve_b_squeeze": _sb_d,
+                            "sleeve_c_neutral": _sc_d,
+                        }
+                    ).replace([np.inf, -np.inf], np.nan).dropna().tail(120)
+                    if len(_sr_cand) >= 30:
+                        sleeve_ret_df = _sr_cand
+                except Exception as _srd_exc:
+                    _logger.debug("causal sleeve_returns_df build skipped: %s", _srd_exc)
         else:
             regime_metrics = compute_market_regime_metrics(pd.DataFrame())
 
+        managed_syms = {_normalize_usdt_symbol(str(getattr(b, "symbol", s))) for s, b in self.bots.items()}
+        sleeve_c_block_reason = ""
+        sleeve_c_coverage = 0.0
+        sleeve_c_dropped_symbols: list[str] = []
+        sc_w: dict[str, float] = {}
+        if leg3_approved and l3_weights:
+            total_l3_gross = sum(abs(float(v)) for v in l3_weights.values())
+            sc_cand = {k: v for k, v in l3_weights.items() if k in managed_syms} if managed_syms else dict(l3_weights)
+            kept_gross = sum(abs(float(v)) for v in sc_cand.values())
+            sleeve_c_coverage = (kept_gross / total_l3_gross) if total_l3_gross > 1e-12 else 0.0
+            sleeve_c_dropped_symbols = sorted(k for k in l3_weights if k not in sc_cand)
+            kept_net_ratio = (abs(sum(float(v) for v in sc_cand.values())) / kept_gross) if kept_gross > 1e-12 else 1.0
+            if l3_stale:
+                sleeve_c_block_reason = "STALE_LEG3_CACHE"
+                leg3_approved = False
+            elif sleeve_c_coverage < float(min_sleeve_c_coverage):
+                sleeve_c_block_reason = f"INSUFFICIENT_COVERAGE({sleeve_c_coverage:.3f}<{float(min_sleeve_c_coverage):.2f})"
+                leg3_approved = False
+            elif kept_net_ratio > float(max_sleeve_c_net_ratio):
+                sleeve_c_block_reason = f"NET_EXPOSURE_DRIFT({kept_net_ratio:.3f}>{float(max_sleeve_c_net_ratio):.2f})"
+                leg3_approved = False
+            else:
+                sc_w = sc_cand
+        elif l3_stale:
+            sleeve_c_block_reason = "STALE_LEG3_CACHE"
+            leg3_approved = False
+
         budget_info = allocate_regime_sleeve_budgets(
             regime_metrics,
+            sleeve_returns_df=sleeve_ret_df,
             enable_sleeve_c=leg3_approved,
         )
         eff_target_vol = float(target_portfolio_vol) * float(budget_info.get("vol_target_scalar", 1.0))
-        managed_syms = {_normalize_usdt_symbol(str(getattr(b, "symbol", s))) for s, b in self.bots.items()}
-        sc_w = {k: v for k, v in l3_weights.items() if k in managed_syms} if (leg3_approved and self.bots) else l3_weights
         netted = net_cross_sleeve_target_weights(
             {
                 "sleeve_a_trend": sa_w,
@@ -1023,6 +1186,9 @@ class MultiSymbolBotManager:
             "regime": regime_metrics,
             "budget_allocation": budget_info,
             "sleeve_c_enabled": leg3_approved,
+            "sleeve_c_block_reason": sleeve_c_block_reason,
+            "sleeve_c_coverage": round(float(sleeve_c_coverage), 4),
+            "sleeve_c_dropped_symbols": sleeve_c_dropped_symbols,
             "live_order_entry_approved": False,
             **netted,
         }

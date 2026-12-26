@@ -593,10 +593,14 @@ def dedup_and_filter_dispatch_batch(
             with managed_connection(str(corr_immune.db_path), timeout=2.0) as _qconn:
                 _qt = {r[0] for r in _qconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
                 if "afv2_quarantine" in _qt:
-                    for _qr in _qconn.execute("SELECT field_name FROM afv2_quarantine WHERE field_name LIKE 'fld:%'").fetchall():
-                        _parts = str(_qr[0] or "").split(":", 2)
-                        if len(_parts) == 3 and _parts[2]:
-                            _q_fields.add((_parts[1].upper(), _parts[2].lower()))
+                    for _qr in _qconn.execute("SELECT field_name FROM afv2_quarantine WHERE field_name IS NOT NULL").fetchall():
+                        _raw_qf = str(_qr[0] or "").strip()
+                        if _raw_qf.startswith("fld:"):
+                            _parts = _raw_qf.split(":", 2)
+                            if len(_parts) == 3 and _parts[2]:
+                                _q_fields.add((_parts[1].upper(), _parts[2].lower()))
+                        elif _raw_qf and ":" not in _raw_qf:
+                            _q_fields.add(("ALL", _raw_qf.lower()))
         except Exception as _q_load_exc:
             _logger.debug("Quarantined fields load skipped: %s", _q_load_exc)
     kept: list[dict[str, Any]] = []
@@ -611,6 +615,9 @@ def dedup_and_filter_dispatch_batch(
         if not expr or has_nested_turnover_wrapper(expr):
             dropped += 1
             continue
+        if re.search(r"\bts_(?!regression\b)[a-z0-9_]+\([^;]+,\s*(?:[1-9]\d{3,}|[6-9]\d\d)\s*(?:,|\))", expr, re.I):
+            dropped += 1
+            continue
         _pf_ok, _, _ = PreFlightAlphaScreener.check_expression(expr, require_power_pool=False)
         if not _pf_ok:
             dropped += 1
@@ -619,7 +626,7 @@ def dedup_and_filter_dispatch_batch(
         reg = str(sett.get("region") or "USA").strip().upper() or "USA"
         if _q_fields:
             _expr_flds = {f.lower() for f in extract_data_fields(expr)}
-            if any((reg, ef) in _q_fields for ef in _expr_flds):
+            if any((reg, ef) in _q_fields or ("ALL", ef) in _q_fields for ef in _expr_flds):
                 dropped += 1
                 continue
         univ = str(sett.get("universe") or "TOP3000").strip().upper() or "TOP3000"
@@ -1542,10 +1549,28 @@ def sync_vault_snapshot_to_drive(
         "miner_stats_cumulative": _p219_cum_stats,
     }
     try:
+        _payload_bytes = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        if status_json_path is None and not os.getenv("PYTEST_CURRENT_TEST"):
+            try:
+                _local_sd = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
+                _local_sd.mkdir(parents=True, exist_ok=True)
+                _local_sp = _local_sd / "brain_pending_status.json"
+                _local_tmp = _local_sd / f".brain_pending_status.{os.getpid()}.tmp"
+                try:
+                    _local_tmp.write_bytes(_payload_bytes)
+                    os.replace(_local_tmp, _local_sp)
+                finally:
+                    if _local_tmp.exists():
+                        try:
+                            _local_tmp.unlink()
+                        except OSError as _ul_exc:
+                            _logger.debug("local status tmp unlink skipped: %s", _ul_exc)
+            except Exception as _lsw_exc:
+                _logger.debug("local brain_pending_status write skipped: %s", _lsw_exc)
         status_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_json = status_path.parent / f".{status_path.name}.{os.getpid()}.tmp"
         try:
-            tmp_json.write_bytes((json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+            tmp_json.write_bytes(_payload_bytes)
             os.replace(tmp_json, status_path)
         finally:
             if tmp_json.exists():
@@ -1995,7 +2020,19 @@ def run_headless_miner(
         hit_cooldown = False
         _afv2_ingested_ok = False
         fwer_results = apply_stepwise_cauchy_fwer_gate(results)
-        ing = funnel.ingest_results(fwer_results)
+        ing: dict[str, Any] = {}
+        _ing_delays = (0.3, 0.7, 1.4)
+        for _ing_att in range(len(_ing_delays) + 1):
+            try:
+                ing = funnel.ingest_results(fwer_results)
+                break
+            except Exception as _ing_exc:
+                _ing_msg = str(_ing_exc).lower()
+                if ("database is locked" in _ing_msg or "table is locked" in _ing_msg) and _ing_att < len(_ing_delays):
+                    _logger.debug("funnel.ingest_results retry %d after sqlite lock: %s", _ing_att + 1, _ing_exc)
+                    time.sleep(_ing_delays[_ing_att])
+                    continue
+                raise
         if "_alpha_factory_v2" in locals() or _afv2_holder.get("engine") is not None:
             _afv2_eng = _afv2_holder.get("engine")
             if _afv2_eng is not None:
@@ -2598,7 +2635,11 @@ def run_headless_miner(
                 else (
                     "SUBMIT_PACING_COOLDOWN"
                     if (not flushed and isinstance(_p318_flush_dbg, dict) and _p318_flush_dbg.get("stage") == "SUBMIT_PACING_COOLDOWN")
-                    else ("EMPTY_ELIGIBLE" if not flushed else "ZERO_SUBMITTED")
+                    else (
+                        "ALL_ELIGIBLE_FILTERED"
+                        if (not flushed and isinstance(_p318_flush_dbg, dict) and int(_p318_flush_dbg.get("eligible_count") or 0) > 0)
+                        else ("EMPTY_ELIGIBLE" if not flushed else "ZERO_SUBMITTED")
+                    )
                 )
             ),
         }
@@ -3295,6 +3336,11 @@ def run_headless_miner(
                             print(f"[BATCH_ERROR] {exc}")
                             if "captcha" in str(exc).lower():
                                 auth_blocked = True
+                            elif "LOCAL_SIGNIN_COOLDOWN" in str(exc).upper() or getattr(exc, "reason", "") == "LOCAL_SIGNIN_COOLDOWN":
+                                _m_cd = re.search(r"(\d+)\s*s", str(exc))
+                                _cd_wait = min(int(_m_cd.group(1)) + 2, 900) if _m_cd else 120
+                                cooldown_until = max(cooldown_until, time.monotonic() + float(_cd_wait))
+                                print(f"[LOCAL_SIGNIN_COOLDOWN_WAIT] Pausing new dispatches for {_cd_wait}s without midnight standby", flush=True)
                             elif _is_rate_or_auth_cooldown(str(exc)):
                                 stats["rate_limited_failed"] = int(stats.get("rate_limited_failed", 0)) + 1
                                 _consec_429["count"] += 1
@@ -3580,7 +3626,7 @@ def run_headless_miner(
                                 _logger.debug("daily submission quota conserve check skipped: %s", _qchk_exc)
                         batch: list[dict[str, Any]] = []
                         if _overflow_batches:
-                            _ready_idx = next((_oi for _oi, _ob in enumerate(_overflow_batches) if len(_ob) >= 4), None)
+                            _ready_idx = next((_oi for _oi, _ob in enumerate(_overflow_batches) if len(_ob) >= 8), None)
                             if _ready_idx is not None:
                                 batch = _overflow_batches.pop(_ready_idx)
                             elif len(_overflow_batches) >= 2:
@@ -3606,7 +3652,7 @@ def run_headless_miner(
                                     )
                                     if _ckey == _hkey and len(_head_ov) + len(_cand_ov) <= 10:
                                         _head_ov.extend(_overflow_batches.pop(_mi))
-                                if len(_head_ov) >= 4:
+                                if len(_head_ov) >= 8:
                                     batch = _head_ov
                                 else:
                                     _overflow_batches.append(_head_ov)
@@ -4452,11 +4498,16 @@ def run_headless_miner(
                                     _b_sig = (
                                         str(((batch[0].get("settings") or {}).get("region")) or "").upper() if batch else "",
                                         str(((batch[0].get("settings") or {}).get("universe")) or "").upper() if batch else "",
+                                        int(((batch[0].get("settings") or {}).get("delay")) if ((batch[0].get("settings") or {}).get("delay")) is not None else 1) if batch else 1,
+                                        str(((batch[0].get("settings") or {}).get("simulationMode")) or "QUICK").upper() if batch else "QUICK",
                                     )
                                     for _ti in _topup_clean:
+                                        _ts_cur = _ti.get("settings") or {}
                                         _t_sig = (
-                                            str(((_ti.get("settings") or {}).get("region")) or "").upper(),
-                                            str(((_ti.get("settings") or {}).get("universe")) or "").upper(),
+                                            str(_ts_cur.get("region") or "").upper(),
+                                            str(_ts_cur.get("universe") or "").upper(),
+                                            int(_ts_cur.get("delay") if _ts_cur.get("delay") is not None else 1),
+                                            str(_ts_cur.get("simulationMode") or "QUICK").upper(),
                                         )
                                         if not batch or _t_sig == _b_sig:
                                             batch.append(_ti)
@@ -4983,10 +5034,22 @@ def pack_homogeneous_multi_sim_batches(
                             chunk.append(dict(ex))
                 except Exception as _tu_exc:
                     _logger.debug("pack_homogeneous_multi_sim_batches top_up skipped for %s: %s", bkey, _tu_exc)
-            if len(chunk) >= eff_min or not packed:
+            if len(chunk) >= max(2, eff_min) or not packed:
                 packed.append(chunk)
             elif len(chunk) > 0:
-                packed.append(chunk)
+                _prev_c = packed[-1]
+                _p0s = _prev_c[0].get("settings") if isinstance(_prev_c[0].get("settings"), Mapping) else {}
+                _c0s = chunk[0].get("settings") if isinstance(chunk[0].get("settings"), Mapping) else {}
+                if (
+                    len(_prev_c) + len(chunk) <= 10
+                    and str(_p0s.get("region") or "").upper() == str(_c0s.get("region") or "").upper()
+                    and str(_p0s.get("universe") or "").upper() == str(_c0s.get("universe") or "").upper()
+                    and int(_p0s.get("delay") if _p0s.get("delay") is not None else 1) == int(_c0s.get("delay") if _c0s.get("delay") is not None else 1)
+                    and str(_p0s.get("simulationMode") or "FULL").upper() == str(_c0s.get("simulationMode") or "FULL").upper()
+                ):
+                    _prev_c.extend(chunk)
+                else:
+                    packed.append(chunk)
     return packed
 
 

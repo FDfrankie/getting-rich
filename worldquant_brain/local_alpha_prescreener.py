@@ -2106,31 +2106,6 @@ def train_brain_surrogate_models(
             except Exception as _beta_exc:
                 _logger.debug("CorrModel Beta calibration skipped: %s", _beta_exc)
 
-            if len(y_fit) >= 50:
-                try:
-                    _iso_fit = IsotonicRegression(out_of_bounds="clip", y_min=0.01, y_max=0.99)
-                    _iso_fit.fit(p_fit, y_fit)
-                    if _beta_fit_ok:
-                        _p_ib_ev = _apply_calibrator(p_ev, {"kind": "isotonic_beta", "iso_model": _iso_fit, "a": _ba_f, "b": _bb_f, "c": _bc_f})
-                        ib_brier, ib_ece = _compute_brier_and_ece(y_ev, _p_ib_ev)
-                        ib_nll = float(-np.mean(y_ev * np.log(np.clip(_p_ib_ev, eps_c, 1.0 - eps_c)) + (1.0 - y_ev) * np.log(np.clip(1.0 - _p_ib_ev, eps_c, 1.0 - eps_c))))
-                        ib_score = ib_brier + 1.5 * ib_ece + 0.1 * ib_nll
-                        _raw_auc_ev = float(roc_auc_score(y_ev, p_ev)) if len(np.unique(y_ev)) >= 2 else 0.5
-                        _ib_auc_ev = float(roc_auc_score(y_ev, _p_ib_ev)) if len(np.unique(y_ev)) >= 2 else 0.5
-                        if math.isfinite(ib_score) and _ib_auc_ev >= (_raw_auc_ev - 0.02) and ib_score + 1e-4 < best_score:
-                            _iso_full = IsotonicRegression(out_of_bounds="clip", y_min=0.01, y_max=0.99)
-                            _iso_full.fit(p_clip, y_vec)
-                            _ba_full, _bb_full, _bc_full = _fit_beta_params(p_clip, y_vec)
-                            best_score = ib_score
-                            chosen = {
-                                "kind": "isotonic_beta",
-                                "iso_model": _iso_full,
-                                "a": round(_ba_full, 6),
-                                "b": round(_bb_full, 6),
-                                "c": round(_bc_full, 6),
-                            }
-                except Exception as _iso_exc:
-                    _logger.debug("CorrModel Isotonic-Beta calibration skipped: %s", _iso_exc)
             return chosen, best_t_loc
 
         corr_calibrator: dict[str, Any] | None = None
@@ -2160,11 +2135,22 @@ def train_brain_surrogate_models(
                 if _oof_p_parts:
                     _oof_p_all = np.concatenate(_oof_p_parts)
                     _oof_y_all = np.concatenate(_oof_y_parts)
+                    _ev_cut = max(30, int(len(_oof_y_all) * 0.65))
+                    if (
+                        _ev_cut < len(_oof_y_all) - 15
+                        and len(np.unique(_oof_y_all[:_ev_cut])) >= 2
+                        and len(np.unique(_oof_y_all[_ev_cut:])) >= 2
+                    ):
+                        _tmp_cal, _ = _fit_and_select_calibrator(_oof_p_all[:_ev_cut], _oof_y_all[:_ev_cut])
+                        _oof_p_ev_cal = _apply_calibrator(_oof_p_all[_ev_cut:], _tmp_cal)
+                        oof_corr_auc = round(float(roc_auc_score(_oof_y_all[_ev_cut:], _oof_p_ev_cal)), 4)
+                        oof_corr_brier, oof_corr_ece = _compute_brier_and_ece(_oof_y_all[_ev_cut:], _oof_p_ev_cal)
                     corr_calibrator, best_t = _fit_and_select_calibrator(_oof_p_all, _oof_y_all)
-                    _oof_p_cal = _apply_calibrator(_oof_p_all, corr_calibrator)
-                    if len(np.unique(_oof_y_all)) >= 2:
-                        oof_corr_auc = round(float(roc_auc_score(_oof_y_all, _oof_p_cal)), 4)
-                    oof_corr_brier, oof_corr_ece = _compute_brier_and_ece(_oof_y_all, _oof_p_cal)
+                    if _ev_cut >= len(_oof_y_all) - 15 or len(np.unique(_oof_y_all[_ev_cut:])) < 2:
+                        _oof_p_cal = _apply_calibrator(_oof_p_all, corr_calibrator)
+                        if len(np.unique(_oof_y_all)) >= 2:
+                            oof_corr_auc = round(float(roc_auc_score(_oof_y_all, _oof_p_cal)), 4)
+                        oof_corr_brier, oof_corr_ece = _compute_brier_and_ece(_oof_y_all, _oof_p_cal)
                 else:
                     corr_calibrator = {"kind": "temperature", "temperature": 1.0}
             except Exception as _cal_exc:
@@ -2324,11 +2310,11 @@ def train_brain_surrogate_models(
             _prev_ece = float(_prev_ece_raw) if _prev_ece_raw is not None else None
             _prev_brier_raw = _prev_m.get("corr_brier")
             _prev_brier = float(_prev_brier_raw) if _prev_brier_raw is not None else None
-            if _prev_ece is not None and _prev_ece > 0.12:
-                corr_accept = True
-            elif _prev_brier is not None and float(corr_brier) <= (_prev_brier + 0.005):
-                corr_accept = True
-            elif _prev_ece is not None and float(corr_ece) <= (_prev_ece + 0.015):
+            _imp_ece = (_prev_ece is not None) and (float(corr_ece) <= (_prev_ece - 0.005))
+            _imp_brier = (_prev_brier is not None) and (float(corr_brier) <= (_prev_brier - 0.005))
+            _no_reg_ece = (_prev_ece is None) or (float(corr_ece) <= (_prev_ece + 0.010))
+            _no_reg_brier = (_prev_brier is None) or (float(corr_brier) <= (_prev_brier + 0.010))
+            if (_prev_ece is None and _prev_brier is None) or ((_imp_ece or _imp_brier) and _no_reg_ece and _no_reg_brier):
                 corr_accept = True
             else:
                 corr_accept = False
@@ -2669,12 +2655,15 @@ def score_alpha_with_surrogate(
                     rec_thr_val = round(_rf, 4)
             except (TypeError, ValueError):
                 rec_thr_val = None
-        _reg_m = (art.get("corr_regional_metrics") or {}).get(str(region or "USA").strip().upper() or "USA")
+        _reg_norm = str(region or "USA").strip().upper() or "USA"
+        _reg_m = (art.get("corr_regional_metrics") or {}).get(_reg_norm)
+        _rd_key = f"{_reg_norm}|D{int(delay if delay is not None else 1)}"
+        _rd_m = (art.get("corr_region_delay_metrics") or {}).get(_rd_key)
         _corr_gate_trusted = True
         _glob_ece = art.get("corr_ece")
         if _glob_ece is not None and not isinstance(_glob_ece, bool):
             try:
-                if float(_glob_ece) > 0.25:
+                if float(_glob_ece) > 0.15:
                     _corr_gate_trusted = False
             except (TypeError, ValueError) as _exc_l2679:
                 _logger.debug("Suppressed %s at local_alpha_prescreener.py:2679: %s", type(_exc_l2679).__name__, _exc_l2679)
@@ -2682,6 +2671,12 @@ def score_alpha_with_surrogate(
             _rn = int(_reg_m.get("n") or 0)
             _rauc = _reg_m.get("auc")
             if _rn >= 25 and (_rauc is None or float(_rauc) < 0.55):
+                _corr_gate_trusted = False
+        if isinstance(_rd_m, dict):
+            _rd_n = int(_rd_m.get("n") or 0)
+            _rd_auc = _rd_m.get("auc")
+            _rd_ece = _rd_m.get("ece")
+            if _rd_n >= 25 and ((_rd_auc is None or float(_rd_auc) < 0.55) or (_rd_ece is not None and float(_rd_ece) > 0.15)):
                 _corr_gate_trusted = False
         return {
             "ok": True,

@@ -101,12 +101,18 @@ def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
                     logger.debug("worldquant_brain/multi_sim_client.py:alive flag skipped: %s", _silent_exc)
                 return True
             client.authenticated = False
-            if _sess is not None and hasattr(_sess, "cookies"):
+        try:
+            ok = bool(client.authenticate())
+        except Exception as _auth_exc:
+            if getattr(_auth_exc, "reason", "") == "LOCAL_SIGNIN_COOLDOWN" or "LOCAL_SIGNIN_COOLDOWN" in str(_auth_exc).upper():
+                _LAST_AUTH_FAIL_TS = time.monotonic()
                 try:
-                    _sess.cookies.clear()
-                except Exception as _cookie_exc:
-                    logger.debug("cookies.clear skipped: %s", _cookie_exc)
-        ok = bool(client.authenticate())
+                    setattr(client, "last_auth_error", str(_auth_exc)[:240])
+                    setattr(client, "_multi_sim_last_auth_fail_ts", _LAST_AUTH_FAIL_TS)
+                except Exception as _silent_exc:
+                    logger.debug("worldquant_brain/multi_sim_client.py:cooldown flag skipped: %s", _silent_exc)
+                return False
+            raise
         now_after = time.monotonic()
         if ok:
             _LAST_AUTH_FAIL_TS = 0.0

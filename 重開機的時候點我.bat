@@ -58,8 +58,7 @@ rem 避免 Web UI 內建挖礦與獨立 headless_brain_miner 重複搶 BRAIN 配
 set "BRAIN_DISABLE_WEB_UI_MINER=true"
 
 echo.
-echo [1/5] 檢查並於背景啟動 Web UI (Port 8999)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $portOpen = $false; try { $c = New-Object System.Net.Sockets.TcpClient('127.0.0.1', 8999); $portOpen = $true; $c.Close() } catch {}; if (-not $portOpen) { if (Test-Path (Join-Path $env:REPO_DIR 'web_ui\app.py')) { $p = Start-Process -FilePath $env:PYW -ArgumentList @('-B','-u','web_ui\app.py') -WorkingDirectory $env:REPO_DIR -WindowStyle Hidden -RedirectStandardOutput (Join-Path $env:LOG_DIR 'web_ui_stdout.log') -RedirectStandardError (Join-Path $env:LOG_DIR 'web_ui_stderr.log') -PassThru; Write-Output (' -> 已啟動 Web UI (PID=' + $p.Id + ')') } else { Write-Output ' -> 略過 (未找到 web_ui\app.py)' } } else { Write-Output ' -> Web UI 已在執行中' }"
+echo [1/5] Web UI (Port 8999) 已依擁有者政策停用，略過啟動。
 
 echo [2/5] 檢查並於背景啟動 Alpha 獨立挖礦 (headless_brain_miner 8x10)...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $ps = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -match 'headless_brain_miner\.py' }; if (-not $ps) { $p = Start-Process -FilePath $env:PYW -ArgumentList @('-B','-u','scripts\headless_brain_miner.py','--duration-minutes','0','--workers','8','--batch-size','10') -WorkingDirectory $env:REPO_DIR -WindowStyle Hidden -RedirectStandardOutput (Join-Path $env:LOG_DIR 'headless_miner.log') -RedirectStandardError (Join-Path $env:LOG_DIR 'headless_miner_err.log') -PassThru; Write-Output (' -> 已啟動 Alpha 挖礦 (PID=' + $p.Id + ', workers=8, batch-size=10)') } else { Write-Output (' -> Alpha 挖礦已在執行中 (PID=' + (($ps | Select-Object -ExpandProperty ProcessId) -join ',') + ')') }"
@@ -77,6 +76,6 @@ echo [5/5] 檢查並於背景啟動 LINE 公網通道 (Tunnel)...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $ps = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -match 'line_ops_cli\.py.*tunnel' }; if (-not $ps) { $argsList = @('-B','-u','scripts\line_ops_cli.py','tunnel'); $p = Start-Process -FilePath $env:PYW -ArgumentList $argsList -WorkingDirectory $env:REPO_DIR -WindowStyle Hidden -RedirectStandardOutput (Join-Path $env:LOG_DIR 'line_tunnel_stdout.log') -RedirectStandardError (Join-Path $env:LOG_DIR 'line_tunnel_stderr.log') -PassThru; Write-Output (' -> 已啟動 LINE Tunnel (PID=' + $p.Id + ', ' + ($argsList -join ' ') + ')') } else { Write-Output (' -> LINE Tunnel 已在執行中 (PID=' + (($ps | Select-Object -ExpandProperty ProcessId) -join ',') + ')') }"
 
 echo.
-echo 完成！全部 5 項核心自動化服務已於背景靜默運作，視窗將於 3 秒後自動關閉...
+echo 完成！4 項核心自動化服務已於背景靜默運作（Web UI 維持停用），視窗將於 3 秒後自動關閉...
 timeout /t 3 /nobreak >nul
 exit /b 0

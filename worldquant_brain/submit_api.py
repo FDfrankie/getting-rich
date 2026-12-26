@@ -2429,6 +2429,11 @@ class BrainSubmitAPIMixin:
         _p315_blocked_reserve_4gate = False
         _p315_blocked_pyramids: set[tuple[str, int, str]] = set()
         _p315_hard_stop_status = ""
+        _skip_reasons: dict[str, int] = {}
+
+        def _inc_skip(rk: str) -> None:
+            _skip_reasons[rk] = int(_skip_reasons.get(rk, 0)) + 1
+
         mutated = False
         for row in eligible_rows:
             if submitted_count >= remaining or _p171_attempts >= _p171_max_attempts:
@@ -2437,16 +2442,15 @@ class BrainSubmitAPIMixin:
             _p315_r_source = str(row["source"] if hasattr(row, "keys") and "source" in row.keys() else (row.get("source") if isinstance(row, dict) else "")).strip().upper()
             _p315_r_is_res = (_p315_r_status == "CONSULTANT_RESERVE") or (_p315_r_source == "CONSULTANT_RESERVE_LADDER")
             if _p315_blocked_reserve_4gate and _p315_r_is_res:
+                _inc_skip("BLOCKED_RESERVE_4GATE")
                 continue
             _p315_r_sett = row.get("settings") if isinstance(row, dict) and isinstance(row.get("settings"), dict) else {}
             _p315_r_reg = str((row.get("region") if isinstance(row, dict) else "") or _p315_r_sett.get("region") or "USA").strip().upper() or "USA"
             _p315_r_dly = safe_int((row.get("delay") if isinstance(row, dict) and row.get("delay") is not None else _p315_r_sett.get("delay")), 1)
             _p315_r_cat = str((row.get("pyramid_category") if isinstance(row, dict) else "") or (row.get("category") if isinstance(row, dict) else "") or "").strip().lower()
             if _p315_r_cat and (_p315_r_reg, _p315_r_dly, _p315_r_cat) in _p315_blocked_pyramids:
+                _inc_skip("BLOCKED_PYRAMID")
                 continue
-            if _p171_attempts > 0:
-                time.sleep(1.0)
-            _p171_attempts += 1
             aid = str(row["alpha_id"])
             expr = str(row["expression"] or "")
             sh_val = safe_float(row["sharpe"], 0.0)
@@ -2465,6 +2469,7 @@ class BrainSubmitAPIMixin:
                 _p310_efficacy_slot2_ok = bool(isinstance(row, dict) and row.get("_p310_efficacy_slot2_ok"))
                 _p394_usa_elite_slot2 = (_p173_reg == "USA") and _p173_quality_ok
                 if not ((_p173_quality_ok and (_p173_comp_gem or _p173_blue_ocean)) or _p210_pp_slot2_ok or _p310_efficacy_slot2_ok or _p394_usa_elite_slot2):
+                    _inc_skip("SLOT2_QUALITY_GATE")
                     continue
 
             if _bronze_reserve_sweep and self._is_consultant_reserve(sh_val, fit_val):
@@ -2483,16 +2488,19 @@ class BrainSubmitAPIMixin:
                     "[CONSULTANT_RESERVE_BLOCKED_SUBMIT] Protected Alpha %s (Sharpe=%.2f, Fitness=%.2f) from Bronze submit",
                     aid, sh_val, fit_val,
                 )
+                _inc_skip("BRONZE_RESERVE_SWEEP")
                 continue
 
             skel = extract_expression_skeleton(expr)
             if order_mode != "cluster_ladder" and skel in submitted_skels:
+                _inc_skip("SUBMITTED_SKELETON_DUP")
                 continue
             if skel and skel in failed_corr_skels:
                 _failed_sh = safe_float(failed_corr_skels.get(skel), 0.0)
                 if order_mode == "cluster_ladder" and _failed_sh > 0.0 and sh_val >= _failed_sh * 1.10:
                     pass
                 elif order_mode == "cluster_ladder":
+                    _inc_skip("FAILED_CORR_SKELETON")
                     continue
                 else:
                     try:
@@ -2500,6 +2508,7 @@ class BrainSubmitAPIMixin:
                         mutated = True
                     except Exception as _skip_exc:
                         logger.debug("Could not mark clone FAILED_CORR for %s: %s", aid, _skip_exc)
+                    _inc_skip("FAILED_CORR_SKELETON_PRUNED")
                     continue
 
             self.archive_qualified_alpha(aid, expr, sh_val, fit_val, to_val, mg_val, source="PRE_SUBMIT")
@@ -2536,9 +2545,13 @@ class BrainSubmitAPIMixin:
                     _p116_sub_type = str(_track.get("submission_type") or "")
                     _p116_pp_scope = str(_track.get("power_pool_scope") or "")
                 if _blocked_pure_pp and str(_track.get("track") or "") == "POWER_POOL_PURE":
+                    _inc_skip("BLOCKED_PURE_PP")
                     continue
             except Exception as _trk_exc:
                 logger.debug("P116 track classification fallback: %s", _trk_exc)
+            if _p171_attempts > 0:
+                time.sleep(1.0)
+            _p171_attempts += 1
             res = self.submit_alpha(
                 aid,
                 max_daily_submissions=limit,
@@ -2731,6 +2744,7 @@ class BrainSubmitAPIMixin:
                 "submitted": submitted_count,
                 "remaining": remaining,
                 "already_today": _p173_already_today,
+                "skip_reasons": dict(_skip_reasons),
             }
         else:
             _p318_dbg.update(
@@ -2741,6 +2755,7 @@ class BrainSubmitAPIMixin:
                     "submitted": submitted_count,
                     "remaining": remaining,
                     "already_today": _p173_already_today,
+                    "skip_reasons": dict(_skip_reasons),
                 }
             )
         if mutated:

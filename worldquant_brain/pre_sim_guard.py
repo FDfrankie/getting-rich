@@ -250,12 +250,14 @@ class PreSimSevenGateGuard:
         if core and heavy:
             hit_heavy = sorted(core & heavy)
             if hit_heavy:
-                return {
-                    "passed": False,
-                    "blocked_gate": "PROD_CORRELATION_HEAVY",
-                    "reason": f"PRE_SIM_PROD_CORR_HEAVY({reg}_D{dly}:{','.join(hit_heavy[:3])})",
-                    "penalty": 0,
-                }
+                if not (ops & _ORTHO_OPS):
+                    return {
+                        "passed": False,
+                        "blocked_gate": "PROD_CORRELATION_HEAVY",
+                        "reason": f"PRE_SIM_PROD_CORR_HEAVY({reg}_D{dly}:{','.join(hit_heavy[:3])})",
+                        "penalty": 0,
+                    }
+                penalty -= 4
         crowded = self.prod_corr_crowded_fields.get((reg, dly))
         if core and crowded:
             hit_prod = sorted(core & crowded)

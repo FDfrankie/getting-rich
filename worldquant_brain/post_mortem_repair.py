@@ -107,6 +107,16 @@ def build_failure_repair_mutations(
 
     codes_u = {str(c or "").strip().upper() for c in failed_codes}
     has_semicolon = ";" in expr
+    def _heavy_op_count(ex: str) -> int:
+        _low = str(ex or "").lower()
+        _ops = (
+            "ts_regression(", "group_neutralize(", "group_rank(", "group_zscore(",
+            "group_backfill(", "vector_neut(", "trade_when(", "quantile(",
+            "ts_corr(", "ts_rank(", "ts_zscore(", "ts_decay_linear(", "hump(",
+        )
+        return sum(_low.count(op) for op in _ops)
+
+    _heavy_cnt = _heavy_op_count(expr)
     has_tvr_wrap = (
         _has_wrapper(expr, "ts_decay_linear")
         or _has_wrapper(expr, "hump")
@@ -120,7 +130,7 @@ def build_failure_repair_mutations(
         s1["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"))
         s1["truncation"] = min(0.04, float(s1.get("truncation") or 0.04))
         s1["decay"] = _clamp_repair_decay(reg, dly, 6, s1.get("decay"))
-        m_expr = expr if (has_semicolon or _has_wrapper(expr, "group_neutralize")) else f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
+        m_expr = expr if (has_semicolon or _has_wrapper(expr, "group_neutralize") or _heavy_cnt >= 5) else f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
         muts.append(("FIX_ROBUST_UNIV_GROUP_NEUT", m_expr, s1))
 
     if "PROD_CORRELATION" in codes_u or "SELF_CORRELATION" in codes_u or "CLUSTER_TEST" in codes_u:
@@ -133,28 +143,32 @@ def build_failure_repair_mutations(
         s2["decay"] = _clamp_repair_decay(reg, dly, 6, s2.get("decay"))
         muts.append(("FIX_CORR_ORTHO_CROWDING", ortho, s2))
         if not has_semicolon:
-            _vneut_expr = ortho if _has_wrapper(ortho, "vector_neut") else f"vector_neut(winsorize(zscore({expr}), std=3.0), rank(ts_mean(returns, 20)))"
+            _vneut_expr = ortho if (_has_wrapper(ortho, "vector_neut") or _heavy_cnt >= 5) else f"vector_neut(winsorize(zscore({expr}), std=3.0), rank(ts_mean(returns, 20)))"
             s2b = dict(s2)
             s2b["neutralization"] = _pick_supported_neutralization(reg, ("STATISTICAL", "SLOW_AND_FAST", "SECTOR", "INDUSTRY", "SUBINDUSTRY"), exclude=s2["neutralization"])
             s2b["decay"] = _clamp_repair_decay(reg, dly, 8, s2b.get("decay"))
             muts.append(("FIX_CORR_ORTHO_VNEUT_L2", _vneut_expr, s2b))
-            _ortho_vol = f"group_neutralize(winsorize(vector_neut(zscore({_replace_short_window(expr, min_win=40)}), rank(ts_std_dev(returns, 20))), std=3.0), subindustry)"
-            s2v = dict(s2)
-            s2v["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "STATISTICAL"), exclude=orig_neut)
-            s2v["decay"] = _clamp_repair_decay(reg, dly, 4, s2v.get("decay"))
-            muts.append(("FIX_CORR_ORTHO_VOL_W40", _ortho_vol, s2v))
-            _ortho_adv = f"hump(group_neutralize(winsorize(vector_neut(rank({_replace_short_window(expr, min_win=60)}), rank(adv20)), std=3.0), industry), hump=0.002)"
-            s2a = dict(s2)
-            s2a["neutralization"] = _pick_supported_neutralization(reg, ("INDUSTRY", "CROWDING", "SLOW_AND_FAST", "SECTOR"), exclude=s2v["neutralization"])
-            s2a["decay"] = _clamp_repair_decay(reg, dly, 6, s2a.get("decay"))
-            muts.append(("FIX_CORR_ORTHO_ADV_W60", _ortho_adv, s2a))
-            if not _has_wrapper(expr, "quantile") and not _has_wrapper(expr, "group_neutralize"):
+            if _heavy_cnt < 5 and not _has_wrapper(expr, "vector_neut") and not _has_wrapper(expr, "group_neutralize"):
+                _ortho_vol = f"group_neutralize(winsorize(vector_neut(zscore({_replace_short_window(expr, min_win=40)}), rank(ts_std_dev(returns, 20))), std=3.0), subindustry)"
+                s2v = dict(s2)
+                s2v["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "STATISTICAL"), exclude=orig_neut)
+                s2v["decay"] = _clamp_repair_decay(reg, dly, 4, s2v.get("decay"))
+                muts.append(("FIX_CORR_ORTHO_VOL_W40", _ortho_vol, s2v))
+            else:
+                s2v = dict(s2)
+            if _heavy_cnt < 5 and not has_tvr_wrap and not _has_wrapper(expr, "vector_neut") and not _has_wrapper(expr, "group_neutralize"):
+                _ortho_adv = f"hump(group_neutralize(winsorize(vector_neut(rank({_replace_short_window(expr, min_win=60)}), rank(adv20)), std=3.0), industry), hump=0.002)"
+                s2a = dict(s2)
+                s2a["neutralization"] = _pick_supported_neutralization(reg, ("INDUSTRY", "CROWDING", "SLOW_AND_FAST", "SECTOR"), exclude=s2v["neutralization"])
+                s2a["decay"] = _clamp_repair_decay(reg, dly, 6, s2a.get("decay"))
+                muts.append(("FIX_CORR_ORTHO_ADV_W60", _ortho_adv, s2a))
+            if _heavy_cnt < 5 and not _has_wrapper(expr, "quantile") and not _has_wrapper(expr, "group_neutralize"):
                 _q_expr = f"group_neutralize(quantile(winsorize(zscore({expr}), std=3.0), driver=gaussian, sigma=1.0), subindustry)"
                 s2c = dict(s2)
                 s2c["neutralization"] = _pick_supported_neutralization(reg, ("REVERSION_AND_MOMENTUM", "CROWDING", "SECTOR", "INDUSTRY"), exclude=s2b["neutralization"])
                 s2c["decay"] = _clamp_repair_decay(reg, dly, 10, s2c.get("decay"))
                 muts.append(("FIX_CORR_QUANTILE_GAUSS_L3", _q_expr, s2c))
-            if not _has_wrapper(expr, "trade_when"):
+            if _heavy_cnt < 5 and not _has_wrapper(expr, "trade_when"):
                 _tw_inner = expr if _has_wrapper(expr, "group_neutralize") else f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
                 _tw_expr = f"trade_when((adv20 > ts_mean(adv20, 20)), {_tw_inner}, -1)"
                 s2d = dict(s2)
@@ -171,10 +185,10 @@ def build_failure_repair_mutations(
     if "HIGH_TURNOVER" in codes_u:
         s4 = dict(base_s)
         s4["decay"] = _clamp_repair_decay(reg, dly, 10, s4.get("decay"))
-        m_expr = _replace_short_window(expr, min_win=20) if (has_semicolon or has_tvr_wrap) else f"hump(ts_decay_linear({expr}, 8), hump=0.003)"
+        m_expr = _replace_short_window(expr, min_win=20) if (has_semicolon or has_tvr_wrap or _heavy_cnt >= 5) else f"hump(ts_decay_linear({expr}, 8), hump=0.003)"
         muts.append(("FIX_HIGH_TVR_DECAY8_HUMP", m_expr, s4))
 
-    if "IS_LADDER_SHARPE" in codes_u or "LOW_2Y_SHARPE" in codes_u:
+    if "IS_LADDER_SHARPE" in codes_u or "LOW_2Y_SHARPE" in codes_u or (dly == 0 and "LOW_SHARPE" in codes_u):
         s5 = dict(base_s)
         s5["decay"] = _clamp_repair_decay(reg, dly, 8, s5.get("decay"))
         slow_expr = _replace_short_window(expr, min_win=20)
@@ -183,10 +197,24 @@ def build_failure_repair_mutations(
             or _has_wrapper(slow_expr, "hump")
             or _has_wrapper(slow_expr, "ts_target_tvr_decay")
         )
-        if not has_semicolon and not slow_has_tvr:
+        if dly == 0:
+            _ds_inner = expr
+            _m_dlin = re.match(r"^\s*ts_decay_linear\s*\((.+),\s*\d+\s*\)\s*$", expr, flags=re.IGNORECASE | re.DOTALL)
+            if _m_dlin and any(k in _m_dlin.group(1).lower() for k in ("ts_", "vector_neut", "group_rank", "group_neutralize")):
+                _ds_inner = _m_dlin.group(1).strip()
+            for _d0_neut, _d0_dec in (("SUBINDUSTRY", 2), ("CROWDING", 1), ("REVERSION_AND_MOMENTUM", 2)):
+                if _d0_neut == orig_neut and _d0_dec == 2:
+                    continue
+                _sd0 = dict(base_s)
+                _sd0["neutralization"] = _pick_supported_neutralization(reg, (_d0_neut, "SUBINDUSTRY", "CROWDING"))
+                _sd0["decay"] = _d0_dec
+                _sd0["truncation"] = 0.05
+                muts.append(("FIX_D0_DESMOOTH_FAST_REACTION", _ds_inner, _sd0))
+                break
+        if not has_semicolon and not slow_has_tvr and _heavy_op_count(slow_expr) < 5:
             slow_expr = f"winsorize(zscore(ts_decay_linear({slow_expr}, 10)), std=3.0)"
         muts.append(("FIX_LADDER_DUAL_HORIZON", slow_expr, s5))
-        if not has_semicolon:
+        if not has_semicolon and _heavy_cnt < 5 and not has_tvr_wrap and not _has_wrapper(expr, "vector_neut") and not _has_wrapper(expr, "group_neutralize"):
             _gm_expr = f"group_neutralize(winsorize(vector_neut(ts_decay_linear({_replace_short_window(expr, min_win=40)}, 8), group_mean(returns, 1, subindustry)), std=3.0), subindustry)"
             s5b = dict(s5)
             s5b["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "STATISTICAL"), exclude=orig_neut)
@@ -198,8 +226,31 @@ def build_failure_repair_mutations(
         s6 = dict(base_s)
         s6["decay"] = _clamp_repair_decay(reg, dly, 8, s6.get("decay"))
         s6["truncation"] = min(0.04, float(s6.get("truncation") or 0.04))
-        dur_expr = expr if (has_semicolon or has_tvr_wrap) else f"winsorize(zscore(ts_decay_linear(ts_backfill({expr}, 60), 12)), std=3.0)"
+        dur_expr = expr if (has_semicolon or has_tvr_wrap or _heavy_cnt >= 5) else f"winsorize(zscore(ts_decay_linear(ts_backfill({expr}, 60), 12)), std=3.0)"
         muts.append(("FIX_LOW_DURATION_BACKFILL12", dur_expr, s6))
+
+    if "LOW_MARGIN" in codes_u:
+        s_mg = dict(base_s)
+        s_mg["decay"] = _clamp_repair_decay(reg, dly, 10, s_mg.get("decay"))
+        s_mg["truncation"] = min(0.04, float(s_mg.get("truncation") or 0.04))
+        mg_expr = _replace_short_window(expr, min_win=15) if (has_semicolon or has_tvr_wrap or _heavy_cnt >= 5) else f"hump({expr}, hump=0.003)"
+        muts.append(("FIX_LOW_MARGIN_DECAY_HUMP", mg_expr, s_mg))
+
+    if "LOW_FITNESS" in codes_u:
+        s_fit = dict(base_s)
+        s_fit["neutralization"] = _pick_supported_neutralization(reg, ("CROWDING", "SUBINDUSTRY", "INDUSTRY", "STATISTICAL"), exclude=orig_neut)
+        s_fit["truncation"] = 0.04
+        s_fit["decay"] = _clamp_repair_decay(reg, dly, 8, s_fit.get("decay"))
+        fit_expr = _replace_short_window(expr, min_win=20) if (has_semicolon or has_tvr_wrap or _heavy_cnt >= 5) else f"winsorize(zscore(ts_decay_linear({expr}, 6)), std=3.0)"
+        muts.append(("FIX_LOW_FITNESS_SHARPE_TVR", fit_expr, s_fit))
+
+    if "LOW_RETURNS" in codes_u:
+        s_ret = dict(base_s)
+        s_ret["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "CROWDING", "INDUSTRY", "SECTOR"), exclude=orig_neut)
+        s_ret["truncation"] = 0.05
+        s_ret["decay"] = _clamp_repair_decay(reg, dly, 4, s_ret.get("decay"))
+        ret_expr = expr if (has_semicolon or _heavy_cnt >= 5) else f"winsorize(zscore({expr}), std=3.0)"
+        muts.append(("FIX_LOW_RETURNS_SHARPE_SCALE", ret_expr, s_ret))
 
     if "OLD_SIMULATION" in codes_u and not ({"PROD_CORRELATION", "SELF_CORRELATION", "CLUSTER_TEST"} & codes_u):
         s7 = dict(base_s)
@@ -252,10 +303,16 @@ def run_post_mortem_auto_repair(
     if db_p.is_file():
         conn = sqlite3.connect(f"file:{db_p}?mode=ro", uri=True, timeout=5.0)
         try:
+            _f_cols = {
+                str(c[1]).lower()
+                for c in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()
+                if c and len(c) > 1 and c[1]
+            }
+            _ds_sel = "COALESCE(dataset_id, '')" if "dataset_id" in _f_cols else "''"
             rows = conn.execute(
-                """
-                SELECT COALESCE(alpha_id, ''), expression, COALESCE(settings_json, '{}'), COALESCE(UPPER(reason), ''),
-                       COALESCE(sharpe, 0.0), COALESCE(turnover, 0.0)
+                f"""
+                SELECT COALESCE(alpha_id, ''), expression, COALESCE(settings_json, '{{}}'), COALESCE(UPPER(reason), ''),
+                       COALESCE(sharpe, 0.0), COALESCE(turnover, 0.0), {_ds_sel}
                 FROM funnel_reference_db
                 WHERE outcome IN ('NEAR_MISS', 'SUBMIT_FAILED')
                   AND updated_at >= datetime('now', '-72 hours')
@@ -268,28 +325,39 @@ def run_post_mortem_auto_repair(
                 LIMIT 80
                 """
             ).fetchall()
-            for aid, expr, sjson, rsn, sh_v, tv_v in rows:
+            for aid, expr, sjson, rsn, sh_v, tv_v, ds_id in rows:
                 _ex_l = str(expr or "").lower()
                 _rsn_u = str(rsn or "").upper()
                 if "fnd110_kic" in _ex_l or "fnd110_calendar_year" in _ex_l or "TURNOVER_OUT_OF_RANGE" in _rsn_u:
-                    continue
-                if float(sh_v or 0.0) > 8.0 or float(tv_v or 0.0) > 0.75:
                     continue
                 try:
                     sett = json.loads(sjson) if sjson else {}
                 except ValueError:
                     sett = {}
+                _row_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+                _max_tv = 0.95 if _row_dly == 0 else 0.75
+                if float(sh_v or 0.0) > 8.0 or float(tv_v or 0.0) > _max_tv:
+                    continue
                 codes = [
                     code for code in (
                         "LOW_ROBUST_UNIVERSE_SHARPE", "LOW_SUB_UNIVERSE_SHARPE",
                         "PROD_CORRELATION", "SELF_CORRELATION", "CLUSTER_TEST",
                         "CONCENTRATED_WEIGHT", "HIGH_TURNOVER", "IS_LADDER_SHARPE", "LOW_2Y_SHARPE",
-                        "LOW_DURATION", "OLD_SIMULATION", "LOW_RETURNS",
+                        "LOW_DURATION", "OLD_SIMULATION", "LOW_RETURNS", "LOW_MARGIN", "LOW_FITNESS",
                     )
                     if code in _rsn_u
                 ]
+                _row_reg_u = str(sett.get("region") or "").strip().upper()
+                if _row_reg_u == "USA" and _row_dly == 0 and float(sh_v or 0.0) >= 1.65 and "LOW_SHARPE" in _rsn_u and "LOW_SHARPE" not in codes:
+                    codes.append("LOW_SHARPE")
                 if codes:
-                    sources.append({"alpha_id": str(aid or "nm"), "expression": str(expr), "settings": sett, "failed_codes": codes})
+                    sources.append({
+                        "alpha_id": str(aid or "nm"),
+                        "expression": str(expr),
+                        "settings": sett,
+                        "failed_codes": codes,
+                        "dataset_id": str(ds_id or sett.get("dataset_id") or "post_mortem_repair"),
+                    })
         finally:
             conn.close()
 
@@ -300,7 +368,7 @@ def run_post_mortem_auto_repair(
     seen_keys: set[str] = set()
 
     try:
-        existing_qids = queue.existing_queue_ids(cooldown_hours=72.0) if hasattr(queue, "existing_queue_ids") else set()
+        existing_qids = queue.existing_queue_ids(cooldown_hours=24.0) if hasattr(queue, "existing_queue_ids") else set()
         for src in sources:
             if len(survivors) >= int(max_repairs):
                 break

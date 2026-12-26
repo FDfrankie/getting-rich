@@ -1,28 +1,34 @@
 {
   "schema_version": 1,
-  "updated_at_utc": "2026-12-19T22:32:31.609732Z",
-  "sources_scanned": 140,
-  "bank_factors": 140,
-  "survivors_count": 32,
-  "enqueued_changes": 237,
+  "updated_at_utc": "2026-12-26T19:29:50.325082Z",
+  "sources_scanned": 131,
+  "bank_factors": 150,
+  "survivors_count": 56,
+  "enqueued_changes": 56,
   "repair_types": {
+    "FIX_CONC_WEIGHT_WINSOR25": 1,
     "FIX_CORR_ORTHO_CROWDING": 7,
-    "FIX_LADDER_DUAL_HORIZON": 3,
-    "FIX_ROBUST_UNIV_GROUP_NEUT": 7,
-    "FIX_HIGH_TVR_DECAY8_HUMP": 6,
-    "FIX_CONC_WEIGHT_WINSOR25": 9
+    "FIX_CORR_ORTHO_VNEUT_L2": 8,
+    "FIX_CORR_TRADE_WHEN_TAIL": 1,
+    "FIX_CORR_QUANTILE_GAUSS_L3": 1,
+    "FIX_D0_DESMOOTH_FAST_REACTION": 37,
+    "FIX_LADDER_DUAL_HORIZON": 1
   },
   "reject_counts": {
-    "AST_SIMILAR": 141,
-    "PRESIM_GUARD": 38,
-    "LINT_FAIL": 19,
-    "DUPLICATE": 37,
-    "SURROGATE_CORR_HIGH": 7
+    "ALREADY_QUEUED": 275,
+    "PRESIM_GUARD": 66,
+    "CORR_IMMUNE_BLOCKED": 18,
+    "AST_SIMILAR": 17,
+    "DUPLICATE": 47,
+    "PARENT_PREFILTER_FE04_FE19_FE22": 6,
+    "LINT_FAIL": 8,
+    "SURROGATE_CORR_HIGH": 1
   },
   "queue_stats": {
     "queue_by_status": {
-      "PENDING": 59
+      "PENDING": 125,
+      "POPPED": 2227
     },
-    "negative_hypotheses": 246
+    "negative_hypotheses": 1968
   }
 }

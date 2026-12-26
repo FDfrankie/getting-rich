@@ -416,7 +416,7 @@ def _iter_batch_files(pool_dir: Path) -> list[Path]:
     files = sorted(
         pool_dir.glob("ai_tuned_batch_*.json"),
         key=lambda p: (
-            0 if p.name == _MASTER_BATCH_FILENAME else 1,
+            0 if p.name == _MASTER_BATCH_FILENAME else (2 if any(k in p.name.lower() for k in ("usa_d0", "usad0", "expert_gap")) else 1),
             _extract_batch_date(p.name),
             p.name,
         ),
@@ -630,12 +630,14 @@ def load_ai_tuned_pool_batch(
             if _stale_cutoff_ymd and bf.name != "ai_tuned_batch_master.json" and _bf_date and len(_bf_date) == 8 and _bf_date.isdigit() and _bf_date < _stale_cutoff_ymd:
                 continue
             _max_grp = max(group_counts.values()) if group_counts else 0
-            if _max_grp >= eff_limit and len(pending) >= max(eff_limit * 3, 30):
+            _need_usa_d0 = ("USA" not in _excl_set) and (("USA", 0) not in _excl_rd_set)
+            _usa_d0_grp = max((v for k, v in group_counts.items() if k[0] == "USA" and int(k[2]) == 0), default=0)
+            if _max_grp >= eff_limit and len(pending) >= max(eff_limit * 3, 30) and ((not _need_usa_d0) or _usa_d0_grp >= eff_limit or bf_idx >= 36):
                 break
-            _min_stop_grp = min(eff_limit, 10)
-            if bf_idx >= 24 and _max_grp >= _min_stop_grp:
+            _min_stop_grp = max(eff_limit + 4, 14)
+            if bf_idx >= 24 and _max_grp >= _min_stop_grp and ((not _need_usa_d0) or _usa_d0_grp >= eff_limit or bf_idx >= 36):
                 break
-            if pending and ((not drain_oldest and _bf_date < pending[0][0][0]) or (drain_oldest and _bf_date > pending[0][0][0])) and _max_grp >= _min_stop_grp:
+            if pending and ((not drain_oldest and _bf_date < pending[0][0][0]) or (drain_oldest and _bf_date > pending[0][0][0])) and _max_grp >= _min_stop_grp and ((not _need_usa_d0) or _usa_d0_grp >= eff_limit or bf_idx >= 36):
                 break
             if _apply_scan_cap and bf_idx >= 12:
                 _elapsed_scan = time.monotonic() - _scan_t0
@@ -726,6 +728,8 @@ def load_ai_tuned_pool_batch(
                         if "ts_regression(" in expr.lower() and ("group_backfill(" in expr.lower() or _op_cnt > 18):
                             continue
                         if re.search(r"ts_regression\([^;]+,\s*(?:4\d\d|[5-9]\d\d|\d{4,})\b", expr, re.I):
+                            continue
+                        if re.search(r"\bts_(?!regression\b)[a-z0-9_]+\([^;]+,\s*(?:[1-9]\d{3,}|[6-9]\d\d)\s*(?:,|\))", expr, re.I):
                             continue
                         _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
                         if sett["region"] != "USA" and (_toks & _USA_ONLY_UNIVERSE_FLAGS):
@@ -847,6 +851,8 @@ def load_ai_tuned_pool_batch(
                     if "ts_regression(" in expr.lower() and ("group_backfill(" in expr.lower() or _op_cnt > 18):
                         continue
                     if re.search(r"ts_regression\([^;]+,\s*(?:4\d\d|[5-9]\d\d|\d{4,})\b", expr, re.I):
+                        continue
+                    if re.search(r"\bts_(?!regression\b)[a-z0-9_]+\([^;]+,\s*(?:[1-9]\d{3,}|[6-9]\d\d)\s*(?:,|\))", expr, re.I):
                         continue
                     sett = _sanitize_settings(
                         item.get("settings") if isinstance(item.get("settings"), Mapping) else {},
@@ -1040,7 +1046,7 @@ def load_ai_tuned_pool_batch(
             reg = sig[0]
             dly = int(sig[2])
             sim_m = str(sig[3] or "FULL").strip().upper()
-            reg_cap = min(eff_limit, 8) if (reg in {"ASI", "JPN"} and sim_m == "FULL") else eff_limit
+            reg_cap = eff_limit
             is_full = 1 if info["count"] >= min(reg_cap, _min_full) else 0
             is_usa_d0_gap = 1 if (reg == "USA" and dly == 0) else 0
             rot_ok = 1 if (reg != _last_reg or len(_sig_stats) <= 1) else 0
@@ -1060,8 +1066,7 @@ def load_ai_tuned_pool_batch(
             pending[0][6]["settings"]["delay"],
             pending[0][6]["settings"]["simulationMode"],
         )
-        _anchor_mode = str(anchor_sig[3] or "FULL").strip().upper()
-        batch_cap = min(eff_limit, 8) if (anchor_sig[0] in {"ASI", "JPN"} and _anchor_mode == "FULL") else eff_limit
+        batch_cap = eff_limit
 
         selected: list[tuple[str, str, str, dict[str, Any]]] = []
         core_counts: dict[str, int] = {}

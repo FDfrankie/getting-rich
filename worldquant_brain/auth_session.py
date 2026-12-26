@@ -335,6 +335,12 @@ class BrainAuthSessionMixin:
         except Exception:
             return {}
 
+    def _load_auth_state(self) -> dict[str, Any]:
+        spath = self._effective_auth_state_file()
+        if spath is None:
+            return {}
+        return self._read_auth_state(spath)
+
     def get_auth_blocked_until_utc(self, *, now_utc: datetime | None = None) -> str | None:
         spath = self._effective_auth_state_file()
         if spath is None:
@@ -676,11 +682,19 @@ class BrainAuthSessionMixin:
                     logger.warning("GET /users/self transient network error (%s); skipping POST /authentication to protect daily sign-in quota.", probe_exc)
                     return False
 
-            self._consume_local_signin_budget(dry_run=True)
-            self._check_and_record_auth_attempt()
-
-            t0 = time.monotonic()
-            self._consume_local_signin_budget()
+            try:
+                self._consume_local_signin_budget(dry_run=True)
+                self._check_and_record_auth_attempt()
+                t0 = time.monotonic()
+                self._consume_local_signin_budget()
+            except AuthDailyLimitError as _cd_exc:
+                if getattr(_cd_exc, "reason", "") == "LOCAL_SIGNIN_COOLDOWN" and existing_cookies and not self._extract_session_cookies(self.session):
+                    with self._auth_lock:
+                        self._shared_cookies.update(existing_cookies)
+                        jar = getattr(self.session, "cookies", None)
+                        if jar is not None and hasattr(jar, "update"):
+                            jar.update(existing_cookies)
+                raise
             try:
                 r = self.session.post(
                     f"{self.BASE_URL}/authentication",
@@ -747,6 +761,15 @@ class BrainAuthSessionMixin:
                 logger.info("WorldQuant authentication successful in %.2fs", elapsed)
                 return True
             except Exception as e:
+                if isinstance(e, AuthDailyLimitError) and getattr(e, "reason", "") == "LOCAL_SIGNIN_COOLDOWN":
+                    if existing_cookies and not self._extract_session_cookies(self.session):
+                        with self._auth_lock:
+                            self._shared_cookies.update(existing_cookies)
+                            jar = getattr(self.session, "cookies", None)
+                            if jar is not None and hasattr(jar, "update"):
+                                jar.update(existing_cookies)
+                    logger.warning("Local sign-in cooldown active; preserving existing session cookies: %s", mask_sensitive_data(str(e)))
+                    raise
                 self.authenticated = False
                 self._clear_session_cookies()
                 elapsed = time.monotonic() - t0

@@ -9,6 +9,7 @@ title Antigravity Quant Platform (Port 8999)
 set "PYTHONIOENCODING=utf-8"
 set "PYTHONUTF8=1"
 set "BRAIN_DISABLE_WEB_UI_MINER=true"
+set "CRYPTO_DISABLE_WEB_UI_BOT=true"
 if not defined QUANT_LOCAL_STATE_DIR set "QUANT_LOCAL_STATE_DIR=C:\quant_envs\state"
 if not defined QUANT_LOCAL_RUNTIME_DIR set "QUANT_LOCAL_RUNTIME_DIR=C:\quant_envs\runtime"
 

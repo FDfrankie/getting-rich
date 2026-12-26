@@ -125,6 +125,21 @@ def archive_and_prune_pool(
 ) -> dict[str, Any]:
     pool_dir = repo_root / "ai_tuned_alphas"
     archive_root = pool_dir / "_archive"
+    allow_prune = str(os.getenv("BRAIN_ALLOW_AI_POOL_PRUNE", "0") or "").strip().lower() in ("1", "true", "yes")
+    is_live_repo = repo_root.resolve() == _REPO_ROOT.resolve()
+    if is_live_repo and (not dry_run) and (not allow_prune):
+        return {
+            "ok": False,
+            "blocked_reason": "ZERO_PRUNING_POLICY_ACTIVE",
+            "hint": "Set BRAIN_ALLOW_AI_POOL_PRUNE=1 explicitly or pass --dry-run.",
+            "total_batch_files_before": 0,
+            "archived_stale_files": 0,
+            "archived_exhausted_files": 0,
+            "active_files_after": 0,
+            "candidates_before": 0,
+            "candidates_after": 0,
+            "pruned_reasons": {},
+        }
     stats: dict[str, Any] = {
         "total_batch_files_before": 0,
         "archived_stale_files": 0,

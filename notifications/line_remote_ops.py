@@ -1025,7 +1025,7 @@ def handle_remote_ops_command(
             return {"ok": False, "action": "TASK_EMPTY"}
         task = enqueue_line_task(proj_root, body, user_id=user_id)
         try:
-            append_to_owner_inbox(proj_root, task_id=task["id"], raw_text=body, category=task.get("category", "general"))
+            append_to_owner_inbox(proj_root, task, body)
         except TypeError:
             try:
                 _rebuild_owner_inbox_md(proj_root)

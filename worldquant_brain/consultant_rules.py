@@ -518,10 +518,10 @@ def evaluate_consultant_alpha_quality(
             if _norm_ret < _min_ret:
                 reasons.append(f"CHN_RETURNS_BELOW_FLOOR:{_norm_ret:.4f}<{_min_ret:.2f}")
     else:
-        if sharpe <= min_sharpe:
-            reasons.append(f"SHARPE_BELOW_CONSULTANT_FLOOR:{sharpe:.2f}<={min_sharpe:.2f}")
-        if fitness <= min_fitness:
-            reasons.append(f"FITNESS_BELOW_FLOOR:{fitness:.2f}<={min_fitness:.2f}")
+        if sharpe < min_sharpe:
+            reasons.append(f"SHARPE_BELOW_CONSULTANT_FLOOR:{sharpe:.2f}<{min_sharpe:.2f}")
+        if fitness < min_fitness:
+            reasons.append(f"FITNESS_BELOW_FLOOR:{fitness:.2f}<{min_fitness:.2f}")
     _eff_max_to = 0.70 if (reg == "USA" and int(delay) == 0) else prof.max_turnover
     if not (CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_turnover"] <= turnover <= _eff_max_to):
         reasons.append(f"TURNOVER_OUT_OF_VALUE_FACTOR_RANGE:{turnover:.4f}>{_eff_max_to:.2f}")
@@ -1901,7 +1901,7 @@ def is_quota_free_underutilized_alpha(
 
 
 ACTIVE_POWER_POOL_THEMES: frozenset[tuple[str, int]] = (
-    frozenset((r, 1) for r in GOLD_CONSULTANT_REGIONS if r not in JAN27_PP_EXCLUDED_REGIONS)
+    frozenset((r, 1) for r in GOLD_CONSULTANT_REGIONS if r not in JAN27_PP_EXCLUDED_REGIONS) | frozenset({("USA", 0)})
     if is_jan27_underutilized_pp_active()
     else frozenset()
 )

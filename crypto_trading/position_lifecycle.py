@@ -285,6 +285,7 @@ class PositionLifecycleMixin:
 
         if (
             partial_tp_mult > 0
+            and float(getattr(self, "entry_price", 0.0) or 0.0) > 0.0
             and not getattr(self, "partial_tp_taken", False)
             and not getattr(self.strategy, "enable_crash_short_pyramider", False)
             and not getattr(self, "pyramid_managed_stop", False)

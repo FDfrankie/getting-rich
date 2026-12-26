@@ -100,14 +100,91 @@ def _load_symbol_btc_betas(market_cache_dir: Path | None, symbols: set[str]) -> 
     return betas
 
 
+def _load_symbol_daily_closes(market_cache_dir: Path | None, sym: str) -> pd.Series:
+    if market_cache_dir is None or not market_cache_dir.is_dir():
+        return pd.Series(dtype=float)
+    cand = market_cache_dir / f"{sym}_1d_1500.csv"
+    if not cand.is_file():
+        matches = sorted(market_cache_dir.glob(f"{sym}_1d_*.csv"))
+        cand = matches[-1] if matches else cand
+    if not cand.is_file():
+        return pd.Series(dtype=float)
+    try:
+        df = pd.read_csv(cand)
+        ts_col = "OpenTime" if "OpenTime" in df.columns else ("open_time" if "open_time" in df.columns else df.columns[0])
+        c_col = "Close" if "Close" in df.columns else ("close" if "close" in df.columns else df.columns[4])
+        idx = pd.to_datetime(pd.to_numeric(df[ts_col], errors="coerce"), unit="ms", utc=True, errors="coerce").dt.normalize()
+        close = pd.to_numeric(df[c_col], errors="coerce")
+        s = pd.Series(close.to_numpy(dtype=float), index=idx).dropna()
+        s = s[~s.index.duplicated(keep="last")].sort_index()
+        return s
+    except Exception as _exc:
+        _logger.debug("daily close load skipped for %s: %s", sym, _exc)
+        return pd.Series(dtype=float)
+
+
+def _compute_dynamic_daily_beta_pnl(
+    *,
+    daily_qty_deltas: dict[str, dict[pd.Timestamp, float]],
+    btc_r_series: pd.Series,
+    market_cache_dir: Path | None,
+    s_norm: pd.Timestamp,
+    e_norm: pd.Timestamp,
+    static_betas: dict[str, float],
+) -> tuple[float, bool]:
+    if btc_r_series.empty or len(btc_r_series) < 25 or not daily_qty_deltas:
+        return 0.0, False
+    day_idx = btc_r_series.loc[(btc_r_series.index >= s_norm) & (btc_r_series.index <= e_norm)].index
+    if len(day_idx) == 0:
+        return 0.0, False
+    used_any = False
+    total_beta_pnl = 0.0
+    btc_var_60 = btc_r_series.rolling(60, min_periods=20).var(ddof=1)
+    for sym, deltas in daily_qty_deltas.items():
+        if not deltas:
+            continue
+        closes = _load_symbol_daily_closes(market_cache_dir, sym)
+        if closes.empty:
+            continue
+        all_days = sorted(set(day_idx) | set(closes.index) | set(deltas.keys()))
+        idx_all = pd.DatetimeIndex(all_days)
+        q_delta_s = pd.Series(0.0, index=idx_all)
+        for dt_k, dq in deltas.items():
+            if dt_k in q_delta_s.index:
+                q_delta_s.loc[dt_k] += float(dq)
+        qty_eod = q_delta_s.cumsum()
+        close_aligned = closes.reindex(idx_all).ffill()
+        exp_prev = (qty_eod.shift(1).fillna(0.0) * close_aligned.shift(1).fillna(0.0)).reindex(day_idx).fillna(0.0)
+        if sym == "BTCUSDT":
+            beta_prev = pd.Series(1.0, index=day_idx)
+        else:
+            sym_r = closes.pct_change().replace([np.inf, -np.inf], np.nan).dropna()
+            aligned_r = pd.concat([sym_r.rename("s"), btc_r_series.rename("b")], axis=1).dropna()
+            if len(aligned_r) >= 20:
+                cov_60 = aligned_r["s"].rolling(60, min_periods=20).cov(aligned_r["b"])
+                var_60 = btc_var_60.reindex(aligned_r.index).replace(0.0, np.nan)
+                roll_b = (cov_60 / var_60).clip(-0.5, 3.0).shift(1)
+                beta_prev = roll_b.reindex(day_idx).ffill().fillna(float(static_betas.get(sym, 1.15)))
+            else:
+                beta_prev = pd.Series(float(static_betas.get(sym, 1.15)), index=day_idx)
+        btc_win = btc_r_series.reindex(day_idx).fillna(0.0)
+        contrib = float((exp_prev * beta_prev * btc_win).sum())
+        if math.isfinite(contrib):
+            total_beta_pnl += contrib
+            used_any = True
+    return total_beta_pnl, used_any
+
+
 def _compute_window_attribution(
     conn: sqlite3.Connection,
     tables: set[str],
     *,
     start_dt: datetime,
+    end_dt: datetime | None = None,
     market_cache_dir: Path | None,
 ) -> dict[str, Any]:
     start_ms = int(start_dt.timestamp() * 1000)
+    end_ms = int(end_dt.timestamp() * 1000) if end_dt is not None else None
     realized_gross_usdt = 0.0
     fee_drag_usdt = 0.0
     funding_carry_usdt = 0.0
@@ -117,10 +194,16 @@ def _compute_window_attribution(
     event_count = 0
 
     if "exchange_income_events" in tables:
-        rows = conn.execute(
-            "SELECT symbol, income_type, income, event_time_ms FROM exchange_income_events WHERE event_time_ms >= ?",
-            (start_ms,),
-        ).fetchall()
+        if end_ms is not None:
+            rows = conn.execute(
+                "SELECT symbol, income_type, income, event_time_ms FROM exchange_income_events WHERE event_time_ms >= ? AND event_time_ms <= ?",
+                (start_ms, end_ms),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT symbol, income_type, income, event_time_ms FROM exchange_income_events WHERE event_time_ms >= ?",
+                (start_ms,),
+            ).fetchall()
         event_count = len(rows)
         for r in rows:
             sym = _norm_sym(r["symbol"])
@@ -139,6 +222,7 @@ def _compute_window_attribution(
     maker_fills = 0
     taker_fills = 0
     slippage_is_cost_usdt = 0.0
+    daily_qty_deltas: dict[str, dict[pd.Timestamp, float]] = {}
     if "orders" in tables:
         ord_rows = conn.execute(
             "SELECT exchange_order_id, symbol, side, order_type, price, amount, cost, fee, status, timestamp FROM orders "
@@ -152,17 +236,24 @@ def _compute_window_attribution(
                 idem_map[str(ir["exchange_order_id"])] = _safe_float(ir["price"], 0.0)
         for o in ord_rows:
             odt = _parse_utc(o["timestamp"])
-            if odt is not None and odt < start_dt:
+            if odt is None or (end_dt is not None and odt > end_dt):
                 continue
             sym = _norm_sym(o["symbol"])
             px = _safe_float(o["price"], 0.0)
             amt = _safe_float(o["amount"], 0.0)
+            side = str(o["side"] or "").upper()
+            sign = 1.0 if side == "BUY" else (-1.0 if side == "SELL" else 0.0)
+            if amt > 0.0 and sign != 0.0:
+                d_key = pd.Timestamp(odt).normalize()
+                sym_d = daily_qty_deltas.setdefault(sym, {})
+                sym_d[d_key] = sym_d.get(d_key, 0.0) + (sign * amt)
+            if odt < start_dt:
+                continue
             cost = _safe_float(o["cost"], px * amt)
             if cost <= 0.0:
                 cost = max(0.0, px * amt)
             fee = abs(_safe_float(o["fee"], 0.0))
             otype = str(o["order_type"] or "").upper()
-            side = str(o["side"] or "").upper()
             bps = (fee / cost * 10000.0) if (cost > 0.0 and fee > 0.0) else -1.0
             is_maker = (0.0 < bps < 3.5) or (bps <= 0.0 and otype == "LIMIT")
             if is_maker:
@@ -172,7 +263,6 @@ def _compute_window_attribution(
                 taker_fills += 1
                 taker_fee_usdt += fee
             by_sym_notional[sym] = by_sym_notional.get(sym, 0.0) + cost
-            sign = 1.0 if side == "BUY" else (-1.0 if side == "SELL" else 0.0)
             by_sym_dir_sign[sym] = by_sym_dir_sign.get(sym, 0.0) + sign * cost
             oid = str(o["exchange_order_id"] or "")
             if oid and oid in idem_map and px > 0.0 and idem_map[oid] > 0.0:
@@ -185,7 +275,7 @@ def _compute_window_attribution(
         tl_rows = conn.execute("SELECT symbol, action, side, price, amount, pnl, timestamp FROM trade_logs").fetchall()
         for tr in tl_rows:
             tdt = _parse_utc(tr["timestamp"])
-            if tdt is not None and tdt < start_dt:
+            if tdt is None or tdt < start_dt or (end_dt is not None and tdt > end_dt):
                 continue
             pv = _safe_float(tr["pnl"], 0.0)
             if pv != 0.0:
@@ -196,19 +286,36 @@ def _compute_window_attribution(
             fee_drag_usdt = -(maker_fee_usdt + taker_fee_usdt)
             realized_gross_usdt -= fee_drag_usdt
 
+    s_norm = pd.Timestamp(start_dt).normalize()
+    e_norm = pd.Timestamp(end_dt).normalize() if end_dt is not None else pd.Timestamp.now(tz="UTC").normalize()
     btc_r_series = _load_btc_daily_returns(market_cache_dir)
     if not btc_r_series.empty:
-        s_norm = pd.Timestamp(start_dt).normalize()
-        btc_sub = btc_r_series.loc[btc_r_series.index >= s_norm]
+        if end_dt is not None:
+            btc_sub = btc_r_series.loc[(btc_r_series.index >= s_norm) & (btc_r_series.index <= e_norm)]
+        else:
+            btc_sub = btc_r_series.loc[btc_r_series.index >= s_norm]
         btc_cum_ret = float((1.0 + btc_sub).prod() - 1.0) if not btc_sub.empty else 0.0
     else:
         btc_cum_ret = 0.0
-    betas = _load_symbol_btc_betas(market_cache_dir, set(by_sym_realized.keys()) | set(by_sym_dir_sign.keys()))
+    betas = _load_symbol_btc_betas(market_cache_dir, set(by_sym_realized.keys()) | set(by_sym_dir_sign.keys()) | set(daily_qty_deltas.keys()))
 
-    directional_beta_raw = 0.0
-    for sym, signed_n in by_sym_dir_sign.items():
-        avg_exp = signed_n * 0.25
-        directional_beta_raw += avg_exp * float(betas.get(sym, 1.0)) * btc_cum_ret
+    dyn_beta_pnl, used_dyn_beta = _compute_dynamic_daily_beta_pnl(
+        daily_qty_deltas=daily_qty_deltas,
+        btc_r_series=btc_r_series,
+        market_cache_dir=market_cache_dir,
+        s_norm=s_norm,
+        e_norm=e_norm,
+        static_betas=betas,
+    )
+    if used_dyn_beta:
+        directional_beta_raw = dyn_beta_pnl
+        beta_method = "rolling_60d_causal_daily_path"
+    else:
+        directional_beta_raw = 0.0
+        for sym, signed_n in by_sym_dir_sign.items():
+            avg_exp = signed_n * 0.25
+            directional_beta_raw += avg_exp * float(betas.get(sym, 1.0)) * btc_cum_ret
+        beta_method = "window_static_fallback"
 
     if abs(realized_gross_usdt) > 1e-6:
         beta_cap = max(abs(realized_gross_usdt) * 1.25, 25.0)
@@ -262,6 +369,7 @@ def _compute_window_attribution(
             "taker_fee_usdt": round(taker_fee_usdt, 4),
         },
         "btc_period_return_pct": round(btc_cum_ret * 100.0, 3),
+        "beta_method": beta_method,
         "per_symbol_top5": top_syms,
     }
 
@@ -291,8 +399,8 @@ def compute_five_factor_pnl_attribution(
     conn.row_factory = sqlite3.Row
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        cum = _compute_window_attribution(conn, tables, start_dt=eff_cutoff, market_cache_dir=mc)
-        r24 = _compute_window_attribution(conn, tables, start_dt=now_dt - timedelta(hours=24), market_cache_dir=mc)
+        cum = _compute_window_attribution(conn, tables, start_dt=eff_cutoff, end_dt=now_dt, market_cache_dir=mc)
+        r24 = _compute_window_attribution(conn, tables, start_dt=now_dt - timedelta(hours=24), end_dt=now_dt, market_cache_dir=mc)
         return {
             "ok": True,
             "updated_at_utc": now_dt.isoformat(),

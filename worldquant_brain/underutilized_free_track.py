@@ -334,7 +334,7 @@ class UnderutilizedFreeTrackProducer:
             neut = _DEFAULT_NEUT_BY_REGION.get(reg, "SUBINDUSTRY")
             stage_name = "UNDERUTILIZED_FREE_D0" if dly == 0 else "UNDERUTILIZED_FREE_D1"
             track_hint = "EXPERT_USA_D0" if dly == 0 else "POWER_POOL"
-            theme_mult = 1.0 if dly == 0 else 3.0
+            theme_mult = (2.0 if reg == "USA" else 1.5) if dly == 0 else 3.0
 
             batch: list[dict[str, Any]] = []
             for d_off in range(len(ds_ids)):
@@ -375,7 +375,7 @@ class UnderutilizedFreeTrackProducer:
                         expr = tmpl.format(f1=f1_expr, f2=f2_expr)
                     else:
                         continue
-                    eff_decay = min(int(decay), 4) if dly == 0 else int(decay)
+                    eff_decay = min(int(decay), 6) if dly == 0 else int(decay)
                     ex_norm = " ".join(expr.strip().split())
                     sk = f"{reg}|{dly}|{ex_norm}"
                     if sk in self._seen_keys or ex_norm in local_seen:

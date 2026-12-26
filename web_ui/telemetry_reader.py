@@ -972,7 +972,15 @@ class TelemetryReaderMixin:
         notional = _safe_finite_float(
             hb.get("total_notional_usdt")
             if hb.get("total_notional_usdt") is not None
-            else ex_info.get("total_notional_usdt")
+            else (
+                hb.get("gross_notional_usdt")
+                if hb.get("gross_notional_usdt") is not None
+                else (
+                    ex_info.get("total_notional_usdt")
+                    if ex_info.get("total_notional_usdt") is not None
+                    else ex_info.get("gross_notional_usdt")
+                )
+            )
         )
         if notional is None:
             open_pos = ex_info.get("open_positions")
@@ -1618,15 +1626,6 @@ class TelemetryReaderMixin:
         except Exception as dr_exc:
             _logger.debug("get_crypto_portfolio_overview execution_drift read warning: %s", dr_exc)
 
-        hb_raw: dict[str, Any] = {}
-        try:
-            hb_p = dp / "crypto_bot_heartbeat.json"
-            if hb_p.is_file():
-                _hb_obj = json.loads(hb_p.read_text(encoding="utf-8", errors="ignore"))
-                if isinstance(_hb_obj, dict):
-                    hb_raw = _hb_obj
-        except Exception as _hb_exc:
-            _logger.debug("get_crypto_portfolio_overview heartbeat read warning: %s", _hb_exc)
         profiles = list(approved.get("profiles") or [])
         monitored_syms = {str(p.get("symbol") or "").upper().replace("/", "") for p in profiles if isinstance(p, dict)}
         ex_open_pos = list(((pnl_st.get("exchange") or {}).get("open_positions") or [])) if isinstance(pnl_st.get("exchange"), dict) else []

@@ -595,6 +595,32 @@ def lint_fastexpr(
             errors.append(f"FE23: expression ends with group unit value ({_fe23_reason})")
             rules.append("FE23")
 
+    if "ts_quantile(" in expr.lower():
+        for _tq_m in re.finditer(r"\bts_quantile\s*\(", expr, re.IGNORECASE):
+            _start = _tq_m.end()
+            _depth = 1
+            _cur = _start
+            _args: list[str] = []
+            _seg_start = _start
+            while _cur < len(expr) and _depth > 0:
+                _ch = expr[_cur]
+                if _ch == "(":
+                    _depth += 1
+                elif _ch == ")":
+                    _depth -= 1
+                    if _depth == 0:
+                        _args.append(expr[_seg_start:_cur].strip())
+                elif _ch == "," and _depth == 1:
+                    _args.append(expr[_seg_start:_cur].strip())
+                    _seg_start = _cur + 1
+                _cur += 1
+            if len(_args) >= 3:
+                _a3 = _args[2]
+                if "=" not in _a3 and re.match(r"^[+-]?\d+(?:\.\d+)?$", _a3):
+                    errors.append(f"FE24: ts_quantile positional arg 3 must be driver string, not numeric '{_a3}'")
+                    rules.append("FE24")
+                    break
+
     return {
         "ok": len(errors) == 0,
         "errors": errors,

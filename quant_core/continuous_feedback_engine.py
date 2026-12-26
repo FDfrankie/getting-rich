@@ -217,7 +217,7 @@ def run_brain_feedback_cycle(
     prev_corr_auc = _safe_float(prev_meta.get("corr_auc"), 0.0)
     prev_corr_ece = _safe_float(prev_meta.get("corr_ece"), 0.0) if prev_meta.get("corr_ece") is not None else 0.0
     corr_degraded = bool((prev_corr_auc > 0.0 and prev_corr_auc < 0.68) or prev_corr_ece > 0.12)
-    should_retrain = bool(total_rows >= 100 and (force_retrain or model_missing or corr_degraded or new_rows >= max(1, int(min_new_rows))))
+    should_retrain = bool(total_rows >= 100 and (force_retrain or model_missing or (corr_degraded and new_rows > 0) or new_rows >= max(1, int(min_new_rows))))
 
     retrained = False
     pass_saved = False
@@ -295,6 +295,7 @@ def run_brain_feedback_cycle(
         "pass_saved": pass_saved,
         "corr_saved": corr_saved,
         "calibrator_kind": calibrator_kind,
+        "train_error": train_error,
         "should_retrain": should_retrain,
         "total_rows": total_rows,
         "prev_rows": prev_rows,
@@ -575,13 +576,20 @@ def run_continuous_feedback_cycle(
 
                 _evq_p = st_dir / "ev_priority_queue.db"
                 _evq_pend = 0
+                _evq_usa_d0_pend = 0
                 if _evq_p.is_file():
                     _ec = _sq_evq.connect(f"file:{_evq_p.as_posix()}?mode=ro", uri=True, timeout=3.0)
                     try:
                         _evq_pend = int(_ec.execute("SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'PENDING'").fetchone()[0] or 0)
+                        _evq_usa_d0_pend = int(
+                            _ec.execute(
+                                "SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'PENDING' AND UPPER(COALESCE(region, '')) = 'USA' AND COALESCE(delay, 1) = 0"
+                            ).fetchone()[0]
+                            or 0
+                        )
                     finally:
                         _ec.close()
-                if _evq_pend < 20:
+                if _evq_pend < 20 or _evq_usa_d0_pend < 12:
                     _ws_res = run_whitespace_discovery(
                         vault_json=root / "data_persistence" / "qualified_alpha_formulas_vault.json",
                         seeds_json=root / "data_persistence" / "kb_runtime_seeds.json",
@@ -596,6 +604,7 @@ def run_continuous_feedback_cycle(
                         "ok": bool(_ws_res.get("ok", True)),
                         "skipped": False,
                         "evq_pending_before": _evq_pend,
+                        "evq_usa_d0_pending_before": _evq_usa_d0_pend,
                         "enqueued": int(_ws_res.get("enqueued") or 0),
                         "by_target": dict(_ws_res.get("by_target") or {}),
                     }
@@ -605,6 +614,7 @@ def run_continuous_feedback_cycle(
                         "skipped": True,
                         "reason": "EVQ_SUFFICIENT",
                         "evq_pending_before": _evq_pend,
+                        "evq_usa_d0_pending_before": _evq_usa_d0_pend,
                         "enqueued": 0,
                         "by_target": {},
                     }

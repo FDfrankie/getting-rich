@@ -200,7 +200,15 @@ def _persist_session_and_clear_biometrics(sess: requests.Session, state_dir: Pat
     st["last_auth_attempt_utc"] = None
     st["last_error"] = None
     st.pop("persona_url", None)
+    st.pop("persona_requested_at_utc", None)
+    st.pop("biometrics_set_at_utc", None)
     _write_json_atomic(auth_p, st)
+    rem_p = state_dir / "line_biometrics_reminder_state.json"
+    if rem_p.is_file():
+        rem_st = _load_json_safe(rem_p)
+        rem_st["reminded_for_current_expiry"] = False
+        rem_st["updated_at_utc"] = st["updated_at_utc"]
+        _write_json_atomic(rem_p, rem_st)
     _clear_stale_persona_notices(state_dir)
 
 

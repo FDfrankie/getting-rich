@@ -163,6 +163,7 @@ def test_tsmom_vol_normalized_brake_ignores_noise_and_brakes_shock() -> None:
 def test_multi_symbol_runner_dynamic_sleeve_no_double_vol_and_single_pos_corr(monkeypatch) -> None:
     monkeypatch.setenv("CRYPTO_TREND_SLEEVE_TESTNET_ENABLED", "true")
     monkeypatch.setenv("CRYPTO_TREND_SLEEVE_BUDGET_RATIO", "0.75")
+    monkeypatch.setattr("quant_core.continuous_feedback_engine.load_symbol_feedback_multiplier", lambda *a, **kw: 1.0)
     b_2 = allocate_trend_sleeve_risk_bucket(total_equity_usdt=4000.0, active_symbols=["ETH/USDT", "SUI/USDT"])
     assert abs(b_2["sleeve_symbol_caps_usdt"]["ETH/USDT"] - 1500.0) < 1e-3
     assert b_2["active_sleeve_count"] == 2

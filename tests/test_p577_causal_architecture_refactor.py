@@ -156,7 +156,8 @@ def test_p577_batch_packer_eiv_d0_guard_and_token_bucket(monkeypatch: pytest.Mon
     assert lim.snapshot()["current_spacing_sec"] >= 1.5
 
 
-def test_p577_crypto_decoupled_signal_covariance_rp_and_single_pos_exemption() -> None:
+def test_p577_crypto_decoupled_signal_covariance_rp_and_single_pos_exemption(monkeypatch) -> None:
+    monkeypatch.setattr("quant_core.continuous_feedback_engine.load_symbol_feedback_multiplier", lambda *a, **kw: 1.0)
     rng = np.random.default_rng(7)
     idx = pd.date_range("2026-01-01", periods=320, freq="4h", tz="UTC")
     rets = pd.Series(0.002 + 0.015 * rng.standard_normal(320), index=idx)
