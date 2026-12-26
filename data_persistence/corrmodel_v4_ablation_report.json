@@ -1,0 +1,1080 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-26T20:17:12.050541+00:00",
+  "live_model_modified": false,
+  "data_drift": {
+    "total_rows_scanned": 75718,
+    "corr_checked_rows": 1376,
+    "overall_pos_rate": 0.25,
+    "first_half_pos_rate": 0.2515,
+    "second_half_pos_rate": 0.2485
+  },
+  "validation_protocol": "4-fold expanding purged/embargoed walk-forward (embargo=15 rows), Platt calibration fit strictly on train",
+  "experiments": {
+    "EXP0_BASELINE_27F_LOGISTIC": {
+      "oof_4fold": {
+        "n": 826,
+        "pos_rate": 0.2724,
+        "auc": 0.5834,
+        "brier": 0.2171,
+        "ece": 0.1385,
+        "recall_at_fp5": 0.0711,
+        "actual_fp_rate": 0.0433,
+        "worst_rd_ece": 0.4676,
+        "by_region_delay": {
+          "ASI|D1": {
+            "n": 98,
+            "pos_rate": 0.0204,
+            "mean_pred": 0.0341,
+            "bias": 0.0137,
+            "auc": 0.651,
+            "brier": 0.022,
+            "ece": 0.0137
+          },
+          "CHN|D1": {
+            "n": 69,
+            "pos_rate": 0.029,
+            "mean_pred": 0.1064,
+            "bias": 0.0774,
+            "auc": 0.2052,
+            "brier": 0.0577,
+            "ece": 0.103
+          },
+          "EUR|D1": {
+            "n": 70,
+            "pos_rate": 0.0857,
+            "mean_pred": 0.0377,
+            "bias": -0.048,
+            "auc": 0.5078,
+            "brier": 0.0827,
+            "ece": 0.0727
+          },
+          "GBR|D1": {
+            "n": 38,
+            "pos_rate": 0.5263,
+            "mean_pred": 0.1311,
+            "bias": -0.3952,
+            "auc": 0.4181,
+            "brier": 0.4279,
+            "ece": 0.4676
+          },
+          "IND|D1": {
+            "n": 235,
+            "pos_rate": 0.2851,
+            "mean_pred": 0.1488,
+            "bias": -0.1363,
+            "auc": 0.3125,
+            "brier": 0.2518,
+            "ece": 0.2036
+          },
+          "USA|D1": {
+            "n": 306,
+            "pos_rate": 0.415,
+            "mean_pred": 0.3951,
+            "bias": -0.0199,
+            "auc": 0.4795,
+            "brier": 0.2976,
+            "ece": 0.1908
+          }
+        }
+      },
+      "fold_aucs": [
+        0.7174,
+        0.6313,
+        0.4187,
+        0.5091
+      ],
+      "tail_holdout": {
+        "n": 207,
+        "pos_rate": 0.0676,
+        "auc": 0.5091,
+        "brier": 0.0807,
+        "ece": 0.1153,
+        "recall_at_fp5": 0.1429,
+        "actual_fp_rate": 0.0,
+        "worst_rd_ece": 0.287
+      },
+      "tail_by_rd": {
+        "ASI|D1": {
+          "n": 29,
+          "pos_rate": 0.069,
+          "mean_pred": 0.0193,
+          "bias": -0.0497,
+          "auc": 0.8148,
+          "brier": 0.0661,
+          "ece": 0.0497
+        },
+        "CHN|D1": {
+          "n": 30,
+          "pos_rate": 0.0333,
+          "mean_pred": 0.0238,
+          "bias": -0.0096,
+          "auc": 0.9138,
+          "brier": 0.0324,
+          "ece": 0.0096
+        },
+        "EUR|D1": {
+          "n": 22,
+          "pos_rate": 0.1818,
+          "mean_pred": 0.0396,
+          "bias": -0.1422,
+          "auc": 0.6111,
+          "brier": 0.1681,
+          "ece": 0.1422
+        },
+        "IND|D1": {
+          "n": 71,
+          "pos_rate": 0.0845,
+          "mean_pred": 0.1427,
+          "bias": 0.0582,
+          "auc": 0.6179,
+          "brier": 0.0607,
+          "ece": 0.0604
+        },
+        "USA|D1": {
+          "n": 55,
+          "pos_rate": 0.0182,
+          "mean_pred": 0.3052,
+          "bias": 0.287,
+          "auc": 0.6481,
+          "brier": 0.1056,
+          "ece": 0.287
+        }
+      }
+    },
+    "EXP1_AST_SETTINGS_44F_LOGISTIC": {
+      "oof_4fold": {
+        "n": 826,
+        "pos_rate": 0.2724,
+        "auc": 0.5689,
+        "brier": 0.2499,
+        "ece": 0.2196,
+        "recall_at_fp5": 0.0844,
+        "actual_fp_rate": 0.0483,
+        "worst_rd_ece": 0.4812,
+        "by_region_delay": {
+          "ASI|D1": {
+            "n": 98,
+            "pos_rate": 0.0204,
+            "mean_pred": 0.1349,
+            "bias": 0.1145,
+            "auc": 0.651,
+            "brier": 0.0811,
+            "ece": 0.1424
+          },
+          "CHN|D1": {
+            "n": 69,
+            "pos_rate": 0.029,
+            "mean_pred": 0.1528,
+            "bias": 0.1238,
+            "auc": 0.306,
+            "brier": 0.0937,
+            "ece": 0.1467
+          },
+          "EUR|D1": {
+            "n": 70,
+            "pos_rate": 0.0857,
+            "mean_pred": 0.0484,
+            "bias": -0.0373,
+            "auc": 0.4609,
+            "brier": 0.0936,
+            "ece": 0.1035
+          },
+          "GBR|D1": {
+            "n": 38,
+            "pos_rate": 0.5263,
+            "mean_pred": 0.1574,
+            "bias": -0.3689,
+            "auc": 0.4153,
+            "brier": 0.4657,
+            "ece": 0.4812
+          },
+          "IND|D1": {
+            "n": 235,
+            "pos_rate": 0.2851,
+            "mean_pred": 0.2214,
+            "bias": -0.0637,
+            "auc": 0.377,
+            "brier": 0.2896,
+            "ece": 0.2686
+          },
+          "USA|D1": {
+            "n": 306,
+            "pos_rate": 0.415,
+            "mean_pred": 0.3515,
+            "bias": -0.0635,
+            "auc": 0.532,
+            "brier": 0.322,
+            "ece": 0.2742
+          }
+        }
+      },
+      "fold_aucs": [
+        0.6116,
+        0.6259,
+        0.3825,
+        0.5936
+      ],
+      "tail_holdout": {
+        "n": 207,
+        "pos_rate": 0.0676,
+        "auc": 0.5936,
+        "brier": 0.0855,
+        "ece": 0.1131,
+        "recall_at_fp5": 0.2143,
+        "actual_fp_rate": 0.0466,
+        "worst_rd_ece": 0.2907
+      },
+      "tail_by_rd": {
+        "ASI|D1": {
+          "n": 29,
+          "pos_rate": 0.069,
+          "mean_pred": 0.0229,
+          "bias": -0.046,
+          "auc": 0.8519,
+          "brier": 0.0643,
+          "ece": 0.0618
+        },
+        "CHN|D1": {
+          "n": 30,
+          "pos_rate": 0.0333,
+          "mean_pred": 0.0302,
+          "bias": -0.0031,
+          "auc": 0.931,
+          "brier": 0.0322,
+          "ece": 0.0275
+        },
+        "EUR|D1": {
+          "n": 22,
+          "pos_rate": 0.1818,
+          "mean_pred": 0.0446,
+          "bias": -0.1372,
+          "auc": 0.3889,
+          "brier": 0.1734,
+          "ece": 0.1607
+        },
+        "IND|D1": {
+          "n": 71,
+          "pos_rate": 0.0845,
+          "mean_pred": 0.1294,
+          "bias": 0.0448,
+          "auc": 0.7487,
+          "brier": 0.0533,
+          "ece": 0.0591
+        },
+        "USA|D1": {
+          "n": 55,
+          "pos_rate": 0.0182,
+          "mean_pred": 0.3089,
+          "bias": 0.2907,
+          "auc": 0.7593,
+          "brier": 0.1321,
+          "ece": 0.2907
+        }
+      }
+    },
+    "EXP2_EXPDECAY_JACCARD_58F_LOGISTIC": {
+      "oof_4fold": {
+        "n": 826,
+        "pos_rate": 0.2724,
+        "auc": 0.5735,
+        "brier": 0.2558,
+        "ece": 0.227,
+        "recall_at_fp5": 0.0844,
+        "actual_fp_rate": 0.0499,
+        "worst_rd_ece": 0.4433,
+        "by_region_delay": {
+          "ASI|D1": {
+            "n": 98,
+            "pos_rate": 0.0204,
+            "mean_pred": 0.203,
+            "bias": 0.1826,
+            "auc": 0.6354,
+            "brier": 0.1412,
+            "ece": 0.1932
+          },
+          "CHN|D1": {
+            "n": 69,
+            "pos_rate": 0.029,
+            "mean_pred": 0.2641,
+            "bias": 0.2351,
+            "auc": 0.4254,
+            "brier": 0.2011,
+            "ece": 0.2555
+          },
+          "EUR|D1": {
+            "n": 70,
+            "pos_rate": 0.0857,
+            "mean_pred": 0.0599,
+            "bias": -0.0258,
+            "auc": 0.388,
+            "brier": 0.1,
+            "ece": 0.1084
+          },
+          "GBR|D1": {
+            "n": 38,
+            "pos_rate": 0.5263,
+            "mean_pred": 0.1595,
+            "bias": -0.3668,
+            "auc": 0.4431,
+            "brier": 0.4499,
+            "ece": 0.4433
+          },
+          "IND|D1": {
+            "n": 235,
+            "pos_rate": 0.2851,
+            "mean_pred": 0.2017,
+            "bias": -0.0834,
+            "auc": 0.4809,
+            "brier": 0.2643,
+            "ece": 0.2621
+          },
+          "USA|D1": {
+            "n": 306,
+            "pos_rate": 0.415,
+            "mean_pred": 0.3174,
+            "bias": -0.0976,
+            "auc": 0.5674,
+            "brier": 0.3151,
+            "ece": 0.2676
+          }
+        }
+      },
+      "fold_aucs": [
+        0.4944,
+        0.6313,
+        0.5252,
+        0.564
+      ],
+      "tail_holdout": {
+        "n": 207,
+        "pos_rate": 0.0676,
+        "auc": 0.564,
+        "brier": 0.0813,
+        "ece": 0.1025,
+        "recall_at_fp5": 0.2143,
+        "actual_fp_rate": 0.0207,
+        "worst_rd_ece": 0.2254
+      },
+      "tail_by_rd": {
+        "ASI|D1": {
+          "n": 29,
+          "pos_rate": 0.069,
+          "mean_pred": 0.06,
+          "bias": -0.009,
+          "auc": 0.7963,
+          "brier": 0.065,
+          "ece": 0.0501
+        },
+        "CHN|D1": {
+          "n": 30,
+          "pos_rate": 0.0333,
+          "mean_pred": 0.0346,
+          "bias": 0.0012,
+          "auc": 0.931,
+          "brier": 0.0297,
+          "ece": 0.0189
+        },
+        "EUR|D1": {
+          "n": 22,
+          "pos_rate": 0.1818,
+          "mean_pred": 0.0546,
+          "bias": -0.1272,
+          "auc": 0.1667,
+          "brier": 0.1765,
+          "ece": 0.1385
+        },
+        "IND|D1": {
+          "n": 71,
+          "pos_rate": 0.0845,
+          "mean_pred": 0.165,
+          "bias": 0.0805,
+          "auc": 0.7205,
+          "brier": 0.0644,
+          "ece": 0.0928
+        },
+        "USA|D1": {
+          "n": 55,
+          "pos_rate": 0.0182,
+          "mean_pred": 0.2436,
+          "bias": 0.2254,
+          "auc": 0.6481,
+          "brier": 0.1019,
+          "ece": 0.2254
+        }
+      }
+    },
+    "EXP3_EB_PRIOR_59F_RECENCY_LOGISTIC": {
+      "oof_4fold": {
+        "n": 826,
+        "pos_rate": 0.2724,
+        "auc": 0.5834,
+        "brier": 0.2575,
+        "ece": 0.2321,
+        "recall_at_fp5": 0.0756,
+        "actual_fp_rate": 0.0499,
+        "worst_rd_ece": 0.4276,
+        "by_region_delay": {
+          "ASI|D1": {
+            "n": 98,
+            "pos_rate": 0.0204,
+            "mean_pred": 0.209,
+            "bias": 0.1886,
+            "auc": 0.5938,
+            "brier": 0.1605,
+            "ece": 0.2125
+          },
+          "CHN|D1": {
+            "n": 69,
+            "pos_rate": 0.029,
+            "mean_pred": 0.2787,
+            "bias": 0.2497,
+            "auc": 0.403,
+            "brier": 0.2289,
+            "ece": 0.2838
+          },
+          "EUR|D1": {
+            "n": 70,
+            "pos_rate": 0.0857,
+            "mean_pred": 0.0657,
+            "bias": -0.02,
+            "auc": 0.3932,
+            "brier": 0.1047,
+            "ece": 0.1121
+          },
+          "GBR|D1": {
+            "n": 38,
+            "pos_rate": 0.5263,
+            "mean_pred": 0.1633,
+            "bias": -0.363,
+            "auc": 0.4431,
+            "brier": 0.4505,
+            "ece": 0.4276
+          },
+          "IND|D1": {
+            "n": 235,
+            "pos_rate": 0.2851,
+            "mean_pred": 0.2076,
+            "bias": -0.0775,
+            "auc": 0.5219,
+            "brier": 0.2562,
+            "ece": 0.2427
+          },
+          "USA|D1": {
+            "n": 306,
+            "pos_rate": 0.415,
+            "mean_pred": 0.3041,
+            "bias": -0.1109,
+            "auc": 0.5748,
+            "brier": 0.3123,
+            "ece": 0.2626
+          }
+        }
+      },
+      "fold_aucs": [
+        0.4679,
+        0.6333,
+        0.5478,
+        0.567
+      ],
+      "tail_holdout": {
+        "n": 207,
+        "pos_rate": 0.0676,
+        "auc": 0.567,
+        "brier": 0.0748,
+        "ece": 0.0988,
+        "recall_at_fp5": 0.2143,
+        "actual_fp_rate": 0.0104,
+        "worst_rd_ece": 0.1825
+      },
+      "tail_by_rd": {
+        "ASI|D1": {
+          "n": 29,
+          "pos_rate": 0.069,
+          "mean_pred": 0.0245,
+          "bias": -0.0444,
+          "auc": 0.7963,
+          "brier": 0.0658,
+          "ece": 0.062
+        },
+        "CHN|D1": {
+          "n": 30,
+          "pos_rate": 0.0333,
+          "mean_pred": 0.0141,
+          "bias": -0.0192,
+          "auc": 0.8966,
+          "brier": 0.0316,
+          "ece": 0.0192
+        },
+        "EUR|D1": {
+          "n": 22,
+          "pos_rate": 0.1818,
+          "mean_pred": 0.05,
+          "bias": -0.1318,
+          "auc": 0.1806,
+          "brier": 0.1764,
+          "ece": 0.1318
+        },
+        "IND|D1": {
+          "n": 71,
+          "pos_rate": 0.0845,
+          "mean_pred": 0.163,
+          "bias": 0.0785,
+          "auc": 0.7205,
+          "brier": 0.0636,
+          "ece": 0.1006
+        },
+        "USA|D1": {
+          "n": 55,
+          "pos_rate": 0.0182,
+          "mean_pred": 0.2007,
+          "bias": 0.1825,
+          "auc": 0.5926,
+          "brier": 0.0771,
+          "ece": 0.1825
+        }
+      }
+    },
+    "EXP4A_BEST_HGB": {
+      "oof_4fold": {
+        "n": 826,
+        "pos_rate": 0.2724,
+        "auc": 0.6795,
+        "brier": 0.1998,
+        "ece": 0.1232,
+        "recall_at_fp5": 0.1644,
+        "actual_fp_rate": 0.0433,
+        "worst_rd_ece": 0.4507,
+        "by_region_delay": {
+          "ASI|D1": {
+            "n": 98,
+            "pos_rate": 0.0204,
+            "mean_pred": 0.0319,
+            "bias": 0.0115,
+            "auc": 0.3542,
+            "brier": 0.0233,
+            "ece": 0.0283
+          },
+          "CHN|D1": {
+            "n": 69,
+            "pos_rate": 0.029,
+            "mean_pred": 0.2456,
+            "bias": 0.2166,
+            "auc": 0.1903,
+            "brier": 0.1638,
+            "ece": 0.2643
+          },
+          "EUR|D1": {
+            "n": 70,
+            "pos_rate": 0.0857,
+            "mean_pred": 0.0382,
+            "bias": -0.0476,
+            "auc": 0.4505,
+            "brier": 0.0972,
+            "ece": 0.1083
+          },
+          "GBR|D1": {
+            "n": 38,
+            "pos_rate": 0.5263,
+            "mean_pred": 0.2302,
+            "bias": -0.2961,
+            "auc": 0.3556,
+            "brier": 0.4151,
+            "ece": 0.4507
+          },
+          "IND|D1": {
+            "n": 235,
+            "pos_rate": 0.2851,
+            "mean_pred": 0.3233,
+            "bias": 0.0382,
+            "auc": 0.8105,
+            "brier": 0.1462,
+            "ece": 0.1636
+          },
+          "USA|D1": {
+            "n": 306,
+            "pos_rate": 0.415,
+            "mean_pred": 0.337,
+            "bias": -0.0781,
+            "auc": 0.538,
+            "brier": 0.3042,
+            "ece": 0.2343
+          }
+        }
+      },
+      "fold_aucs": [
+        0.56,
+        0.7149,
+        0.7654,
+        0.4576
+      ],
+      "tail_holdout": {
+        "n": 207,
+        "pos_rate": 0.0676,
+        "auc": 0.4576,
+        "brier": 0.0747,
+        "ece": 0.0952,
+        "recall_at_fp5": 0.1429,
+        "actual_fp_rate": 0.0,
+        "worst_rd_ece": 0.1765
+      },
+      "tail_by_rd": {
+        "ASI|D1": {
+          "n": 29,
+          "pos_rate": 0.069,
+          "mean_pred": 0.007,
+          "bias": -0.062,
+          "auc": 0.3704,
+          "brier": 0.0682,
+          "ece": 0.062
+        },
+        "CHN|D1": {
+          "n": 30,
+          "pos_rate": 0.0333,
+          "mean_pred": 0.0041,
+          "bias": -0.0293,
+          "auc": 0.7069,
+          "brier": 0.0331,
+          "ece": 0.0293
+        },
+        "EUR|D1": {
+          "n": 22,
+          "pos_rate": 0.1818,
+          "mean_pred": 0.0081,
+          "bias": -0.1737,
+          "auc": 0.625,
+          "brier": 0.1784,
+          "ece": 0.1737
+        },
+        "IND|D1": {
+          "n": 71,
+          "pos_rate": 0.0845,
+          "mean_pred": 0.1579,
+          "bias": 0.0734,
+          "auc": 0.5333,
+          "brier": 0.0737,
+          "ece": 0.0739
+        },
+        "USA|D1": {
+          "n": 55,
+          "pos_rate": 0.0182,
+          "mean_pred": 0.1947,
+          "bias": 0.1765,
+          "auc": 0.2778,
+          "brier": 0.0606,
+          "ece": 0.1765
+        }
+      }
+    },
+    "EXP4B_BEST_LGBM": {
+      "oof_4fold": {
+        "n": 826,
+        "pos_rate": 0.2724,
+        "auc": 0.6858,
+        "brier": 0.1965,
+        "ece": 0.1588,
+        "recall_at_fp5": 0.1822,
+        "actual_fp_rate": 0.0466,
+        "worst_rd_ece": 0.426,
+        "by_region_delay": {
+          "ASI|D1": {
+            "n": 98,
+            "pos_rate": 0.0204,
+            "mean_pred": 0.023,
+            "bias": 0.0026,
+            "auc": 0.401,
+            "brier": 0.0217,
+            "ece": 0.0102
+          },
+          "CHN|D1": {
+            "n": 69,
+            "pos_rate": 0.029,
+            "mean_pred": 0.2094,
+            "bias": 0.1804,
+            "auc": 0.1716,
+            "brier": 0.1258,
+            "ece": 0.2283
+          },
+          "EUR|D1": {
+            "n": 70,
+            "pos_rate": 0.0857,
+            "mean_pred": 0.0314,
+            "bias": -0.0544,
+            "auc": 0.5195,
+            "brier": 0.0918,
+            "ece": 0.1012
+          },
+          "GBR|D1": {
+            "n": 38,
+            "pos_rate": 0.5263,
+            "mean_pred": 0.214,
+            "bias": -0.3124,
+            "auc": 0.4569,
+            "brier": 0.4166,
+            "ece": 0.426
+          },
+          "IND|D1": {
+            "n": 235,
+            "pos_rate": 0.2851,
+            "mean_pred": 0.3313,
+            "bias": 0.0462,
+            "auc": 0.8324,
+            "brier": 0.1505,
+            "ece": 0.2021
+          },
+          "USA|D1": {
+            "n": 306,
+            "pos_rate": 0.415,
+            "mean_pred": 0.3443,
+            "bias": -0.0708,
+            "auc": 0.5544,
+            "brier": 0.3008,
+            "ece": 0.2265
+          }
+        }
+      },
+      "fold_aucs": [
+        0.5826,
+        0.7166,
+        0.7582,
+        0.4678
+      ],
+      "tail_holdout": {
+        "n": 207,
+        "pos_rate": 0.0676,
+        "auc": 0.4678,
+        "brier": 0.0708,
+        "ece": 0.0985,
+        "recall_at_fp5": 0.1429,
+        "actual_fp_rate": 0.0,
+        "worst_rd_ece": 0.1761
+      },
+      "tail_by_rd": {
+        "ASI|D1": {
+          "n": 29,
+          "pos_rate": 0.069,
+          "mean_pred": 0.007,
+          "bias": -0.0619,
+          "auc": 0.3148,
+          "brier": 0.0681,
+          "ece": 0.0619
+        },
+        "CHN|D1": {
+          "n": 30,
+          "pos_rate": 0.0333,
+          "mean_pred": 0.0052,
+          "bias": -0.0281,
+          "auc": 0.4138,
+          "brier": 0.0331,
+          "ece": 0.0281
+        },
+        "EUR|D1": {
+          "n": 22,
+          "pos_rate": 0.1818,
+          "mean_pred": 0.0088,
+          "bias": -0.173,
+          "auc": 0.6875,
+          "brier": 0.1777,
+          "ece": 0.173
+        },
+        "IND|D1": {
+          "n": 71,
+          "pos_rate": 0.0845,
+          "mean_pred": 0.1414,
+          "bias": 0.0569,
+          "auc": 0.5564,
+          "brier": 0.0645,
+          "ece": 0.0733
+        },
+        "USA|D1": {
+          "n": 55,
+          "pos_rate": 0.0182,
+          "mean_pred": 0.1942,
+          "bias": 0.1761,
+          "auc": 0.3519,
+          "brier": 0.0582,
+          "ece": 0.1761
+        }
+      }
+    },
+    "EXP4C_BEST_XGB": {
+      "oof_4fold": {
+        "n": 826,
+        "pos_rate": 0.2724,
+        "auc": 0.7093,
+        "brier": 0.1894,
+        "ece": 0.118,
+        "recall_at_fp5": 0.1956,
+        "actual_fp_rate": 0.0433,
+        "worst_rd_ece": 0.4242,
+        "by_region_delay": {
+          "ASI|D1": {
+            "n": 98,
+            "pos_rate": 0.0204,
+            "mean_pred": 0.0319,
+            "bias": 0.0115,
+            "auc": 0.5755,
+            "brier": 0.0233,
+            "ece": 0.0328
+          },
+          "CHN|D1": {
+            "n": 69,
+            "pos_rate": 0.029,
+            "mean_pred": 0.1384,
+            "bias": 0.1094,
+            "auc": 0.2761,
+            "brier": 0.0705,
+            "ece": 0.1533
+          },
+          "EUR|D1": {
+            "n": 70,
+            "pos_rate": 0.0857,
+            "mean_pred": 0.0237,
+            "bias": -0.062,
+            "auc": 0.4232,
+            "brier": 0.0876,
+            "ece": 0.0908
+          },
+          "GBR|D1": {
+            "n": 38,
+            "pos_rate": 0.5263,
+            "mean_pred": 0.1946,
+            "bias": -0.3317,
+            "auc": 0.4764,
+            "brier": 0.4254,
+            "ece": 0.4242
+          },
+          "IND|D1": {
+            "n": 235,
+            "pos_rate": 0.2851,
+            "mean_pred": 0.3067,
+            "bias": 0.0216,
+            "auc": 0.8047,
+            "brier": 0.1631,
+            "ece": 0.1999
+          },
+          "USA|D1": {
+            "n": 306,
+            "pos_rate": 0.415,
+            "mean_pred": 0.345,
+            "bias": -0.07,
+            "auc": 0.5909,
+            "brier": 0.2842,
+            "ece": 0.2088
+          }
+        }
+      },
+      "fold_aucs": [
+        0.6336,
+        0.7175,
+        0.7516,
+        0.4983
+      ],
+      "tail_holdout": {
+        "n": 207,
+        "pos_rate": 0.0676,
+        "auc": 0.4983,
+        "brier": 0.0683,
+        "ece": 0.0819,
+        "recall_at_fp5": 0.1429,
+        "actual_fp_rate": 0.0,
+        "worst_rd_ece": 0.1738
+      },
+      "tail_by_rd": {
+        "ASI|D1": {
+          "n": 29,
+          "pos_rate": 0.069,
+          "mean_pred": 0.007,
+          "bias": -0.062,
+          "auc": 0.8241,
+          "brier": 0.0679,
+          "ece": 0.062
+        },
+        "CHN|D1": {
+          "n": 30,
+          "pos_rate": 0.0333,
+          "mean_pred": 0.0075,
+          "bias": -0.0259,
+          "auc": 0.9655,
+          "brier": 0.0328,
+          "ece": 0.0259
+        },
+        "EUR|D1": {
+          "n": 22,
+          "pos_rate": 0.1818,
+          "mean_pred": 0.008,
+          "bias": -0.1738,
+          "auc": 0.7083,
+          "brier": 0.1787,
+          "ece": 0.1738
+        },
+        "IND|D1": {
+          "n": 71,
+          "pos_rate": 0.0845,
+          "mean_pred": 0.137,
+          "bias": 0.0525,
+          "auc": 0.5769,
+          "brier": 0.0641,
+          "ece": 0.0581
+        },
+        "USA|D1": {
+          "n": 55,
+          "pos_rate": 0.0182,
+          "mean_pred": 0.1652,
+          "bias": 0.147,
+          "auc": 0.2778,
+          "brier": 0.049,
+          "ece": 0.147
+        }
+      }
+    },
+    "EXP4D_ENSEMBLE_LGBM_LOGIT": {
+      "oof_4fold": {
+        "n": 826,
+        "pos_rate": 0.2724,
+        "auc": 0.6343,
+        "brier": 0.2264,
+        "ece": 0.1919,
+        "recall_at_fp5": 0.1244,
+        "actual_fp_rate": 0.0449,
+        "worst_rd_ece": 0.4658,
+        "by_region_delay": {
+          "ASI|D1": {
+            "n": 98,
+            "pos_rate": 0.0204,
+            "mean_pred": 0.1271,
+            "bias": 0.1067,
+            "auc": 0.5938,
+            "brier": 0.0755,
+            "ece": 0.1371
+          },
+          "CHN|D1": {
+            "n": 69,
+            "pos_rate": 0.029,
+            "mean_pred": 0.2596,
+            "bias": 0.2306,
+            "auc": 0.3731,
+            "brier": 0.1951,
+            "ece": 0.2775
+          },
+          "EUR|D1": {
+            "n": 70,
+            "pos_rate": 0.0857,
+            "mean_pred": 0.0445,
+            "bias": -0.0412,
+            "auc": 0.4427,
+            "brier": 0.0983,
+            "ece": 0.1151
+          },
+          "GBR|D1": {
+            "n": 38,
+            "pos_rate": 0.5263,
+            "mean_pred": 0.1913,
+            "bias": -0.335,
+            "auc": 0.4458,
+            "brier": 0.4384,
+            "ece": 0.4658
+          },
+          "IND|D1": {
+            "n": 235,
+            "pos_rate": 0.2851,
+            "mean_pred": 0.2442,
+            "bias": -0.0409,
+            "auc": 0.662,
+            "brier": 0.2037,
+            "ece": 0.1765
+          },
+          "USA|D1": {
+            "n": 306,
+            "pos_rate": 0.415,
+            "mean_pred": 0.3201,
+            "bias": -0.0949,
+            "auc": 0.5589,
+            "brier": 0.3059,
+            "ece": 0.245
+          }
+        }
+      },
+      "fold_aucs": [
+        0.5014,
+        0.7259,
+        0.6023,
+        0.5266
+      ],
+      "tail_holdout": {
+        "n": 207,
+        "pos_rate": 0.0676,
+        "auc": 0.5266,
+        "brier": 0.0687,
+        "ece": 0.0861,
+        "recall_at_fp5": 0.2143,
+        "actual_fp_rate": 0.0207,
+        "worst_rd_ece": 0.1673
+      },
+      "tail_by_rd": {
+        "ASI|D1": {
+          "n": 29,
+          "pos_rate": 0.069,
+          "mean_pred": 0.0099,
+          "bias": -0.059,
+          "auc": 0.7963,
+          "brier": 0.0676,
+          "ece": 0.059
+        },
+        "CHN|D1": {
+          "n": 30,
+          "pos_rate": 0.0333,
+          "mean_pred": 0.006,
+          "bias": -0.0274,
+          "auc": 0.8966,
+          "brier": 0.0327,
+          "ece": 0.0274
+        },
+        "EUR|D1": {
+          "n": 22,
+          "pos_rate": 0.1818,
+          "mean_pred": 0.0175,
+          "bias": -0.1643,
+          "auc": 0.3056,
+          "brier": 0.1779,
+          "ece": 0.1643
+        },
+        "IND|D1": {
+          "n": 71,
+          "pos_rate": 0.0845,
+          "mean_pred": 0.1405,
+          "bias": 0.056,
+          "auc": 0.6795,
+          "brier": 0.0579,
+          "ece": 0.0735
+        },
+        "USA|D1": {
+          "n": 55,
+          "pos_rate": 0.0182,
+          "mean_pred": 0.1855,
+          "bias": 0.1673,
+          "auc": 0.5185,
+          "brier": 0.0592,
+          "ece": 0.1673
+        }
+      }
+    }
+  },
+  "upgrade_candidates_beating_baseline_all_metrics": [
+    [
+      "EXP4A_BEST_HGB",
+      0.0961,
+      -0.0173,
+      -0.0153,
+      0.0933
+    ],
+    [
+      "EXP4C_BEST_XGB",
+      0.1259,
+      -0.0277,
+      -0.0205,
+      0.1245
+    ]
+  ],
+  "verdict": "PROPOSE_UPGRADE:EXP4A_BEST_HGB"
+}

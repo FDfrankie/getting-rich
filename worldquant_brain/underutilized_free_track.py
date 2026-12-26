@@ -53,6 +53,19 @@ _BANNED_FREE_REGION_DATASETS: frozenset[tuple[str, str]] = frozenset({
     ("IND", "pv70"),
     ("JPN", "pv70"),
 })
+_BANNED_FREE_USA_D0_DATASETS: frozenset[str] = frozenset({
+    "ai_news_scores",
+    "social_sent_score",
+    "acquisition_model",
+    "other545",
+    "model68",
+    "forward_beta_risk",
+    "event_sentiment_signals",
+    "model267",
+    "news_sentiment_nlp",
+    "news_sentiment_transfer",
+})
+_USA_D0_NEUT_ROTATION: tuple[str, ...] = ("CROWDING", "FAST", "INDUSTRY", "REVERSION_AND_MOMENTUM")
 _BANNED_FREE_FIELD_SUBSTRINGS: tuple[str, ...] = (
     "_relation",
     "relationship_type",
@@ -61,19 +74,19 @@ _BANNED_FREE_FIELD_SUBSTRINGS: tuple[str, ...] = (
 )
 
 _TEMPLATES_D0_MATRIX: tuple[tuple[str, int], ...] = (
-    ("group_rank(ts_zscore(ts_backfill({f}, 20), 10), subindustry)", 2),
-    ("group_rank(ts_rank(ts_backfill({f}, 20), 20), industry)", 3),
-    ("winsorize(group_zscore(ts_backfill({f}, 20), subindustry), std=3.0)", 2),
-    ("group_neutralize(ts_delta(ts_backfill({f}, 20), 5), industry)", 2),
-    ("hump(group_rank(ts_backfill({f}, 20), subindustry), hump=0.005)", 2),
-    ("group_rank(-ts_zscore(ts_backfill({f}, 20), 10), subindustry)", 2),
-    ("group_neutralize(winsorize(ts_zscore(ts_backfill({f}, 20), 15), std=3.0), subindustry)", 3),
-    ("group_rank(ts_delta(ts_backfill({f}, 20), 3), industry)", 2),
+    ("winsorize(zscore(ts_rank(ts_backfill({f}, 20), 20)), std=3.0)", 2),
+    ("winsorize(group_rank(ts_decay_linear(ts_backfill({f}, 20), 4), industry), std=3.0)", 2),
+    ("hump(winsorize(zscore(ts_rank(ts_backfill({f}, 20), 40)), std=3.0), hump=0.003)", 3),
+    ("winsorize(zscore(ts_decay_linear(ts_rank(ts_backfill({f}, 20), 15), 4)), std=3.0)", 1),
+    ("winsorize(group_rank(ts_rank(ts_backfill({f}, 20), 30), industry), std=3.0)", 2),
+    ("winsorize(zscore(-ts_rank(ts_backfill({f}, 20), 20)), std=3.0)", 2),
+    ("quantile(group_rank(ts_decay_linear(ts_backfill({f}, 20), 5), industry), driver=gaussian)", 2),
+    ("group_neutralize(winsorize(zscore(ts_delta(ts_backfill({f}, 20), 5)), std=3.0), industry)", 3),
 )
 
 _TEMPLATES_D0_PAIR: tuple[tuple[str, int], ...] = (
-    ("group_rank(ts_zscore(ts_backfill({f1}, 20), 10) + ts_zscore(ts_backfill({f2}, 20), 10), subindustry)", 2),
-    ("group_rank(ts_rank(ts_backfill({f1}, 20), 20) - ts_rank(ts_backfill({f2}, 20), 20), industry)", 3),
+    ("winsorize(zscore(add(rank(ts_rank(ts_backfill({f1}, 20), 20)), rank(ts_rank(ts_backfill({f2}, 20), 20)))), std=3.0)", 2),
+    ("winsorize(group_rank(subtract(ts_rank(ts_backfill({f1}, 20), 20), ts_rank(ts_backfill({f2}, 20), 20)), industry), std=3.0)", 3),
 )
 
 _TEMPLATES_MATRIX: tuple[tuple[str, int], ...] = (
@@ -318,7 +331,11 @@ class UnderutilizedFreeTrackProducer:
             if not cached_fields:
                 continue
             ds_ids = sorted(
-                (did for did in ds_map.keys() if (reg, str(did).strip().lower()) not in _BANNED_FREE_REGION_DATASETS),
+                (
+                    did for did in ds_map.keys()
+                    if (reg, str(did).strip().lower()) not in _BANNED_FREE_REGION_DATASETS
+                    and not (reg == "USA" and int(dly) == 0 and str(did).strip().lower() in _BANNED_FREE_USA_D0_DATASETS)
+                ),
                 key=lambda did: (
                     0 if any(isinstance(x, Mapping) and bool(x.get("recommended_jan27")) for x in (ds_map.get(did) or [])) else 1,
                     -len(ds_map.get(did) or []),
@@ -380,14 +397,19 @@ class UnderutilizedFreeTrackProducer:
                     sk = f"{reg}|{dly}|{ex_norm}"
                     if sk in self._seen_keys or ex_norm in local_seen:
                         continue
+                    eff_neut = (
+                        _USA_D0_NEUT_ROTATION[(len(batch) + d_off) % len(_USA_D0_NEUT_ROTATION)]
+                        if (reg == "USA" and int(dly) == 0)
+                        else neut
+                    )
                     sett = {
                         "instrumentType": "EQUITY",
                         "region": reg,
                         "universe": univ,
                         "delay": int(dly),
                         "decay": int(eff_decay),
-                        "neutralization": neut,
-                        "truncation": 0.05,
+                        "neutralization": eff_neut,
+                        "truncation": 0.04 if (reg == "USA" and int(dly) == 0) else 0.05,
                         "pasteurization": "ON",
                         "unitHandling": "VERIFY",
                         "nanHandling": "ON",

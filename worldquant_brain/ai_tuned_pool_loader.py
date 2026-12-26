@@ -958,6 +958,16 @@ def load_ai_tuned_pool_batch(
                 _job_copy["surrogate_corr_risk"] = round(_sur_corr, 4)
                 _fd_sm = compute_freshness_decay(fresh_tier[0])
                 _egw_sm = 3.0 if (_j_reg == "USA" and _j_dly == 0) else (1.8 if _j_reg in _UNCOVERED_PYRAMID_REGIONS else 1.0)
+                if _j_reg == "USA" and _j_dly == 0:
+                    _d0_dead_ds = {
+                        "ai_news_scores", "social_sent_score", "acquisition_model", "other545", "model68",
+                        "forward_beta_risk", "event_sentiment_signals", "model267", "news_sentiment_nlp", "news_sentiment_transfer",
+                    }
+                    _j_neut_u = str(sett.get("neutralization") or "").strip().upper()
+                    if _j_neut_u in ("CROWDING", "FAST", "REVERSION_AND_MOMENTUM"):
+                        _egw_sm *= 1.15
+                    if _j_ds.strip().lower() in _d0_dead_ds:
+                        _egw_sm *= 0.55
                 _job_copy["ev_score"] = compute_eiv_priority_score(_sur_pass, _sur_corr, _fd_sm, _egw_sm)
                 if prefer_quick_only:
                     _js = dict(_job_copy.get("settings") or {})

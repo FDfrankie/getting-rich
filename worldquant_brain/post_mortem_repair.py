@@ -202,15 +202,27 @@ def build_failure_repair_mutations(
             _m_dlin = re.match(r"^\s*ts_decay_linear\s*\((.+),\s*\d+\s*\)\s*$", expr, flags=re.IGNORECASE | re.DOTALL)
             if _m_dlin and any(k in _m_dlin.group(1).lower() for k in ("ts_", "vector_neut", "group_rank", "group_neutralize")):
                 _ds_inner = _m_dlin.group(1).strip()
-            for _d0_neut, _d0_dec in (("SUBINDUSTRY", 2), ("CROWDING", 1), ("REVERSION_AND_MOMENTUM", 2)):
-                if _d0_neut == orig_neut and _d0_dec == 2:
-                    continue
-                _sd0 = dict(base_s)
-                _sd0["neutralization"] = _pick_supported_neutralization(reg, (_d0_neut, "SUBINDUSTRY", "CROWDING"))
-                _sd0["decay"] = _d0_dec
-                _sd0["truncation"] = 0.05
-                muts.append(("FIX_D0_DESMOOTH_FAST_REACTION", _ds_inner, _sd0))
-                break
+            _d0_fast_neut = _pick_supported_neutralization(reg, ("CROWDING", "FAST", "REVERSION_AND_MOMENTUM", "INDUSTRY"), exclude=orig_neut)
+            _sd0 = dict(base_s)
+            _sd0["neutralization"] = _d0_fast_neut
+            _sd0["decay"] = 2
+            _sd0["truncation"] = 0.04
+            muts.append(("FIX_D0_DESMOOTH_FAST_REACTION", _ds_inner, _sd0))
+            if not has_semicolon and _heavy_cnt < 5:
+                _so_neut = _pick_supported_neutralization(reg, ("FAST", "CROWDING", "REVERSION_AND_MOMENTUM", "INDUSTRY"), exclude=_d0_fast_neut)
+                _sd0_o = dict(base_s)
+                _sd0_o["neutralization"] = _so_neut
+                _sd0_o["decay"] = 3
+                _sd0_o["truncation"] = 0.04
+                _so_expr = expr if _has_wrapper(expr, "vector_neut") else f"winsorize(zscore(vector_neut({expr}, rank(returns))), std=3.0)"
+                muts.append(("FIX_D0_SHARPE_ZSCORE_ORTHO", _so_expr, _sd0_o))
+            if "LOW_SUB_UNIVERSE_SHARPE" in codes_u:
+                _sd0_su = dict(base_s)
+                _sd0_su["neutralization"] = _pick_supported_neutralization(reg, ("CROWDING", "INDUSTRY", "FAST", "SECTOR"), exclude=orig_neut)
+                _sd0_su["truncation"] = 0.03
+                _sd0_su["decay"] = 3
+                _su_expr = expr if (has_semicolon or _has_wrapper(expr, "winsorize")) else f"winsorize({expr}, std=2.5)"
+                muts.append(("FIX_D0_SUBUNIV_ROBUST", _su_expr, _sd0_su))
         if not has_semicolon and not slow_has_tvr and _heavy_op_count(slow_expr) < 5:
             slow_expr = f"winsorize(zscore(ts_decay_linear({slow_expr}, 10)), std=3.0)"
         muts.append(("FIX_LADDER_DUAL_HORIZON", slow_expr, s5))
@@ -335,6 +347,14 @@ def run_post_mortem_auto_repair(
                 except ValueError:
                     sett = {}
                 _row_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+                _row_reg_u = str(sett.get("region") or "").strip().upper()
+                _ds_lo = str(ds_id or sett.get("dataset_id") or "").strip().lower()
+                _d0_dead = {
+                    "ai_news_scores", "social_sent_score", "acquisition_model", "other545", "model68",
+                    "forward_beta_risk", "event_sentiment_signals", "model267", "news_sentiment_nlp", "news_sentiment_transfer",
+                }
+                if _row_reg_u == "USA" and _row_dly == 0 and _ds_lo in _d0_dead:
+                    continue
                 _max_tv = 0.95 if _row_dly == 0 else 0.75
                 if float(sh_v or 0.0) > 8.0 or float(tv_v or 0.0) > _max_tv:
                     continue
@@ -347,7 +367,6 @@ def run_post_mortem_auto_repair(
                     )
                     if code in _rsn_u
                 ]
-                _row_reg_u = str(sett.get("region") or "").strip().upper()
                 if _row_reg_u == "USA" and _row_dly == 0 and float(sh_v or 0.0) >= 1.65 and "LOW_SHARPE" in _rsn_u and "LOW_SHARPE" not in codes:
                     codes.append("LOW_SHARPE")
                 if codes:

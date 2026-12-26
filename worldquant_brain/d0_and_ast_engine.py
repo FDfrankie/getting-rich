@@ -428,6 +428,12 @@ def generate_usa_d0_candidates(limit: int = 18) -> List[Dict[str, Any]]:
         ("fundamental", "fnd_d0", "group_rank(vector_neut(ts_zscore(divide(ts_backfill(operating_income, 60), add(abs(ts_backfill(assets, 60)), 1.0)), 21), rank(ts_std_dev(returns, 20))), industry)", "CROWDING", 2),
         ("fundamental", "fnd_d0", "group_neutralize(vector_neut(rank(divide(subtract(ts_backfill(ebitda, 60), ts_backfill(debt, 60)), add(abs(ts_backfill(assets, 60)), 1.0))), rank(adv20)), subindustry)", "REVERSION_AND_MOMENTUM", 3),
         ("fundamental", "fnd_d0", "group_rank(vector_neut(ts_delta(divide(ts_backfill(sales, 60), add(abs(ts_backfill(assets, 60)), 1.0)), 21), rank(cap)), industry)", "SUBINDUSTRY", 2),
+        ("pv", "pv20_x_pv1", "winsorize(zscore(vector_neut(add(rank(ts_rank(eps_projection_8_0, 60)), -0.5 * rank(divide(subtract(close, vwap), add(vwap, 0.0001)))), rank(returns))), std=3.0)", "CROWDING", 2),
+        ("pv", "pv173", "winsorize(zscore(vector_neut(ts_decay_linear(ts_rank(vec_avg(pv173_zscores_mt5yzspreadzscore60dsbst), 60), 5), rank(returns))), std=3.0)", "CROWDING", 2),
+        ("fundamental", "pv20_x_fundamental2", "group_rank(add(rank(eps_projection_8_0), rank(divide(ts_backfill(deferred_tax_assets_net_value, 60), add(abs(cap), 1.0)))), industry)", "CROWDING", 3),
+        ("fundamental", "fundamental2_x_pv1", "vector_neut(group_neutralize(add(rank(divide(ts_backfill(deferred_tax_assets_net_value, 60), add(abs(cap), 1.0))), -0.5 * rank(divide(ts_delta(close, 3), add(ts_std_dev(close, 15), 0.0001)))), industry), rank(returns))", "FAST", 2),
+        ("fundamental", "fundamental6", "winsorize(zscore(vector_neut(ts_rank(divide(ts_backfill(fnd6_cogs, 60), add(multiply(abs(ts_backfill(fnd6_csho, 60)), close), 1.0)), 63), rank(returns))), std=3.0)", "REVERSION_AND_MOMENTUM", 3),
+        ("fundamental", "fundamental_core", "winsorize(zscore(vector_neut(ts_rank(divide(ts_backfill(sales, 60), add(abs(ts_backfill(assets, 60)), 1.0)), 63), rank(returns))), std=3.0)", "FAST", 4),
     ]
     by_theme: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for idx, (theme, dataset_id, expr, neut, decay) in enumerate(templates):
