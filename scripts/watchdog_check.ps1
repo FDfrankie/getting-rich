@@ -105,6 +105,25 @@ function Resolve-QuantPython {
     return "python"
 }
 
+function Get-LatestEstResetUtc {
+    param(
+        [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow
+    )
+    try {
+        $nyTz = [System.TimeZoneInfo]::FindSystemTimeZoneById("Eastern Standard Time")
+    } catch {
+        $nyTz = [System.TimeZoneInfo]::CreateCustomTimeZone("EST", [TimeSpan]::FromHours(-5), "EST", "EST")
+    }
+    $nowNy = [System.TimeZoneInfo]::ConvertTime($NowUtc, $nyTz)
+    $resetNy = $nowNy.Date.AddMinutes(5)
+    if ($nowNy.TimeOfDay -lt [TimeSpan]::FromMinutes(5)) {
+        $resetNy = $nowNy.Date.AddDays(-1).AddMinutes(5)
+    }
+    $resetOffset = $nyTz.GetUtcOffset($resetNy)
+    $resetDto = [DateTimeOffset]::new($resetNy, $resetOffset)
+    return $resetDto.ToUniversalTime()
+}
+
 function Test-BrainAuthCooldownActive {
     param(
         [string]$AuthStatePath,
@@ -116,11 +135,19 @@ function Test-BrainAuthCooldownActive {
         $authObj = Get-Content -Path $AuthStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
         $bioReq = [bool]($authObj.biometrics_required)
         $blockedDt = Parse-UtcTimestamp ([string]$authObj.auth_429_blocked_until_utc)
+        $latestEstReset = Get-LatestEstResetUtc -NowUtc $NowUtc
+        try {
+            $nyTz = [System.TimeZoneInfo]::FindSystemTimeZoneById("Eastern Standard Time")
+        } catch {
+            $nyTz = [System.TimeZoneInfo]::CreateCustomTimeZone("EST", [TimeSpan]::FromHours(-5), "EST", "EST")
+        }
+        $estResetDayStr = [System.TimeZoneInfo]::ConvertTime($latestEstReset, $nyTz).ToString("yyyy-MM-dd")
+        $bioExactRaw = [string]($authObj.biometrics_set_at_utc)
+        if ([string]::IsNullOrWhiteSpace($bioExactRaw)) { $bioExactRaw = [string]($authObj.updated_at_utc) }
+        if ([string]::IsNullOrWhiteSpace($bioExactRaw)) { $bioExactRaw = [string]($authObj.last_auth_attempt_utc) }
+        $bioExactDt = Parse-UtcTimestamp $bioExactRaw
         $bioUtcDate = ""
-        $bioRawTs = [string]($authObj.updated_at_utc)
-        if ([string]::IsNullOrWhiteSpace($bioRawTs)) { $bioRawTs = [string]($authObj.utc_date) }
-        if ([string]::IsNullOrWhiteSpace($bioRawTs)) { $bioRawTs = [string]($authObj.last_auth_attempt_utc) }
-        if ([string]::IsNullOrWhiteSpace($bioRawTs)) { $bioRawTs = [string]($authObj.biometrics_set_at_utc) }
+        $bioRawTs = if (-not [string]::IsNullOrWhiteSpace($bioExactRaw)) { $bioExactRaw } else { [string]($authObj.utc_date) }
         $bioDt = Parse-UtcTimestamp $bioRawTs
         if ($null -ne $bioDt) { $bioUtcDate = $bioDt.ToUniversalTime().ToString("yyyy-MM-dd") }
         $todayUtcDate = $NowUtc.ToUniversalTime().ToString("yyyy-MM-dd")
@@ -132,11 +159,23 @@ function Test-BrainAuthCooldownActive {
             $hcAge = ($NowUtc - $hcMtimeUtc).TotalSeconds
             if ($hcAge -lt 14400 -and ($null -eq $bioDt -or $hcMtimeUtc -gt $bioDt)) { $hotCookieFresh = $true }
         }
-        if ($bioReq -and ($bioUtcDate -eq "" -or $bioUtcDate -eq $todayUtcDate) -and (-not $hotCookieFresh)) {
-            return $true
+        if ($bioReq -and (-not $hotCookieFresh)) {
+            $bioActive = $false
+            if (-not [string]::IsNullOrWhiteSpace([string]$authObj.est_reset_date)) {
+                $bioActive = ([string]$authObj.est_reset_date -eq $estResetDayStr)
+            } elseif ($null -ne $bioExactDt) {
+                $bioActive = ($bioExactDt -ge $latestEstReset)
+            } elseif ($bioUtcDate -ne "") {
+                $bioActive = ($bioUtcDate -eq $todayUtcDate) -and ($null -eq $blockedDt -or $blockedDt -gt $latestEstReset)
+            } else {
+                $bioActive = $true
+            }
+            if ($bioActive) { return $true }
         }
         if ($null -ne $blockedDt -and $blockedDt -gt $NowUtc -and (-not $hotCookieFresh)) {
-            return $true
+            if ($null -eq $bioExactDt -or $bioExactDt -ge $latestEstReset) {
+                return $true
+            }
         }
     } catch {}
     return $false
@@ -252,7 +291,13 @@ try {
                 try {
                     $bStatusObj = Get-Content -Path $brainStatusFile -Raw -Encoding UTF8 | ConvertFrom-Json
                     $bLastErr = [string]($bStatusObj.miner_stats.last_batch_error)
-                    if (($bLastErr -match "DAILY_SIM_LIMIT_STANDBY|AUTH_STANDBY_WAITING_RESET") -and $brainStatusAge -lt 64800) {
+                    $bUpdatedDt = Parse-UtcTimestamp ([string]($bStatusObj.updated_at_utc))
+                    if ($null -eq $bUpdatedDt) {
+                        $bUpdatedDt = [DateTimeOffset](Get-Item $brainStatusFile).LastWriteTimeUtc
+                    }
+                    $latestEstResetP462 = Get-LatestEstResetUtc -NowUtc ([DateTimeOffset]::UtcNow)
+                    $estResetCrossed = ($bUpdatedDt -lt $latestEstResetP462)
+                    if (($bLastErr -match "DAILY_SIM_LIMIT_STANDBY|AUTH_STANDBY_WAITING_RESET") -and $brainStatusAge -lt 64800 -and (-not $estResetCrossed)) {
                         $brainCooldownActive = $true
                     }
                 } catch {}

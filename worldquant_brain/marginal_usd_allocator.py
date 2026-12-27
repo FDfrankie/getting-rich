@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 from quant_core.io_utils import atomic_write_json
 from worldquant_brain.ai_tuned_triage_index import _parse_region_delay, default_vault_db_path
 from worldquant_brain.consultant_rules import LIVE_Q4_2026_PYRAMID_MULTIPLIERS
+from worldquant_brain.superalpha_optimizer import get_superalpha_family_weights
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_EVAL_OUT = _REPO_ROOT / "data_persistence" / "marginal_usd_allocator_eval_p585.json"
@@ -52,6 +53,9 @@ def compute_blended_marginal_prior_multipliers(
     lo_clamp: float = 0.80,
     hi_clamp: float = 1.30,
     expert_gaps: Sequence[tuple[str, int, str]] = (("USA", 0, "pv"), ("USA", 0, "fundamental")),
+    superalpha_family_weights: Mapping[str, float] | None = None,
+    superalpha_sim_path: str | Path | None = None,
+    superalpha_blend: float = 0.35,
 ) -> dict[str, Any]:
     eval_res = evaluate_marginal_usd_bandit(vault_db_path=vault_db_path, output_path=output_path or _DEFAULT_BLENDED_OUT)
     if not eval_res.get("ok"):
@@ -59,6 +63,17 @@ def compute_blended_marginal_prior_multipliers(
     arms = list(eval_res.get("all_arms_ucb") or eval_res.get("top_15_arms_ucb") or eval_res.get("top_arms_ucb") or [])
     if not arms:
         return eval_res
+    eff_sa_raw = (
+        dict(superalpha_family_weights)
+        if superalpha_family_weights is not None
+        else get_superalpha_family_weights(sim_path=superalpha_sim_path)
+    )
+    sa_lookup: dict[str, float] = {}
+    for k, v in eff_sa_raw.items():
+        if v is None:
+            continue
+        sa_lookup[str(k).strip().upper()] = float(v)
+    sb = max(0.0, min(0.65, float(superalpha_blend)))
     raw_scores = [max(0.0, float(a.get("expected_marginal_usd_score") or 0.0)) for a in arms]
     med_s = sorted(raw_scores)[len(raw_scores) // 2] if raw_scores else 0.01
     denom = max(1e-6, med_s)
@@ -74,19 +89,48 @@ def compute_blended_marginal_prior_multipliers(
         sc = max(0.0, float(arm.get("expected_marginal_usd_score") or 0.0))
         norm_tilt = max(0.25, min(2.25, sc / denom))
         mult = (1.0 - alpha) * 1.0 + alpha * norm_tilt
+        arm_k = f"{reg}|D{dly}|{cat}"
+        sa_w = sa_lookup.get(arm_k.upper())
+        if sa_w is not None:
+            sa_clamped = max(float(lo_clamp), min(float(hi_clamp), float(sa_w)))
+            mult = (1.0 - sb) * mult + sb * sa_clamped
         mult = max(float(lo_clamp), min(float(hi_clamp), mult))
         if (reg, dly, cat) in exp_set:
             mult = max(1.15, mult)
-        blended_map[f"{reg}|D{dly}|{cat}"] = round(mult, 4)
+        blended_map[arm_k] = round(mult, 4)
+    for k_raw, sa_val in eff_sa_raw.items():
+        if sa_val is None:
+            continue
+        parts = str(k_raw).split("|")
+        if len(parts) != 3:
+            continue
+        rg = parts[0].strip().upper()
+        if not rg or rg in _LOCKED_GOLD_REGIONS:
+            continue
+        try:
+            dg = int(parts[1].strip().upper().lstrip("D"))
+        except ValueError:
+            continue
+        cg = parts[2].strip().lower()
+        gk = f"{rg}|D{dg}|{cg}"
+        if gk not in blended_map:
+            sa_clamped = max(float(lo_clamp), min(float(hi_clamp), float(sa_val)))
+            if (rg, dg, cg) in exp_set:
+                sa_clamped = max(1.15, sa_clamped)
+            blended_map[gk] = round(sa_clamped, 4)
     for rg, dg, cg in exp_set:
         gk = f"{rg}|D{dg}|{cg}"
         if gk not in blended_map:
             blended_map[gk] = 1.25
+        else:
+            blended_map[gk] = round(max(1.15, blended_map[gk]), 4)
 
     v_static = float((eval_res.get("counterfactual_replay") or {}).get("static_mean_emv_per_sim") or (eval_res.get("counterfactual_replay") or {}).get("static_mean_emv") or 0.0)
     v_bandit = float((eval_res.get("counterfactual_replay") or {}).get("bandit_top_quartile_mean_emv_per_sim") or (eval_res.get("counterfactual_replay") or {}).get("bandit_top_q_mean_emv") or 0.0)
     blended_emv_est = round((1.0 - alpha) * v_static + alpha * v_bandit, 6)
     eval_res["blend_alpha"] = round(alpha, 4)
+    eval_res["superalpha_weights_applied"] = bool(sa_lookup)
+    eval_res["superalpha_weights_count"] = len(sa_lookup)
     eval_res["blended_multipliers"] = dict(sorted(blended_map.items()))
     eval_res["blended_vs_static_replay"] = {
         "static_mean_emv": v_static,

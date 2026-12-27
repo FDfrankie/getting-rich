@@ -31,6 +31,7 @@ from worldquant_brain.ai_tuned_triage_index import (
 from worldquant_brain.d0_and_ast_engine import validate_usa_d0_expression
 from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper, lint_fastexpr
 from worldquant_brain.shared_constants import NON_FIELD_TOKENS
+from worldquant_brain.superalpha_optimizer import load_cached_superalpha_sim
 
 _logger = logging.getLogger(__name__)
 
@@ -298,7 +299,7 @@ def select_pareto_frontier(
         front.sort(
             key=lambda c: (
                 1 if (c["region"] == "USA" and int(c["delay"]) == 0) else 0,
-                float(c["pass_prob"]) * float(c["ortho_score"]) * (0.6 + 0.4 * float(c["novelty_score"])),
+                float(c["pass_prob"]) * float(c["ortho_score"]) * (0.6 + 0.4 * float(c["novelty_score"])) * float(c.get("advisor_arm_weight") or 1.0),
             ),
             reverse=True,
         )
@@ -309,6 +310,159 @@ def select_pareto_frontier(
         idx_set = set(front_idx)
         remaining = [remaining[i] for i in range(len(remaining)) if i not in idx_set]
     return selected
+
+
+def _infer_seed_category(dataset_id: str, expr: str) -> str:
+    ds_l = str(dataset_id or "").lower()
+    if ds_l.startswith("pv") or "_pv" in ds_l:
+        return "pv"
+    if ds_l.startswith(("fnd", "fund")):
+        return "fundamental"
+    if ds_l.startswith(("anl", "analyst")):
+        return "analyst"
+    if ds_l.startswith(("mdl", "model")):
+        return "model"
+    if ds_l.startswith("opt"):
+        return "option"
+    ex_l = str(expr or "").lower()
+    if any(k in ex_l for k in ("implied_volatility", "pcr_", "option")):
+        return "option"
+    if any(k in ex_l for k in ("sales", "assets", "equity", "debt", "ebitda", "cashflow", "operating_income", "fnd6_")):
+        return "fundamental"
+    if any(k in ex_l for k in ("close", "vwap", "volume", "returns", "adv20")):
+        return "pv"
+    return "other"
+
+
+def load_targeted_parent_seeds(
+    vault_db_path: Path,
+    *,
+    targeted_parent_ids: Sequence[str] | None = None,
+    include_clean_usa_d0: bool = True,
+) -> dict[tuple[str, int], list[dict[str, Any]]]:
+    buckets: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    if not vault_db_path.is_file():
+        return buckets
+    req_ids = [str(x).strip() for x in (targeted_parent_ids or ()) if str(x or "").strip()]
+    uri = f"file:{vault_db_path.as_posix()}?mode=ro"
+    rows: list[tuple[Any, ...]] = []
+    with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if req_ids and "funnel_reference_db" in tables:
+            ph = ",".join("?" for _ in req_ids)
+            rows.extend(conn.execute(
+                f"""
+                SELECT alpha_id, expression, settings_json, dataset_id, outcome, reason, sharpe, fitness, turnover
+                FROM funnel_reference_db
+                WHERE alpha_id IN ({ph})
+                  AND expression IS NOT NULL
+                """,
+                req_ids,
+            ).fetchall())
+        if req_ids and "qualified_alpha_archive" in tables:
+            arch_cols = {
+                str(r[1]).lower()
+                for r in conn.execute("PRAGMA table_info(qualified_alpha_archive)").fetchall()
+            }
+            sett_col = "COALESCE(settings_json, '')" if "settings_json" in arch_cols else "''"
+            src_col = "COALESCE(source, 'targeted')" if "source" in arch_cols else "'targeted'"
+            sub_col = "COALESCE(submit_status, 'ARCHIVED')" if "submit_status" in arch_cols else "'ARCHIVED'"
+            ph = ",".join("?" for _ in req_ids)
+            rows.extend(conn.execute(
+                f"""
+                SELECT alpha_id, expression, {sett_col}, {src_col}, {sub_col}, '', sharpe, fitness, turnover
+                FROM qualified_alpha_archive
+                WHERE alpha_id IN ({ph})
+                  AND expression IS NOT NULL
+                """,
+                req_ids,
+            ).fetchall())
+        if req_ids and "brain_candidate_pool" in tables:
+            has_arch = "qualified_alpha_archive" in tables
+            arch_cols = (
+                {
+                    str(r[1]).lower()
+                    for r in conn.execute("PRAGMA table_info(qualified_alpha_archive)").fetchall()
+                }
+                if has_arch
+                else set()
+            )
+            q_sett = "COALESCE(q.settings_json, '')" if (has_arch and "settings_json" in arch_cols) else "''"
+            q_src = "COALESCE(q.source, 'targeted')" if (has_arch and "source" in arch_cols) else "'targeted'"
+            ph = ",".join("?" for _ in req_ids)
+            join_clause = "LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id" if has_arch else ""
+            rows.extend(conn.execute(
+                f"""
+                SELECT p.alpha_id, p.expression, {q_sett}, {q_src}, p.status, '', p.sharpe, p.fitness, p.turnover
+                FROM brain_candidate_pool p
+                {join_clause}
+                WHERE p.alpha_id IN ({ph})
+                  AND p.expression IS NOT NULL
+                """,
+                req_ids,
+            ).fetchall())
+        if include_clean_usa_d0 and "funnel_reference_db" in tables:
+            rows.extend(conn.execute(
+                """
+                SELECT alpha_id, expression, settings_json, dataset_id, outcome, reason, sharpe, fitness, turnover
+                FROM funnel_reference_db
+                WHERE UPPER(json_extract(settings_json, '$.region')) = 'USA'
+                  AND COALESCE(CAST(json_extract(settings_json, '$.delay') AS INT), 1) = 0
+                  AND sharpe >= 1.10 AND sharpe <= 6.5
+                  AND COALESCE(turnover, 1.0) >= 0.01 AND COALESCE(turnover, 1.0) <= 0.65
+                  AND expression IS NOT NULL
+                  AND length(expression) BETWEEN 8 AND 260
+                  AND (
+                    LOWER(expression) LIKE '%cashflow_op%'
+                    OR LOWER(expression) LIKE '%ebitda%'
+                    OR LOWER(expression) LIKE '%operating_income%'
+                    OR LOWER(expression) LIKE '%vwap%'
+                    OR LOWER(expression) LIKE '%implied_volatility%'
+                    OR LOWER(expression) LIKE '%sales%'
+                  )
+                ORDER BY COALESCE(fitness, 0.0) DESC, COALESCE(sharpe, 0.0) DESC
+                LIMIT 40
+                """
+            ).fetchall())
+
+    seen_keys: set[tuple[str, int, str]] = set()
+    req_set = set(req_ids)
+    for aid, expr, sj, ds_id, outcome, _rsn, sh, fit, to_v in rows:
+        expr_s = str(expr or "").strip()
+        if not expr_s or _POISON_RE.search(expr_s) or _LONG_WIN_RE.search(expr_s):
+            continue
+        if has_nested_turnover_wrapper(expr_s):
+            continue
+        low_e = expr_s.lower()
+        if any(bad in low_e for bad in ("bookvalue_ps", "fnd6_oancf", "bonus_share_rate", "fnd6_ebit")):
+            continue
+        reg, dly = _parse_region_delay(sj, fallback_region="USA", fallback_delay=0 if str(aid) in req_set else 1)
+        if reg not in _UNIV_MAP or dly not in (0, 1):
+            continue
+        ds_l = str(ds_id or "unknown").strip().lower()
+        if reg == "USA" and dly == 0 and ds_l in _USA_D0_DEAD_DATASETS:
+            continue
+        ek = (reg, dly, re.sub(r"\s+", "", expr_s.lower()))
+        if ek in seen_keys:
+            continue
+        seen_keys.add(ek)
+        buckets.setdefault((reg, dly), []).append({
+            "alpha_id": str(aid or ""),
+            "expression": expr_s,
+            "region": reg,
+            "delay": dly,
+            "dataset_id": ds_l,
+            "category": _infer_seed_category(ds_l, expr_s),
+            "outcome": str(outcome or ""),
+            "sharpe": float(sh or 0.0),
+            "fitness": float(fit or 0.0),
+            "turnover": float(to_v or 0.25),
+            "targeted": str(aid or "") in req_set,
+        })
+    return buckets
 
 
 def load_clean_genetic_seeds(
@@ -371,10 +525,12 @@ def load_clean_genetic_seeds(
             "region": reg,
             "delay": dly,
             "dataset_id": ds_l,
+            "category": _infer_seed_category(ds_l, expr_s),
             "outcome": str(outcome or ""),
             "sharpe": float(sh or 0.0),
             "fitness": float(fit or 0.0),
             "turnover": float(to_v or 0.25),
+            "targeted": False,
         })
     return buckets
 
@@ -422,6 +578,9 @@ def run_ast_genetic_synthesis(
     target_blue_ocean: int = 24,
     rolling_merge: bool = False,
     advisor_targets: Sequence[tuple[str, int]] | None = None,
+    targeted_parent_ids: Sequence[str] | None = None,
+    advisor_arm_weights: Mapping[str, float] | None = None,
+    superalpha_sim_path: str | Path | None = None,
     max_pairs_usa_d0: int = 90,
     max_pairs_other: int = 45,
     seed: int = 585,
@@ -433,7 +592,46 @@ def run_ast_genetic_synthesis(
     out_batch = Path(batch_output_path) if batch_output_path else (_DEFAULT_ROLLING_OUT if rolling_merge else _DEFAULT_BATCH_OUT)
     out_rep = Path(report_output_path) if report_output_path else _DEFAULT_REPORT_OUT
 
+    cached_sim = load_cached_superalpha_sim(sim_path=superalpha_sim_path) if advisor_arm_weights is None else {}
+    raw_arm_weights = (
+        dict(advisor_arm_weights)
+        if advisor_arm_weights is not None
+        else (cached_sim.get("family_weights") or {})
+    )
+    eff_arm_weights: dict[str, float] = {
+        str(k).strip().upper(): float(v)
+        for k, v in raw_arm_weights.items()
+        if v is not None
+    }
+
     buckets = load_clean_genetic_seeds(v_path)
+    eff_targeted_ids = list(targeted_parent_ids) if targeted_parent_ids is not None else ["LLz6XbW9"]
+    targeted_buckets = load_targeted_parent_seeds(
+        v_path,
+        targeted_parent_ids=eff_targeted_ids,
+        include_clean_usa_d0=True,
+    )
+    targeted_loaded_ids: list[str] = []
+    for bkey, t_list in targeted_buckets.items():
+        cur_list = buckets.setdefault(bkey, [])
+        seen_norm = {re.sub(r"\s+", "", str(x.get("expression") or "").lower()) for x in cur_list}
+        merged_head: list[dict[str, Any]] = []
+        for t_seed in t_list:
+            tnorm = re.sub(r"\s+", "", str(t_seed.get("expression") or "").lower())
+            if tnorm in seen_norm:
+                continue
+            seen_norm.add(tnorm)
+            merged_head.append(t_seed)
+            if t_seed.get("targeted"):
+                targeted_loaded_ids.append(str(t_seed.get("alpha_id") or ""))
+        if merged_head:
+            buckets[bkey] = merged_head + cur_list
+    for cur_list in buckets.values():
+        for x in cur_list:
+            if str(x.get("alpha_id") or "") in eff_targeted_ids and str(x.get("alpha_id") or "") not in targeted_loaded_ids:
+                x["targeted"] = True
+                targeted_loaded_ids.append(str(x.get("alpha_id") or ""))
+
     vault_idx = _build_vault_clone_index(v_path)
     surrogate_art, _ = _load_surrogate_artifact(m_dir)
 
@@ -460,10 +658,16 @@ def run_ast_genetic_synthesis(
     seed_counts = {f"{r}|D{d}": len(lst) for (r, d), lst in sorted(buckets.items())}
 
     default_buckets: list[tuple[str, int]] = [("USA", 0), ("GLB", 1), ("ASI", 1), ("JPN", 1), ("EUR", 1), ("IND", 1)]
+    sim_targets: list[tuple[str, int]] = []
     if advisor_targets:
+        sim_targets = [(str(reg_t).strip().upper(), int(dly_t)) for reg_t, dly_t in advisor_targets]
+    elif isinstance(cached_sim.get("recommended_genetic_targets"), list):
+        for pair in cached_sim["recommended_genetic_targets"]:
+            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                sim_targets.append((str(pair[0]).strip().upper(), int(pair[1])))
+    if sim_targets:
         merged_targets: list[tuple[str, int]] = []
-        for reg_t, dly_t in list(advisor_targets) + default_buckets:
-            tk = (str(reg_t).strip().upper(), int(dly_t))
+        for tk in sim_targets + default_buckets:
             if tk not in merged_targets and tk[0] not in ("KOR", "TWN", "HKG"):
                 merged_targets.append(tk)
         target_buckets = merged_targets
@@ -474,21 +678,44 @@ def run_ast_genetic_synthesis(
         if not seeds:
             continue
         neuts = _D0_NEUTS if (reg == "USA" and dly == 0) else _D1_NEUTS
-        offspring_exprs: list[tuple[str, str, str, float]] = []
+        offspring_exprs: list[tuple[str, str, str, float, str, float]] = []
+        seed_weights: list[float] = []
+        for sd in seeds:
+            s_cat = str(sd.get("category") or _infer_seed_category(sd.get("dataset_id", ""), sd.get("expression", ""))).lower()
+            arm_k = f"{reg}|D{dly}|{s_cat}".upper()
+            w_arm = float(eff_arm_weights.get(arm_k, 1.0))
+            if sd.get("targeted"):
+                w_arm *= 1.75
+            elif reg == "USA" and dly == 0:
+                w_arm *= 1.25
+            seed_weights.append(max(0.1, w_arm))
+
         max_pairs = max(10, int(max_pairs_usa_d0)) if (reg == "USA" and dly == 0) else max(10, int(max_pairs_other))
         for _ in range(max_pairs):
-            pa = rng.choice(seeds)
-            pb = rng.choice(seeds)
+            pa = rng.choices(seeds, weights=seed_weights, k=1)[0]
+            pb = rng.choices(seeds, weights=seed_weights, k=1)[0]
             if pa["alpha_id"] != pb["alpha_id"]:
+                pa_cat = str(pa.get("category") or _infer_seed_category(pa.get("dataset_id", ""), pa.get("expression", ""))).lower()
+                arm_w_c = float(eff_arm_weights.get(f"{reg}|D{dly}|{pa_cat}".upper(), 1.0))
+                if pa.get("targeted") or pb.get("targeted"):
+                    arm_w_c = max(arm_w_c, 1.25)
                 for child_e in crossover_expressions(pa["expression"], pb["expression"], rng):
                     ds_tag = pa["dataset_id"] if pa["dataset_id"] != "unknown" else pb["dataset_id"]
                     to_est = 0.5 * (pa["turnover"] + pb["turnover"])
-                    offspring_exprs.append((child_e, ds_tag, f"{pa['alpha_id']}x{pb['alpha_id']}", to_est))
-        for sd in seeds[:24]:
+                    offspring_exprs.append((child_e, ds_tag, f"{pa['alpha_id']}x{pb['alpha_id']}", to_est, pa_cat, arm_w_c))
+        mutate_seeds = list(seeds[:24])
+        for sd in seeds:
+            if sd.get("targeted") and sd not in mutate_seeds:
+                mutate_seeds.append(sd)
+        for sd in mutate_seeds:
+            s_cat = str(sd.get("category") or _infer_seed_category(sd.get("dataset_id", ""), sd.get("expression", ""))).lower()
+            arm_w_m = float(eff_arm_weights.get(f"{reg}|D{dly}|{s_cat}".upper(), 1.0))
+            if sd.get("targeted"):
+                arm_w_m = max(arm_w_m, 1.25)
             for mut_e in mutate_expression_orthogonal(sd["expression"], delay=dly, rng=rng):
-                offspring_exprs.append((mut_e, sd["dataset_id"], f"mut:{sd['alpha_id']}", max(0.05, sd["turnover"] * 0.85)))
+                offspring_exprs.append((mut_e, sd["dataset_id"], f"mut:{sd['alpha_id']}", max(0.05, sd["turnover"] * 0.85), s_cat, arm_w_m))
 
-        for expr, ds_tag, parent_tag, to_est in offspring_exprs:
+        for expr, ds_tag, parent_tag, to_est, cat_tag, arm_w_val in offspring_exprs:
             if not expr or _POISON_RE.search(expr) or _LONG_WIN_RE.search(expr) or has_nested_turnover_wrapper(expr):
                 continue
             norm = re.sub(r"\s+", "", expr.lower())
@@ -497,7 +724,7 @@ def run_ast_genetic_synthesis(
                 continue
             seen_norms.add(nk)
             neut = rng.choice(neuts)
-            decay = rng.choice((2, 3, 4, 6)) if dly == 0 else rng.choice((4, 6, 8, 10))
+            decay = rng.choice((2, 3, 4)) if dly == 0 else rng.choice((4, 6, 8, 10))
             sett = _build_candidate_settings(reg, dly, neut, decay)
             if not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
                 continue
@@ -513,9 +740,11 @@ def run_ast_genetic_synthesis(
                 "expression": expr,
                 "region": reg,
                 "delay": dly,
+                "category": cat_tag,
                 "dataset_id": ds_tag or "ast_genetic_p585",
                 "settings": sett,
                 "parent_alpha_id": parent_tag,
+                "advisor_arm_weight": round(arm_w_val, 4),
                 "novelty_score": round(max(0.0, 1.0 - vault_sim), 4),
                 "low_to_score": round(max(0.0, 1.0 - min(1.0, to_est)), 4),
                 "field_count": len(field_set),
@@ -542,10 +771,10 @@ def run_ast_genetic_synthesis(
             "dataset_id": e["dataset_id"],
             "source": "AST_GENETIC_PARETO_P585",
             "parent_alpha_id": e["parent_alpha_id"],
-            "priority": 140 if (e["region"] == "USA" and int(e["delay"]) == 0) else 115,
+            "priority": int(round((140 if (e["region"] == "USA" and int(e["delay"]) == 0) else 115) * float(e.get("advisor_arm_weight") or 1.0))),
             "tuning_rationale": (
                 f"P585 Pareto AST elite (pass={e['pass_prob']}, ortho={e['ortho_score']}, "
-                f"novelty={e['novelty_score']}, low_to={e['low_to_score']})"
+                f"novelty={e['novelty_score']}, low_to={e['low_to_score']}, arm_w={e.get('advisor_arm_weight', 1.0)})"
             ),
             "track_hint": "EXPERT_USA_D0" if (e["region"] == "USA" and int(e["delay"]) == 0) else "REGULAR",
         }
@@ -584,6 +813,9 @@ def run_ast_genetic_synthesis(
         "prior_rolling_count": len(existing_rolling_candidates),
         "new_elites_appended": len(batch_candidates),
         "total_rolling_count": (len(existing_rolling_candidates) + len(batch_candidates)) if rolling_merge else len(batch_candidates),
+        "advisor_arm_weights_applied": bool(eff_arm_weights),
+        "advisor_arm_weights_count": len(eff_arm_weights),
+        "targeted_parents_loaded": sorted(set(targeted_loaded_ids)),
         "seed_counts_by_bucket": seed_counts,
         "raw_valid_offspring": len(raw_pool),
         "selected_elites_total": len(elites),

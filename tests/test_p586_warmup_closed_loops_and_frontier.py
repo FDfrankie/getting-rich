@@ -58,6 +58,7 @@ def test_p586_crypto_warmup_skips_cycle1_flatten_and_enables_cycle2_netting(monk
 
     mgr = MultiSymbolBotManager.__new__(MultiSymbolBotManager)
     mgr.exchange_adapter = None
+    mgr.portfolio_allocator = None
     mgr.sleeve_c_symbols = {"NEAR/USDT"}
     mgr._step_cycle_count = 0
     mgr._last_corr_matrix = {}

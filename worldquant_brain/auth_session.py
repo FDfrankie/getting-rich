@@ -65,6 +65,40 @@ class AuthDailyLimitError(RuntimeError):
         self.biometrics_required = bool(biometrics_required)
 
 
+def _est_tz() -> Any:
+    try:
+        from zoneinfo import ZoneInfo
+
+        return ZoneInfo("America/New_York")
+    except Exception:
+        return timezone(timedelta(hours=-5))
+
+
+def _latest_est_reset_utc(now_utc: datetime | None = None) -> datetime:
+    cur = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ny_tz = _est_tz()
+    cur_ny = cur.astimezone(ny_tz)
+    reset_ny = cur_ny.replace(hour=0, minute=5, second=0, microsecond=0)
+    if cur_ny < reset_ny:
+        reset_ny = (cur_ny - timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+    return reset_ny.astimezone(timezone.utc)
+
+
+def _est_reset_day_key(now_utc: datetime | None = None) -> str:
+    return _latest_est_reset_utc(now_utc).astimezone(_est_tz()).strftime("%Y-%m-%d")
+
+
+def next_est_midnight_plus_5m(now_utc: datetime | None = None) -> str:
+    """Return ISO-8601 UTC timestamp for next America/New_York midnight + 5 minutes."""
+    cur = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ny_tz = _est_tz()
+    cur_ny = cur.astimezone(ny_tz)
+    cand_ny = cur_ny.replace(hour=0, minute=5, second=0, microsecond=0)
+    if cur_ny >= cand_ny:
+        cand_ny = (cur_ny + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+    return cand_ny.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def next_utc_midnight_plus_5m(now_utc: datetime | None = None) -> str:
     """Return ISO-8601 UTC timestamp for next UTC midnight + 5 minutes (YYYY-MM-DDT00:05:00Z)."""
     cur = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -341,14 +375,31 @@ class BrainAuthSessionMixin:
         lock_p = spath.with_suffix(spath.suffix + ".lock")
         with _cross_process_file_lock(lock_p):
             st = self._read_auth_state(spath)
+        latest_est_reset = _latest_est_reset_utc(cur)
+        cur_est_day = _est_reset_day_key(cur)
+        bio_ts = (
+            _parse_utc_iso(st.get("biometrics_set_at_utc"))
+            or _parse_utc_iso(st.get("updated_at_utc"))
+            or _parse_utc_iso(st.get("last_auth_attempt_utc"))
+        )
         blocked_str = st.get("auth_429_blocked_until_utc")
         blocked_dt = _parse_utc_iso(blocked_str)
         if blocked_dt is not None and blocked_dt > cur:
-            return blocked_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-        st_date = str(st.get("utc_date") or "")
-        today_str = cur.strftime("%Y-%m-%d")
-        if bool(st.get("biometrics_required")) and (st_date == today_str):
-            return next_utc_midnight_plus_5m(cur)
+            if bio_ts is None or bio_ts >= latest_est_reset:
+                return blocked_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if bool(st.get("biometrics_required")):
+            if bio_ts is not None:
+                if bio_ts >= latest_est_reset:
+                    return next_est_midnight_plus_5m(cur)
+                return None
+            if st.get("est_reset_date"):
+                if str(st.get("est_reset_date") or "") == cur_est_day:
+                    return next_est_midnight_plus_5m(cur)
+                return None
+            st_date = str(st.get("utc_date") or "")
+            today_str = cur.strftime("%Y-%m-%d")
+            if st_date == today_str and (blocked_dt is None or blocked_dt > latest_est_reset):
+                return next_est_midnight_plus_5m(cur)
         return None
 
     def _check_and_record_auth_attempt(self, *, now_utc: datetime | None = None) -> None:
@@ -357,30 +408,56 @@ class BrainAuthSessionMixin:
             return
         cur = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
         today_str = cur.strftime("%Y-%m-%d")
+        latest_est_reset = _latest_est_reset_utc(cur)
+        cur_est_day = _est_reset_day_key(cur)
         max_daily = get_int_env("BRAIN_MAX_DAILY_AUTH_ATTEMPTS", 8)
         cooldown_sec = get_float_env("BRAIN_MIN_AUTH_COOLDOWN_SEC", 120.0)
         lock_p = spath.with_suffix(spath.suffix + ".lock")
         with _cross_process_file_lock(lock_p):
             st = self._read_auth_state(spath)
             blocked_dt = _parse_utc_iso(st.get("auth_429_blocked_until_utc"))
+            bio_ts = (
+                _parse_utc_iso(st.get("biometrics_set_at_utc"))
+                or _parse_utc_iso(st.get("updated_at_utc"))
+                or _parse_utc_iso(st.get("last_auth_attempt_utc"))
+            )
             st_date_chk = str(st.get("utc_date") or "")
-            bio_req = bool(st.get("biometrics_required")) and (st_date_chk == today_str)
+            if bool(st.get("biometrics_required")):
+                if bio_ts is not None:
+                    bio_req = bio_ts >= latest_est_reset
+                elif st.get("est_reset_date"):
+                    bio_req = str(st.get("est_reset_date") or "") == cur_est_day
+                else:
+                    bio_req = (st_date_chk == today_str) and (blocked_dt is None or blocked_dt > latest_est_reset)
+            else:
+                bio_req = False
+            blk_active = bool(blocked_dt is not None and blocked_dt > cur and (bio_ts is None or bio_ts >= latest_est_reset))
             if not bio_req and bool(st.get("biometrics_required")):
                 st["biometrics_required"] = False
+                if not blk_active:
+                    st["auth_429_blocked_until_utc"] = None
                 _atomic_write_json_file(spath, st)
-            if (blocked_dt is not None and blocked_dt > cur) or bio_req:
-                b_str = blocked_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if (blocked_dt is not None and blocked_dt > cur) else next_utc_midnight_plus_5m(cur)
+            if blk_active or bio_req:
+                b_str = blocked_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if blk_active else next_est_midnight_plus_5m(cur)
                 raise AuthDailyLimitError(
                     f"WorldQuant BRAIN auth circuit breaker active until {b_str} (skipping POST /authentication).",
                     blocked_until_utc=b_str,
                     reason="BIOMETRICS_PERSONA_REQUIRED" if bio_req else "CIRCUIT_BREAKER_ACTIVE",
                     biometrics_required=bio_req,
                 )
-            st_date = str(st.get("utc_date") or "")
-            attempts = int(st.get("auth_attempts_today") or 0) if st_date == today_str else 0
+            if st.get("est_reset_date"):
+                same_day = str(st.get("est_reset_date") or "") == cur_est_day
+            elif st.get("est_date"):
+                same_day = str(st.get("est_date") or "") == cur_est_day
+            else:
+                same_day = str(st.get("utc_date") or "") == today_str
+                if same_day and bio_ts is not None and bio_ts < latest_est_reset:
+                    same_day = False
+            attempts = int(st.get("auth_attempts_today") or 0) if same_day else 0
             if attempts >= max_daily:
-                b_str = next_utc_midnight_plus_5m(cur)
+                b_str = next_est_midnight_plus_5m(cur)
                 st["utc_date"] = today_str
+                st["est_reset_date"] = cur_est_day
                 st["auth_attempts_today"] = attempts
                 st["auth_429_blocked_until_utc"] = b_str
                 st["biometrics_required"] = bio_req
@@ -402,6 +479,7 @@ class BrainAuthSessionMixin:
                         reason="AUTH_COOLDOWN",
                     )
             st["utc_date"] = today_str
+            st["est_reset_date"] = cur_est_day
             st["auth_attempts_today"] = attempts + 1
             st["last_auth_attempt_utc"] = cur.strftime("%Y-%m-%dT%H:%M:%SZ")
             st["auth_429_blocked_until_utc"] = None
@@ -417,17 +495,20 @@ class BrainAuthSessionMixin:
         now_utc: datetime | None = None,
     ) -> str:
         cur = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        blocked_until = next_utc_midnight_plus_5m(cur)
+        blocked_until = next_est_midnight_plus_5m(cur)
         spath = self._effective_auth_state_file()
         if spath is None:
             return blocked_until
         lock_p = spath.with_suffix(spath.suffix + ".lock")
+        cur_est_day = _est_reset_day_key(cur)
         with _cross_process_file_lock(lock_p):
             st = self._read_auth_state(spath)
             prev_date = st.get("utc_date")
             today_str = cur.strftime("%Y-%m-%d")
+            same_day = (str(st.get("est_reset_date") or "") == cur_est_day) if st.get("est_reset_date") else (prev_date == today_str)
             st["utc_date"] = today_str
-            st["auth_attempts_today"] = int(st.get("auth_attempts_today") or 0) if prev_date == today_str else 1
+            st["est_reset_date"] = cur_est_day
+            st["auth_attempts_today"] = int(st.get("auth_attempts_today") or 0) if same_day else 1
             st["last_auth_attempt_utc"] = cur.strftime("%Y-%m-%dT%H:%M:%SZ")
             st["updated_at_utc"] = cur.isoformat()
             st["auth_429_blocked_until_utc"] = blocked_until
@@ -524,9 +605,7 @@ class BrainAuthSessionMixin:
 
 
     def _consume_local_signin_budget(self, *, dry_run: bool = False) -> None:
-        """Hard local guard: max 4 POST /authentication calls per UTC day and >=900s min gap."""
-        from datetime import datetime as _dt, timezone as _tz
-
+        """Hard local guard: max 4 POST /authentication calls per EST reset day and >=900s min gap."""
         max_daily = max(1, get_int_env("BRAIN_MAX_DAILY_SIGNINS", 4))
         min_gap = max(0.0, get_float_env("BRAIN_MIN_SIGNIN_GAP_SEC", 900.0))
         spath = self._effective_auth_state_file() if hasattr(self, "_effective_auth_state_file") else None
@@ -534,23 +613,43 @@ class BrainAuthSessionMixin:
             return
         sp = Path(spath)
         lock_p = sp.with_suffix(sp.suffix + ".lock")
-        now_utc = _dt.now(_tz.utc)
+        now_utc = datetime.now(timezone.utc)
+        if now_utc.tzinfo is None:
+            now_utc = now_utc.replace(tzinfo=timezone.utc)
+        else:
+            now_utc = now_utc.astimezone(timezone.utc)
         today_str = now_utc.strftime("%Y-%m-%d")
+        cur_est_day = _est_reset_day_key(now_utc)
+        latest_est_reset = _latest_est_reset_utc(now_utc)
         now_ep = time.time()
         with _cross_process_file_lock(lock_p):
             state = self._read_auth_state(sp)
-            cnt = int(state.get("signin_attempts_today", 0) or 0) if state.get("signin_utc_date") == today_str else 0
+            if state.get("signin_est_reset_date"):
+                same_day = str(state.get("signin_est_reset_date") or "") == cur_est_day
+            elif state.get("signin_est_date"):
+                same_day = str(state.get("signin_est_date") or "") == cur_est_day
+            else:
+                same_day = state.get("signin_utc_date") == today_str
+            if same_day and not state.get("signin_est_reset_date"):
+                last_ep_chk = float(state.get("last_signin_epoch", 0.0) or 0.0)
+                upd_dt = _parse_utc_iso(state.get("updated_at_utc")) or _parse_utc_iso(state.get("last_signin_utc"))
+                if last_ep_chk > 0.0:
+                    if last_ep_chk < latest_est_reset.timestamp():
+                        same_day = False
+                elif upd_dt is not None and upd_dt < latest_est_reset:
+                    same_day = False
+            cnt = int(state.get("signin_attempts_today", 0) or 0) if same_day else 0
             last_ep = float(state.get("last_signin_epoch", 0.0) or 0.0)
             if cnt >= max_daily:
-                b_str = next_utc_midnight_plus_5m(now_utc)
+                b_str = next_est_midnight_plus_5m(now_utc)
                 raise AuthDailyLimitError(
-                    f"Local daily sign-in guard reached ({cnt}/{max_daily} UTC); blocking POST /authentication until {b_str}.",
+                    f"Local daily sign-in guard reached ({cnt}/{max_daily} EST); blocking POST /authentication until {b_str}.",
                     blocked_until_utc=b_str,
                     reason="LOCAL_DAILY_SIGNIN_CAP",
                 )
             if last_ep > 0.0 and (now_ep - last_ep) < min_gap:
                 wait_left = int(min_gap - (now_ep - last_ep))
-                wait_until = _dt.fromtimestamp(last_ep + min_gap, tz=_tz.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                wait_until = datetime.fromtimestamp(last_ep + min_gap, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 self.last_auth_error = f"LOCAL_SIGNIN_COOLDOWN_{wait_left}s"
                 raise AuthDailyLimitError(
                     f"Local sign-in cooldown active ({wait_left}s remaining); skipping POST /authentication.",
@@ -560,8 +659,11 @@ class BrainAuthSessionMixin:
             if dry_run:
                 return
             state["signin_utc_date"] = today_str
+            state["signin_est_reset_date"] = cur_est_day
             state["signin_attempts_today"] = cnt + 1
             state["last_signin_epoch"] = now_ep
+            state["updated_at_utc"] = now_utc.isoformat()
+            state["last_signin_utc"] = now_utc.isoformat()
             try:
                 _atomic_write_json_file(sp, state)
             except Exception:
@@ -680,6 +782,29 @@ class BrainAuthSessionMixin:
                 t0 = time.monotonic()
                 self._consume_local_signin_budget()
             except AuthDailyLimitError as _cd_exc:
+                _ck_disk = self._effective_cookie_file()
+                if _ck_disk is not None and _ck_disk.exists() and self._load_persisted_cookies():
+                    try:
+                        _probe_disk = self.session.get(
+                            f"{self.BASE_URL}/users/self",
+                            timeout=min(self.timeout, 15.0),
+                        )
+                        if int(getattr(_probe_disk, "status_code", 0) or 0) == 200:
+                            self._shared_cookies.update(self._extract_session_cookies(self.session))
+                            if self._fixed_session is None:
+                                self._auth_generation += 1
+                                self._thread_local.auth_generation = self._auth_generation
+                            self.authenticated = True
+                            self._auth_obtained_at_monotonic = time.monotonic()
+                            _t_ck_d = self._extract_session_cookies(self.session).get("t", "")
+                            _exp_vd = extract_jwt_exp(_t_ck_d)
+                            self._jwt_exp_epoch = float(_exp_vd) if _exp_vd else 0.0
+                            self._save_persisted_cookies()
+                            self._clear_auth_429_block()
+                            logger.info("Reused valid brain_session_cookies.json before AuthDailyLimitError (0 POST /authentication calls)")
+                            return True
+                    except Exception as _disk_exc:
+                        logger.debug("Cookie probe before AuthDailyLimitError skipped: %s", _disk_exc)
                 if getattr(_cd_exc, "reason", "") == "LOCAL_SIGNIN_COOLDOWN" and existing_cookies and not self._extract_session_cookies(self.session):
                     with self._auth_lock:
                         self._shared_cookies.update(existing_cookies)

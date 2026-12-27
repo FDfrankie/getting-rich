@@ -1,0 +1,1180 @@
+{
+  "schema_version": "p587_crypto_digital_twin_v1",
+  "generated_at_utc": "2026-12-27T09:30:41.932636Z",
+  "live_order_entry_approved": false,
+  "since_utc": "2026-12-23T00:00:00Z",
+  "live_telemetry_summary": {
+    "start_equity_usdt": 4951.0869,
+    "end_equity_usdt": 4622.9,
+    "live_net_pnl_usdt": -328.1869,
+    "live_net_pnl_pct": -6.6286,
+    "live_max_dd_pct": 6.939,
+    "orders_total": 51,
+    "orders_filled": 44,
+    "orders_rejected": 7,
+    "orders_filled_notional_usdt": 35598.6479,
+    "orders_fee_usdt": 7.1197,
+    "orders_avg_fee_bps": 2.0,
+    "orders_maker_count": 44,
+    "orders_taker_count": 0,
+    "orders_maker_ratio_pct": 100.0,
+    "matched_order_is_usdt": 0.0,
+    "matched_order_mean_is_bps": 0.0,
+    "idem_total": 119,
+    "idem_filled": 58,
+    "idem_cancelled": 59,
+    "idem_rejected": 2,
+    "trade_logs_opens": 28,
+    "trade_logs_closes": 20,
+    "trade_logs_win_rate_pct": 50.0,
+    "legacy_backfill_closes_count": 3,
+    "legacy_backfill_closes_pnl_usdt": -184.0569,
+    "live_exec_closes_count": 17,
+    "live_exec_win_rate_pct": 58.82,
+    "live_exec_closes_pnl_usdt": -969.1722,
+    "income_realized_pnl_usdt": -304.5659,
+    "income_commission_usdt": -9.879,
+    "income_funding_fee_usdt": 2.6299,
+    "income_events_counts": {
+      "FUNDING_FEE": 38,
+      "COMMISSION": 1530,
+      "REALIZED_PNL": 767
+    }
+  },
+  "heartbeat_snapshot": {
+    "heartbeat_path": "C:\\quant_envs\\state\\crypto_bot_heartbeat.json",
+    "updated_at_utc": "2026-12-27T09:29:19.916189+00:00",
+    "pid": 13000,
+    "cycle": 421,
+    "trading_mode": "TradingMode.BINANCE_TESTNET",
+    "initial_equity_usdt": 4621.3,
+    "total_equity_usdt": 4631.59,
+    "pnl_usdt": 10.29,
+    "pnl_pct": 0.2227,
+    "execution_quality": {
+      "maker_fills": 7,
+      "taker_fills": 0,
+      "maker_ratio_pct": 100.0,
+      "cancels": 10,
+      "replaces": 10,
+      "adverse_pauses": 2,
+      "mean_is_bps": -1.6422
+    },
+    "regime_allocation": {
+      "regime": {
+        "regime": "CHOP_RANGE",
+        "efficiency_ratio": 0.1564,
+        "csd_5d": 0.02755,
+        "csd_pct": 0.2333,
+        "realized_vol_ann": 0.49,
+        "vol_pct": 0.3444,
+        "trend_affinity": 0.016,
+        "vol_target_scalar": 0.9
+      },
+      "budget_allocation": {
+        "regime": "CHOP_RANGE",
+        "vol_target_scalar": 0.9,
+        "shrinkage_alpha": 0.1103,
+        "prior_budgets": {
+          "sleeve_a_trend": 0.25,
+          "sleeve_b_squeeze": 0.2,
+          "sleeve_c_neutral": 0.55
+        },
+        "risk_parity_budgets": {
+          "sleeve_a_trend": 0.1418,
+          "sleeve_b_squeeze": 0.139,
+          "sleeve_c_neutral": 0.7192
+        },
+        "budgets": {
+          "sleeve_a_trend": 0.2067,
+          "sleeve_b_squeeze": 0.1756,
+          "sleeve_c_neutral": 0.6177
+        }
+      },
+      "sleeve_c_enabled": true,
+      "sleeve_c_block_reason": "",
+      "sleeve_c_coverage": 1.0,
+      "sleeve_c_dropped_symbols": [],
+      "live_order_entry_approved": false,
+      "net_weights": {
+        "BNB/USDT": -0.099549,
+        "BTC/USDT": -0.024678,
+        "ETH/USDT": 0.081678,
+        "LINK/USDT": -0.133111,
+        "LTC/USDT": 0.091497,
+        "NEAR/USDT": -0.120672,
+        "SUI/USDT": -0.292413,
+        "UNI/USDT": 0.150578
+      },
+      "gross_before_netting": 0.720932,
+      "gross_after_netting": 0.994176,
+      "raw_gross_after_netting": 0.587274,
+      "netting_savings_pct": 18.54,
+      "net_exposure": -0.34667,
+      "expected_port_vol": 0.288
+    },
+    "active_symbols_count": 12
+  },
+  "causal_offline_replay": {
+    "ok": true,
+    "window_start_utc": "2026-12-23T00:00:00Z",
+    "window_end_utc": "2026-12-26T20:00:00Z",
+    "bars_replayed": 24,
+    "symbols_count": 12,
+    "ideal_frictionless_model": {
+      "initial_equity_usdt": 4951.0869,
+      "final_equity_usdt": 4883.333,
+      "net_pnl_usdt": -67.7539,
+      "net_pnl_bps": -136.85,
+      "gross_pnl_usdt": -66.5621,
+      "funding_pnl_usdt": 1.7937,
+      "fee_usdt": -2.3884,
+      "slippage_usdt": -0.5971,
+      "turnover_notional_usdt": 11941.9167,
+      "rebalance_count": 240,
+      "deadband_hold_count": 0,
+      "min_notional_hold_count": 0,
+      "bar_curve": [
+        {
+          "bar_open_utc": "2026-12-23T00:00:00Z",
+          "equity_usdt": 4950.5346,
+          "bar_gross_usdt": 0.0,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.5523,
+          "gross_leverage": 0.4462
+        },
+        {
+          "bar_open_utc": "2026-12-23T04:00:00Z",
+          "equity_usdt": 4936.7028,
+          "bar_gross_usdt": -13.8233,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0085,
+          "gross_leverage": 0.4394
+        },
+        {
+          "bar_open_utc": "2026-12-23T08:00:00Z",
+          "equity_usdt": 4940.7666,
+          "bar_gross_usdt": 3.9199,
+          "bar_fund_usdt": 0.1467,
+          "bar_cost_usdt": 0.0028,
+          "gross_leverage": 0.4416
+        },
+        {
+          "bar_open_utc": "2026-12-23T12:00:00Z",
+          "equity_usdt": 4954.4916,
+          "bar_gross_usdt": 13.7364,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0115,
+          "gross_leverage": 0.4509
+        },
+        {
+          "bar_open_utc": "2026-12-23T16:00:00Z",
+          "equity_usdt": 4937.1974,
+          "bar_gross_usdt": -17.4376,
+          "bar_fund_usdt": 0.1511,
+          "bar_cost_usdt": 0.0076,
+          "gross_leverage": 0.4571
+        },
+        {
+          "bar_open_utc": "2026-12-23T20:00:00Z",
+          "equity_usdt": 4929.0271,
+          "bar_gross_usdt": -8.1547,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0156,
+          "gross_leverage": 0.4697
+        },
+        {
+          "bar_open_utc": "2026-12-24T00:00:00Z",
+          "equity_usdt": 4931.5549,
+          "bar_gross_usdt": 2.3821,
+          "bar_fund_usdt": 0.1566,
+          "bar_cost_usdt": 0.0109,
+          "gross_leverage": 0.4785
+        },
+        {
+          "bar_open_utc": "2026-12-24T04:00:00Z",
+          "equity_usdt": 4912.1615,
+          "bar_gross_usdt": -19.3458,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0476,
+          "gross_leverage": 0.5015
+        },
+        {
+          "bar_open_utc": "2026-12-24T08:00:00Z",
+          "equity_usdt": 4893.9412,
+          "bar_gross_usdt": -18.1564,
+          "bar_fund_usdt": 0.1612,
+          "bar_cost_usdt": 0.2251,
+          "gross_leverage": 0.6304
+        },
+        {
+          "bar_open_utc": "2026-12-24T12:00:00Z",
+          "equity_usdt": 4872.9703,
+          "bar_gross_usdt": -20.9665,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0044,
+          "gross_leverage": 0.6268
+        },
+        {
+          "bar_open_utc": "2026-12-24T16:00:00Z",
+          "equity_usdt": 4926.6486,
+          "bar_gross_usdt": 53.654,
+          "bar_fund_usdt": 0.1492,
+          "bar_cost_usdt": 0.1249,
+          "gross_leverage": 0.6899
+        },
+        {
+          "bar_open_utc": "2026-12-24T20:00:00Z",
+          "equity_usdt": 4892.5242,
+          "bar_gross_usdt": -34.0552,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0692,
+          "gross_leverage": 0.6506
+        },
+        {
+          "bar_open_utc": "2026-12-25T00:00:00Z",
+          "equity_usdt": 4889.7307,
+          "bar_gross_usdt": -2.8065,
+          "bar_fund_usdt": 0.1425,
+          "bar_cost_usdt": 0.1294,
+          "gross_leverage": 0.7099
+        },
+        {
+          "bar_open_utc": "2026-12-25T04:00:00Z",
+          "equity_usdt": 4875.7831,
+          "bar_gross_usdt": -13.5513,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.3963,
+          "gross_leverage": 0.9915
+        },
+        {
+          "bar_open_utc": "2026-12-25T08:00:00Z",
+          "equity_usdt": 4853.9547,
+          "bar_gross_usdt": -21.6799,
+          "bar_fund_usdt": 0.1385,
+          "bar_cost_usdt": 0.2871,
+          "gross_leverage": 0.8079
+        },
+        {
+          "bar_open_utc": "2026-12-25T12:00:00Z",
+          "equity_usdt": 4865.8785,
+          "bar_gross_usdt": 12.243,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.3191,
+          "gross_leverage": 1.0513
+        },
+        {
+          "bar_open_utc": "2026-12-25T16:00:00Z",
+          "equity_usdt": 4866.4334,
+          "bar_gross_usdt": 0.5116,
+          "bar_fund_usdt": 0.16,
+          "bar_cost_usdt": 0.1167,
+          "gross_leverage": 0.9906
+        },
+        {
+          "bar_open_utc": "2026-12-25T20:00:00Z",
+          "equity_usdt": 4846.953,
+          "bar_gross_usdt": -19.4306,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0498,
+          "gross_leverage": 0.962
+        },
+        {
+          "bar_open_utc": "2026-12-26T00:00:00Z",
+          "equity_usdt": 4867.7919,
+          "bar_gross_usdt": 20.7312,
+          "bar_fund_usdt": 0.1538,
+          "bar_cost_usdt": 0.0462,
+          "gross_leverage": 0.9886
+        },
+        {
+          "bar_open_utc": "2026-12-26T04:00:00Z",
+          "equity_usdt": 4874.1327,
+          "bar_gross_usdt": 6.807,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.4662,
+          "gross_leverage": 0.7938
+        },
+        {
+          "bar_open_utc": "2026-12-26T08:00:00Z",
+          "equity_usdt": 4879.3047,
+          "bar_gross_usdt": 4.9655,
+          "bar_fund_usdt": 0.2146,
+          "bar_cost_usdt": 0.008,
+          "gross_leverage": 0.7933
+        },
+        {
+          "bar_open_utc": "2026-12-26T12:00:00Z",
+          "equity_usdt": 4882.7296,
+          "bar_gross_usdt": 3.4304,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0056,
+          "gross_leverage": 0.7888
+        },
+        {
+          "bar_open_utc": "2026-12-26T16:00:00Z",
+          "equity_usdt": 4874.4771,
+          "bar_gross_usdt": -8.4426,
+          "bar_fund_usdt": 0.2194,
+          "bar_cost_usdt": 0.0294,
+          "gross_leverage": 0.7653
+        },
+        {
+          "bar_open_utc": "2026-12-26T20:00:00Z",
+          "equity_usdt": 4883.333,
+          "bar_gross_usdt": 8.9073,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0514,
+          "gross_leverage": 0.7452
+        }
+      ]
+    },
+    "deadband_and_min_notional_model": {
+      "initial_equity_usdt": 4951.0869,
+      "final_equity_usdt": 4925.8912,
+      "net_pnl_usdt": -25.1957,
+      "net_pnl_bps": -50.89,
+      "gross_pnl_usdt": -25.0501,
+      "funding_pnl_usdt": 1.5486,
+      "fee_usdt": -1.3553,
+      "slippage_usdt": -0.3388,
+      "turnover_notional_usdt": 6776.643,
+      "rebalance_count": 19,
+      "deadband_hold_count": 269,
+      "min_notional_hold_count": 0,
+      "bar_curve": [
+        {
+          "bar_open_utc": "2026-12-23T00:00:00Z",
+          "equity_usdt": 4950.7754,
+          "bar_gross_usdt": 0.0,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.3115,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-23T04:00:00Z",
+          "equity_usdt": 4940.8309,
+          "bar_gross_usdt": -9.9444,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-23T08:00:00Z",
+          "equity_usdt": 4943.6111,
+          "bar_gross_usdt": 2.6558,
+          "bar_fund_usdt": 0.1243,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-23T12:00:00Z",
+          "equity_usdt": 4952.3921,
+          "bar_gross_usdt": 8.781,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-23T16:00:00Z",
+          "equity_usdt": 4935.6129,
+          "bar_gross_usdt": -16.9038,
+          "bar_fund_usdt": 0.1246,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-23T20:00:00Z",
+          "equity_usdt": 4930.4562,
+          "bar_gross_usdt": -5.1567,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-24T00:00:00Z",
+          "equity_usdt": 4931.5603,
+          "bar_gross_usdt": 0.98,
+          "bar_fund_usdt": 0.1241,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-24T04:00:00Z",
+          "equity_usdt": 4918.1951,
+          "bar_gross_usdt": -13.3652,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-24T08:00:00Z",
+          "equity_usdt": 4907.0016,
+          "bar_gross_usdt": -11.1749,
+          "bar_fund_usdt": 0.1238,
+          "bar_cost_usdt": 0.1424,
+          "gross_leverage": 0.3677
+        },
+        {
+          "bar_open_utc": "2026-12-24T12:00:00Z",
+          "equity_usdt": 4897.8701,
+          "bar_gross_usdt": -9.1314,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.3677
+        },
+        {
+          "bar_open_utc": "2026-12-24T16:00:00Z",
+          "equity_usdt": 4927.2233,
+          "bar_gross_usdt": 29.4248,
+          "bar_fund_usdt": 0.0664,
+          "bar_cost_usdt": 0.1381,
+          "gross_leverage": 0.4799
+        },
+        {
+          "bar_open_utc": "2026-12-24T20:00:00Z",
+          "equity_usdt": 4912.4502,
+          "bar_gross_usdt": -14.7731,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.4799
+        },
+        {
+          "bar_open_utc": "2026-12-25T00:00:00Z",
+          "equity_usdt": 4913.0087,
+          "bar_gross_usdt": 0.5594,
+          "bar_fund_usdt": 0.0644,
+          "bar_cost_usdt": 0.0653,
+          "gross_leverage": 0.533
+        },
+        {
+          "bar_open_utc": "2026-12-25T04:00:00Z",
+          "equity_usdt": 4903.8867,
+          "bar_gross_usdt": -8.6728,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.4492,
+          "gross_leverage": 0.8994
+        },
+        {
+          "bar_open_utc": "2026-12-25T08:00:00Z",
+          "equity_usdt": 4883.4778,
+          "bar_gross_usdt": -20.4105,
+          "bar_fund_usdt": 0.1283,
+          "bar_cost_usdt": 0.1266,
+          "gross_leverage": 0.7957
+        },
+        {
+          "bar_open_utc": "2026-12-25T12:00:00Z",
+          "equity_usdt": 4903.7275,
+          "bar_gross_usdt": 20.3914,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.1418,
+          "gross_leverage": 0.9113
+        },
+        {
+          "bar_open_utc": "2026-12-25T16:00:00Z",
+          "equity_usdt": 4905.6545,
+          "bar_gross_usdt": 1.7929,
+          "bar_fund_usdt": 0.1341,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9113
+        },
+        {
+          "bar_open_utc": "2026-12-25T20:00:00Z",
+          "equity_usdt": 4888.8525,
+          "bar_gross_usdt": -16.8021,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9113
+        },
+        {
+          "bar_open_utc": "2026-12-26T00:00:00Z",
+          "equity_usdt": 4908.3139,
+          "bar_gross_usdt": 19.3277,
+          "bar_fund_usdt": 0.1337,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9113
+        },
+        {
+          "bar_open_utc": "2026-12-26T04:00:00Z",
+          "equity_usdt": 4915.3946,
+          "bar_gross_usdt": 7.3999,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.3192,
+          "gross_leverage": 0.9174
+        },
+        {
+          "bar_open_utc": "2026-12-26T08:00:00Z",
+          "equity_usdt": 4920.5869,
+          "bar_gross_usdt": 4.9302,
+          "bar_fund_usdt": 0.2621,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9174
+        },
+        {
+          "bar_open_utc": "2026-12-26T12:00:00Z",
+          "equity_usdt": 4924.8572,
+          "bar_gross_usdt": 4.2702,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9174
+        },
+        {
+          "bar_open_utc": "2026-12-26T16:00:00Z",
+          "equity_usdt": 4915.163,
+          "bar_gross_usdt": -9.9567,
+          "bar_fund_usdt": 0.2626,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9174
+        },
+        {
+          "bar_open_utc": "2026-12-26T20:00:00Z",
+          "equity_usdt": 4925.8912,
+          "bar_gross_usdt": 10.7281,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9174
+        }
+      ]
+    },
+    "real_funding_model": {
+      "initial_equity_usdt": 4951.0869,
+      "final_equity_usdt": 4925.9238,
+      "net_pnl_usdt": -25.1631,
+      "net_pnl_bps": -50.82,
+      "gross_pnl_usdt": -25.0496,
+      "funding_pnl_usdt": 1.5806,
+      "fee_usdt": -1.3553,
+      "slippage_usdt": -0.3388,
+      "turnover_notional_usdt": 6776.5845,
+      "rebalance_count": 19,
+      "deadband_hold_count": 269,
+      "min_notional_hold_count": 0,
+      "bar_curve": [
+        {
+          "bar_open_utc": "2026-12-23T00:00:00Z",
+          "equity_usdt": 4950.7754,
+          "bar_gross_usdt": 0.0,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.3115,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-23T04:00:00Z",
+          "equity_usdt": 4940.8309,
+          "bar_gross_usdt": -9.9444,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-23T08:00:00Z",
+          "equity_usdt": 4943.5904,
+          "bar_gross_usdt": 2.6558,
+          "bar_fund_usdt": 0.1037,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-23T12:00:00Z",
+          "equity_usdt": 4952.3714,
+          "bar_gross_usdt": 8.781,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-23T16:00:00Z",
+          "equity_usdt": 4935.5716,
+          "bar_gross_usdt": -16.9037,
+          "bar_fund_usdt": 0.104,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-23T20:00:00Z",
+          "equity_usdt": 4930.4149,
+          "bar_gross_usdt": -5.1567,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-24T00:00:00Z",
+          "equity_usdt": 4931.4984,
+          "bar_gross_usdt": 0.98,
+          "bar_fund_usdt": 0.1035,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-24T04:00:00Z",
+          "equity_usdt": 4918.1334,
+          "bar_gross_usdt": -13.365,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.2517
+        },
+        {
+          "bar_open_utc": "2026-12-24T08:00:00Z",
+          "equity_usdt": 4906.9195,
+          "bar_gross_usdt": -11.1748,
+          "bar_fund_usdt": 0.1032,
+          "bar_cost_usdt": 0.1424,
+          "gross_leverage": 0.3677
+        },
+        {
+          "bar_open_utc": "2026-12-24T12:00:00Z",
+          "equity_usdt": 4897.7882,
+          "bar_gross_usdt": -9.1313,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.3677
+        },
+        {
+          "bar_open_utc": "2026-12-24T16:00:00Z",
+          "equity_usdt": 4927.1204,
+          "bar_gross_usdt": 29.4243,
+          "bar_fund_usdt": 0.046,
+          "bar_cost_usdt": 0.1381,
+          "gross_leverage": 0.4799
+        },
+        {
+          "bar_open_utc": "2026-12-24T20:00:00Z",
+          "equity_usdt": 4912.3477,
+          "bar_gross_usdt": -14.7728,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.4799
+        },
+        {
+          "bar_open_utc": "2026-12-25T00:00:00Z",
+          "equity_usdt": 4912.9439,
+          "bar_gross_usdt": 0.5594,
+          "bar_fund_usdt": 0.1022,
+          "bar_cost_usdt": 0.0653,
+          "gross_leverage": 0.533
+        },
+        {
+          "bar_open_utc": "2026-12-25T04:00:00Z",
+          "equity_usdt": 4903.822,
+          "bar_gross_usdt": -8.6727,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.4492,
+          "gross_leverage": 0.8994
+        },
+        {
+          "bar_open_utc": "2026-12-25T08:00:00Z",
+          "equity_usdt": 4883.4351,
+          "bar_gross_usdt": -20.4102,
+          "bar_fund_usdt": 0.15,
+          "bar_cost_usdt": 0.1266,
+          "gross_leverage": 0.7957
+        },
+        {
+          "bar_open_utc": "2026-12-25T12:00:00Z",
+          "equity_usdt": 4903.6846,
+          "bar_gross_usdt": 20.3913,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.1418,
+          "gross_leverage": 0.9113
+        },
+        {
+          "bar_open_utc": "2026-12-25T16:00:00Z",
+          "equity_usdt": 4905.6314,
+          "bar_gross_usdt": 1.7929,
+          "bar_fund_usdt": 0.1539,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9113
+        },
+        {
+          "bar_open_utc": "2026-12-25T20:00:00Z",
+          "equity_usdt": 4888.8295,
+          "bar_gross_usdt": -16.802,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9113
+        },
+        {
+          "bar_open_utc": "2026-12-26T00:00:00Z",
+          "equity_usdt": 4908.3105,
+          "bar_gross_usdt": 19.3276,
+          "bar_fund_usdt": 0.1535,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9113
+        },
+        {
+          "bar_open_utc": "2026-12-26T04:00:00Z",
+          "equity_usdt": 4915.3912,
+          "bar_gross_usdt": 7.3999,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.3192,
+          "gross_leverage": 0.9174
+        },
+        {
+          "bar_open_utc": "2026-12-26T08:00:00Z",
+          "equity_usdt": 4920.6015,
+          "bar_gross_usdt": 4.9302,
+          "bar_fund_usdt": 0.2801,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9174
+        },
+        {
+          "bar_open_utc": "2026-12-26T12:00:00Z",
+          "equity_usdt": 4924.8717,
+          "bar_gross_usdt": 4.2702,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9174
+        },
+        {
+          "bar_open_utc": "2026-12-26T16:00:00Z",
+          "equity_usdt": 4915.1956,
+          "bar_gross_usdt": -9.9567,
+          "bar_fund_usdt": 0.2806,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9174
+        },
+        {
+          "bar_open_utc": "2026-12-26T20:00:00Z",
+          "equity_usdt": 4925.9238,
+          "bar_gross_usdt": 10.7282,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9174
+        }
+      ]
+    },
+    "extra_1bar_latency_model": {
+      "initial_equity_usdt": 4951.0869,
+      "final_equity_usdt": 4906.1786,
+      "net_pnl_usdt": -44.9083,
+      "net_pnl_bps": -90.7,
+      "gross_pnl_usdt": -44.7451,
+      "funding_pnl_usdt": 1.6349,
+      "fee_usdt": -1.4384,
+      "slippage_usdt": -0.3596,
+      "turnover_notional_usdt": 7192.23,
+      "rebalance_count": 21,
+      "deadband_hold_count": 267,
+      "min_notional_hold_count": 0,
+      "bar_curve": [
+        {
+          "bar_open_utc": "2026-12-23T00:00:00Z",
+          "equity_usdt": 4950.701,
+          "bar_gross_usdt": 0.0,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.3859,
+          "gross_leverage": 0.3118
+        },
+        {
+          "bar_open_utc": "2026-12-23T04:00:00Z",
+          "equity_usdt": 4935.6533,
+          "bar_gross_usdt": -15.0476,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.3118
+        },
+        {
+          "bar_open_utc": "2026-12-23T08:00:00Z",
+          "equity_usdt": 4942.5714,
+          "bar_gross_usdt": 6.7833,
+          "bar_fund_usdt": 0.1348,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.3118
+        },
+        {
+          "bar_open_utc": "2026-12-23T12:00:00Z",
+          "equity_usdt": 4952.9585,
+          "bar_gross_usdt": 10.3871,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.3118
+        },
+        {
+          "bar_open_utc": "2026-12-23T16:00:00Z",
+          "equity_usdt": 4933.228,
+          "bar_gross_usdt": -19.8658,
+          "bar_fund_usdt": 0.1353,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.3118
+        },
+        {
+          "bar_open_utc": "2026-12-23T20:00:00Z",
+          "equity_usdt": 4926.055,
+          "bar_gross_usdt": -7.173,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.3118
+        },
+        {
+          "bar_open_utc": "2026-12-24T00:00:00Z",
+          "equity_usdt": 4925.1405,
+          "bar_gross_usdt": -1.0491,
+          "bar_fund_usdt": 0.1346,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.3118
+        },
+        {
+          "bar_open_utc": "2026-12-24T04:00:00Z",
+          "equity_usdt": 4907.4359,
+          "bar_gross_usdt": -17.7046,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.3118
+        },
+        {
+          "bar_open_utc": "2026-12-24T08:00:00Z",
+          "equity_usdt": 4897.3804,
+          "bar_gross_usdt": -10.1896,
+          "bar_fund_usdt": 0.1341,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.3118
+        },
+        {
+          "bar_open_utc": "2026-12-24T12:00:00Z",
+          "equity_usdt": 4865.0859,
+          "bar_gross_usdt": -32.1826,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.1119,
+          "gross_leverage": 0.3354
+        },
+        {
+          "bar_open_utc": "2026-12-24T16:00:00Z",
+          "equity_usdt": 4905.3102,
+          "bar_gross_usdt": 40.2465,
+          "bar_fund_usdt": 0.0882,
+          "bar_cost_usdt": 0.1105,
+          "gross_leverage": 0.3571
+        },
+        {
+          "bar_open_utc": "2026-12-24T20:00:00Z",
+          "equity_usdt": 4890.7382,
+          "bar_gross_usdt": -14.3621,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.2099,
+          "gross_leverage": 0.5288
+        },
+        {
+          "bar_open_utc": "2026-12-25T00:00:00Z",
+          "equity_usdt": 4891.3535,
+          "bar_gross_usdt": 0.4955,
+          "bar_fund_usdt": 0.1198,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.5288
+        },
+        {
+          "bar_open_utc": "2026-12-25T04:00:00Z",
+          "equity_usdt": 4881.1789,
+          "bar_gross_usdt": -10.1097,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0649,
+          "gross_leverage": 0.5819
+        },
+        {
+          "bar_open_utc": "2026-12-25T08:00:00Z",
+          "equity_usdt": 4863.7028,
+          "bar_gross_usdt": -17.1944,
+          "bar_fund_usdt": 0.1455,
+          "bar_cost_usdt": 0.4272,
+          "gross_leverage": 0.7735
+        },
+        {
+          "bar_open_utc": "2026-12-25T12:00:00Z",
+          "equity_usdt": 4880.9729,
+          "bar_gross_usdt": 17.4416,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.1716,
+          "gross_leverage": 0.9141
+        },
+        {
+          "bar_open_utc": "2026-12-25T16:00:00Z",
+          "equity_usdt": 4882.9079,
+          "bar_gross_usdt": 1.7806,
+          "bar_fund_usdt": 0.1543,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9141
+        },
+        {
+          "bar_open_utc": "2026-12-25T20:00:00Z",
+          "equity_usdt": 4866.0667,
+          "bar_gross_usdt": -16.8412,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9141
+        },
+        {
+          "bar_open_utc": "2026-12-26T00:00:00Z",
+          "equity_usdt": 4885.6729,
+          "bar_gross_usdt": 19.4524,
+          "bar_fund_usdt": 0.1538,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9141
+        },
+        {
+          "bar_open_utc": "2026-12-26T04:00:00Z",
+          "equity_usdt": 4893.0495,
+          "bar_gross_usdt": 7.3766,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9141
+        },
+        {
+          "bar_open_utc": "2026-12-26T08:00:00Z",
+          "equity_usdt": 4900.8635,
+          "bar_gross_usdt": 7.9756,
+          "bar_fund_usdt": 0.1547,
+          "bar_cost_usdt": 0.3163,
+          "gross_leverage": 0.9185
+        },
+        {
+          "bar_open_utc": "2026-12-26T12:00:00Z",
+          "equity_usdt": 4905.1372,
+          "bar_gross_usdt": 4.2737,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9185
+        },
+        {
+          "bar_open_utc": "2026-12-26T16:00:00Z",
+          "equity_usdt": 4895.4738,
+          "bar_gross_usdt": -9.9432,
+          "bar_fund_usdt": 0.2798,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9185
+        },
+        {
+          "bar_open_utc": "2026-12-26T20:00:00Z",
+          "equity_usdt": 4906.1786,
+          "bar_gross_usdt": 10.7048,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9185
+        }
+      ]
+    }
+  },
+  "equity_reconciliation": {
+    "start_equity_usdt": 4951.09,
+    "live_overlap_end_equity_usdt": 4630.25,
+    "live_latest_end_equity_usdt": 4622.9,
+    "live_overlap_pnl_usdt": -320.8369,
+    "live_overlap_pnl_bps": -648.01,
+    "live_full_pnl_usdt": -328.1869,
+    "post_cache_tail_pnl_usdt": -7.35,
+    "offline_ideal_pnl_usdt": -67.7539,
+    "offline_ideal_pnl_bps": -136.85,
+    "offline_real_funding_pnl_usdt": -25.1631,
+    "total_live_minus_ideal_drift_usdt": -253.083,
+    "total_live_minus_ideal_drift_bps": -511.17,
+    "five_factor_explained_usdt": -132.9316,
+    "five_factor_explained_bps": -268.49,
+    "legacy_backfill_pnl_usdt": -184.0569,
+    "residual_position_and_legacy_drift_usdt": -120.1514,
+    "residual_position_and_legacy_drift_bps": -242.68
+  },
+  "five_drift_components": {
+    "signal_latency_drift": {
+      "usdt": -61.1542,
+      "bps_of_equity": -123.52,
+      "bps_of_notional": -17.18,
+      "fill_vs_bar_close_usdt": -56.2303,
+      "extra_bar_lag_sensitivity_usdt": -19.6955,
+      "fills_evaluated": 28
+    },
+    "deadband_and_min_notional_drift": {
+      "usdt": 42.5582,
+      "bps_of_equity": 85.96,
+      "bps_of_notional": 11.96,
+      "deadband_holds": 269,
+      "min_notional_holds": 0,
+      "turnover_saved_usdt": 5165.27
+    },
+    "maker_queue_miss_opportunity_cost": {
+      "usdt": -107.232,
+      "bps_of_equity": -216.58,
+      "bps_of_notional": -30.12,
+      "missed_favorable_fill_usdt": -122.6088,
+      "saved_adverse_selection_usdt": 15.3768,
+      "cancelled_or_rejected_orders": 61,
+      "unique_cancel_replace_chains": 27,
+      "matched_counterfactuals": 27
+    },
+    "fee_and_slippage_drift": {
+      "usdt": -8.1849,
+      "bps_of_equity": -16.53,
+      "bps_of_notional": -2.3,
+      "live_commission_usdt": -9.879,
+      "live_implementation_shortfall_usdt": -0.0,
+      "modeled_fee_and_slip_usdt": -1.6941,
+      "live_avg_fee_bps": 2.0,
+      "maker_fee_savings_vs_taker_usdt": 10.6796
+    },
+    "funding_settlement_drift": {
+      "usdt": 1.0813,
+      "bps_of_equity": 2.18,
+      "bps_of_notional": 0.3,
+      "live_funding_fee_usdt": 2.6299,
+      "modeled_funding_usdt": 1.5486,
+      "real_hist_funding_replay_usdt": 1.5806
+    }
+  },
+  "execution_diagnostics": {
+    "maker_ratio_pct": 100.0,
+    "heartbeat_maker_fills": 7,
+    "heartbeat_taker_fills": 0,
+    "heartbeat_cancels": 10,
+    "heartbeat_replaces": 10,
+    "heartbeat_adverse_pauses": 2,
+    "heartbeat_mean_is_bps": -1.6422,
+    "adverse_pause_vs_queue_miss_tradeoff": "NET_QUEUE_MISS_DRAG",
+    "legacy_p574_backfill_drag_usdt": -184.0569,
+    "live_exec_win_rate_pct": 58.82,
+    "aligned_equity_curve_4h": [
+      {
+        "bar_open_utc": "2026-12-23T00:00:00Z",
+        "live_equity_usdt": 4927.23,
+        "replay_equity_usdt": 4950.78,
+        "gap_usdt": -23.54
+      },
+      {
+        "bar_open_utc": "2026-12-23T04:00:00Z",
+        "live_equity_usdt": 4937.93,
+        "replay_equity_usdt": 4940.83,
+        "gap_usdt": -2.9
+      },
+      {
+        "bar_open_utc": "2026-12-23T08:00:00Z",
+        "live_equity_usdt": 4924.13,
+        "replay_equity_usdt": 4943.59,
+        "gap_usdt": -19.46
+      },
+      {
+        "bar_open_utc": "2026-12-23T12:00:00Z",
+        "live_equity_usdt": 4919.88,
+        "replay_equity_usdt": 4952.37,
+        "gap_usdt": -32.49
+      },
+      {
+        "bar_open_utc": "2026-12-23T16:00:00Z",
+        "live_equity_usdt": 4927.92,
+        "replay_equity_usdt": 4935.57,
+        "gap_usdt": -7.66
+      },
+      {
+        "bar_open_utc": "2026-12-23T20:00:00Z",
+        "live_equity_usdt": 4895.15,
+        "replay_equity_usdt": 4930.41,
+        "gap_usdt": -35.26
+      },
+      {
+        "bar_open_utc": "2026-12-24T00:00:00Z",
+        "live_equity_usdt": 4890.44,
+        "replay_equity_usdt": 4931.5,
+        "gap_usdt": -41.05
+      },
+      {
+        "bar_open_utc": "2026-12-24T04:00:00Z",
+        "live_equity_usdt": 4900.15,
+        "replay_equity_usdt": 4918.13,
+        "gap_usdt": -17.98
+      },
+      {
+        "bar_open_utc": "2026-12-24T08:00:00Z",
+        "live_equity_usdt": 4886.36,
+        "replay_equity_usdt": 4906.92,
+        "gap_usdt": -20.56
+      },
+      {
+        "bar_open_utc": "2026-12-24T12:00:00Z",
+        "live_equity_usdt": 4868.46,
+        "replay_equity_usdt": 4897.79,
+        "gap_usdt": -29.32
+      },
+      {
+        "bar_open_utc": "2026-12-24T16:00:00Z",
+        "live_equity_usdt": 4835.05,
+        "replay_equity_usdt": 4927.12,
+        "gap_usdt": -92.07
+      },
+      {
+        "bar_open_utc": "2026-12-24T20:00:00Z",
+        "live_equity_usdt": 4748.55,
+        "replay_equity_usdt": 4912.35,
+        "gap_usdt": -163.8
+      },
+      {
+        "bar_open_utc": "2026-12-25T00:00:00Z",
+        "live_equity_usdt": 4724.32,
+        "replay_equity_usdt": 4912.94,
+        "gap_usdt": -188.62
+      },
+      {
+        "bar_open_utc": "2026-12-25T04:00:00Z",
+        "live_equity_usdt": 4724.11,
+        "replay_equity_usdt": 4903.82,
+        "gap_usdt": -179.71
+      },
+      {
+        "bar_open_utc": "2026-12-25T08:00:00Z",
+        "live_equity_usdt": 4708.2,
+        "replay_equity_usdt": 4883.44,
+        "gap_usdt": -175.23
+      },
+      {
+        "bar_open_utc": "2026-12-25T12:00:00Z",
+        "live_equity_usdt": 4603.77,
+        "replay_equity_usdt": 4903.68,
+        "gap_usdt": -299.91
+      },
+      {
+        "bar_open_utc": "2026-12-25T16:00:00Z",
+        "live_equity_usdt": 4603.44,
+        "replay_equity_usdt": 4905.63,
+        "gap_usdt": -302.19
+      },
+      {
+        "bar_open_utc": "2026-12-25T20:00:00Z",
+        "live_equity_usdt": 4604.65,
+        "replay_equity_usdt": 4888.83,
+        "gap_usdt": -284.18
+      },
+      {
+        "bar_open_utc": "2026-12-26T00:00:00Z",
+        "live_equity_usdt": 4598.67,
+        "replay_equity_usdt": 4908.31,
+        "gap_usdt": -309.64
+      },
+      {
+        "bar_open_utc": "2026-12-26T04:00:00Z",
+        "live_equity_usdt": 4595.28,
+        "replay_equity_usdt": 4915.39,
+        "gap_usdt": -320.11
+      },
+      {
+        "bar_open_utc": "2026-12-26T08:00:00Z",
+        "live_equity_usdt": 4617.15,
+        "replay_equity_usdt": 4920.6,
+        "gap_usdt": -303.46
+      },
+      {
+        "bar_open_utc": "2026-12-26T12:00:00Z",
+        "live_equity_usdt": 4622.47,
+        "replay_equity_usdt": 4924.87,
+        "gap_usdt": -302.4
+      },
+      {
+        "bar_open_utc": "2026-12-26T16:00:00Z",
+        "live_equity_usdt": 4609.69,
+        "replay_equity_usdt": 4915.2,
+        "gap_usdt": -305.51
+      },
+      {
+        "bar_open_utc": "2026-12-26T20:00:00Z",
+        "live_equity_usdt": 4630.25,
+        "replay_equity_usdt": 4925.92,
+        "gap_usdt": -295.67
+      }
+    ]
+  }
+}

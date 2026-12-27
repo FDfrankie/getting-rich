@@ -198,26 +198,59 @@ def run_brain_feedback_cycle(
     state_dir: Path,
     *,
     force_retrain: bool = False,
-    min_new_rows: int = 200,
+    min_new_rows: int = 80,
 ) -> dict[str, Any]:
     from worldquant_brain.alpha_factory_v2 import compute_adaptive_region_dataset_weights
-    from worldquant_brain.local_alpha_prescreener import train_brain_surrogate_models
+    from worldquant_brain.local_alpha_prescreener import (
+        refresh_corr_prior_shift_buffer,
+        train_brain_surrogate_models,
+    )
 
     db_path = state_dir / "alpha_vault.db"
     models_dir = state_dir / "models"
     meta_path = models_dir / "brain_surrogate_prescreener.json"
     pkl_path = models_dir / "brain_surrogate_prescreener.pkl"
     fb_path = base_dir / "data_persistence" / "failed_checks_feedback.json"
+    state_path = base_dir / "data_persistence" / DEFAULT_STATE_FILENAME
 
     total_rows = _count_funnel_rows(db_path)
     prev_meta = _read_json_dict(meta_path)
+    prev_state = _read_json_dict(state_path)
+    prev_brain_state = prev_state.get("brain") if isinstance(prev_state.get("brain"), Mapping) else {}
     prev_rows = int(prev_meta.get("train_rows") or 0) + int(prev_meta.get("val_rows") or 0)
     new_rows = max(0, total_rows - prev_rows)
     model_missing = not pkl_path.is_file()
     prev_corr_auc = _safe_float(prev_meta.get("corr_auc"), 0.0)
     prev_corr_ece = _safe_float(prev_meta.get("corr_ece"), 0.0) if prev_meta.get("corr_ece") is not None else 0.0
-    corr_degraded = bool((prev_corr_auc > 0.0 and prev_corr_auc < 0.68) or prev_corr_ece > 0.12)
-    should_retrain = bool(total_rows >= 100 and (force_retrain or model_missing or (corr_degraded and new_rows > 0) or new_rows >= max(1, int(min_new_rows))))
+    prev_oof_corr_auc = _safe_float(prev_meta.get("oof_corr_auc"), 0.0)
+    prev_oof_corr_ece = _safe_float(prev_meta.get("oof_corr_ece"), 0.0) if prev_meta.get("oof_corr_ece") is not None else 0.0
+    corr_degraded = bool(
+        (prev_corr_auc > 0.0 and prev_corr_auc < 0.68)
+        or prev_corr_ece > 0.12
+        or (prev_oof_corr_auc > 0.0 and prev_oof_corr_auc < 0.65)
+        or prev_oof_corr_ece > 0.15
+    )
+    last_attempt_rows = max(
+        int(prev_brain_state.get("last_retrain_attempt_total_rows") or 0),
+        int(prev_meta.get("last_retrain_attempt_total_rows") or 0),
+    )
+    last_attempt_utc = str(
+        prev_brain_state.get("last_retrain_attempt_utc")
+        or prev_meta.get("last_retrain_attempt_utc")
+        or ""
+    )
+    already_attempted_at_rows = bool(last_attempt_rows > 0 and total_rows <= last_attempt_rows)
+    should_retrain = bool(
+        total_rows >= 100
+        and (
+            force_retrain
+            or model_missing
+            or (
+                (not already_attempted_at_rows)
+                and ((corr_degraded and new_rows > 0) or new_rows >= max(1, int(min_new_rows)))
+            )
+        )
+    )
 
     retrained = False
     pass_saved = False
@@ -230,6 +263,8 @@ def run_brain_feedback_cycle(
         try:
             res = train_brain_surrogate_models(db_path, model_dir=models_dir)
             if res.get("ok"):
+                last_attempt_rows = total_rows
+                last_attempt_utc = datetime.now(timezone.utc).isoformat()
                 retrained = bool(res.get("saved"))
                 pass_saved = bool(res.get("pass_saved", retrained))
                 corr_saved = bool(res.get("corr_saved", retrained))
@@ -243,11 +278,28 @@ def run_brain_feedback_cycle(
                         model_summary = res
                     calibrator_kind = str(model_summary.get("calibrator_kind") or (model_summary.get("corr_calibration") or {}).get("calibrator_kind") or calibrator_kind)
                     estimator_kind = str(model_summary.get("estimator_kind") or estimator_kind)
-                elif not model_summary:
-                    model_summary = res
+                else:
+                    if meta_path.is_file() and prev_meta:
+                        try:
+                            _meta_upd = dict(prev_meta)
+                            _meta_upd["last_retrain_attempt_total_rows"] = last_attempt_rows
+                            _meta_upd["last_retrain_attempt_utc"] = last_attempt_utc
+                            atomic_write_json(meta_path, _meta_upd, indent=2, ensure_ascii=False, allow_nan=False)
+                        except Exception as _mu_exc:
+                            _logger.debug("last_retrain_attempt metadata write skipped: %s", _mu_exc)
+                    if not model_summary:
+                        model_summary = res
         except Exception as _tr_exc:
             train_error = f"{type(_tr_exc).__name__}: {_tr_exc}"
             _logger.warning("train_brain_surrogate_models failed; keeping prev_meta: %s", train_error)
+
+    prior_shift_refreshed = False
+    if new_rows > 0 and pkl_path.is_file():
+        try:
+            ps_res = refresh_corr_prior_shift_buffer(db_path, model_dir=models_dir)
+            prior_shift_refreshed = bool(isinstance(ps_res, Mapping) and ps_res.get("refreshed"))
+        except Exception as _ps_exc:
+            _logger.debug("refresh_corr_prior_shift_buffer skipped: %s", _ps_exc)
 
     cal = model_summary.get("corr_calibration") if isinstance(model_summary.get("corr_calibration"), Mapping) else {}
     rec_thr = model_summary.get("recommended_corr_threshold", cal.get("recommended_corr_threshold"))
@@ -301,6 +353,9 @@ def run_brain_feedback_cycle(
         "corr_candidates": dict(model_summary.get("corr_candidates") or {}) if isinstance(model_summary.get("corr_candidates"), Mapping) else {},
         "train_error": train_error,
         "should_retrain": should_retrain,
+        "last_retrain_attempt_total_rows": last_attempt_rows,
+        "last_retrain_attempt_utc": last_attempt_utc,
+        "prior_shift_buffer_refreshed": prior_shift_refreshed,
         "total_rows": total_rows,
         "prev_rows": prev_rows,
         "new_rows": new_rows,
@@ -330,6 +385,11 @@ def run_brain_feedback_cycle(
         "oof_corr_auc": (
             round(_safe_float(model_summary.get("oof_corr_auc"), 0.0), 4)
             if model_summary.get("oof_corr_auc") is not None
+            else None
+        ),
+        "oof_corr_fold_auc": (
+            round(_safe_float(model_summary.get("oof_corr_fold_auc"), 0.0), 4)
+            if model_summary.get("oof_corr_fold_auc") is not None
             else None
         ),
         "oof_corr_brier": (
@@ -541,7 +601,7 @@ def run_continuous_feedback_cycle(
     *,
     scope: str = "all",
     force_retrain: bool = False,
-    min_new_rows: int = 200,
+    min_new_rows: int = 80,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     root = Path(base_dir) if base_dir is not None else Path(__file__).resolve().parents[1]

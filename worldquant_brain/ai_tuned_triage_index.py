@@ -44,6 +44,7 @@ from worldquant_brain.local_alpha_prescreener import (
     _surrogate_core_signature,
     _surrogate_non_pv_tokens,
     _surrogate_prefix,
+    apply_causal_prior_shift,
     extract_alpha_surrogate_features,
     resolve_effective_corr_threshold,
 )
@@ -423,6 +424,8 @@ def _score_batch_with_surrogate(
     pass_model = art.get("pass_model")
     corr_model = art.get("corr_model")
     cal_obj = art.get("corr_calibrator")
+    cps_obj = art.get("corr_prior_shift") if isinstance(art.get("corr_prior_shift"), dict) else None
+    use_prior_shift = bool(cps_obj is not None and cps_obj.get("enabled"))
 
     for start in range(0, n, max(256, int(chunk_size))):
         end = min(n, start + max(256, int(chunk_size)))
@@ -553,7 +556,35 @@ def _score_batch_with_surrogate(
             pass_out[start:end] = np.clip(np.asarray(pass_model.predict_proba(mat_p)[:, 1], dtype=np.float64), 0.0, 1.0)
         if corr_model is not None:
             raw_c = np.asarray(corr_model.predict_proba(mat_c)[:, 1], dtype=np.float64)
-            corr_out[start:end] = np.clip(_apply_corr_calibrator_vec(raw_c, cal_obj), 0.0, 1.0)
+            if use_prior_shift and cps_obj is not None:
+                _tr_p = float(cps_obj.get("train_prior") or 0.25)
+                _damp = float(cps_obj.get("damp") or 0.75)
+                _min_obs = max(1, int(cps_obj.get("min_obs") or 12))
+                _win = int(cps_obj.get("window") or 30)
+                _pcnt = float(cps_obj.get("pseudo_count") or 4.0)
+                _by_reg = cps_obj.get("recent_labels_by_region") or {}
+                _glob_h = list(cps_obj.get("recent_labels_global") or [])
+                for row_i in range(m):
+                    _ru = candidates[start + row_i]["region"]
+                    _rh = _by_reg.get(_ru) if isinstance(_by_reg, dict) else None
+                    _uh = _rh if (isinstance(_rh, list) and len(_rh) >= _min_obs) else _glob_h
+                    corr_out[start + row_i] = min(
+                        1.0,
+                        max(
+                            0.0,
+                            apply_causal_prior_shift(
+                                float(raw_c[row_i]),
+                                _tr_p,
+                                _uh,
+                                damp=_damp,
+                                min_obs=_min_obs,
+                                window=_win,
+                                pseudo_count=_pcnt,
+                            ),
+                        ),
+                    )
+            else:
+                corr_out[start:end] = np.clip(_apply_corr_calibrator_vec(raw_c, cal_obj), 0.0, 1.0)
 
     return pass_out, corr_out, thr_out
 
@@ -593,7 +624,7 @@ def build_ai_tuned_triage_index(
     pool_seen_skels: set[tuple[str, int, tuple[str, ...], frozenset[str]]] = set()
     lint_cache: dict[tuple[str, int, str, int, str, float], dict[str, Any]] = {}
 
-    rows_x: list[tuple[str, str, str, str, int, str, float, float, float, str, str]] = []
+    rows_x: list[tuple[str, str, str, str, int, str, float, float, float, str, str, str, str]] = []
     survivors: list[dict[str, Any]] = []
     total_raw_items = 0
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -678,14 +709,14 @@ def build_ai_tuned_triage_index(
                     x_reason = "X:USA_D0_INVALID"
 
             if x_reason:
-                rows_x.append((chash, "X", x_reason, reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                rows_x.append((chash, "X", x_reason, reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso, norm, expr))
                 continue
 
             op_set, field_set, sorted_ops = _extract_ast_tokens(expr)
             norm_k = (reg_u, dly, norm)
             skel_k = (reg_u, dly, sorted_ops, field_set)
             if norm_k in pool_seen_norms or (field_set and skel_k in pool_seen_skels):
-                rows_x.append((chash, "X", "X:CANONICAL_AST_DUP", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                rows_x.append((chash, "X", "X:CANONICAL_AST_DUP", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso, norm, expr))
                 continue
             pool_seen_norms.add(norm_k)
             if field_set:
@@ -693,7 +724,7 @@ def build_ai_tuned_triage_index(
 
             vault_sim = vault_idx.max_ast_similarity(reg_u, dly, norm, op_set, field_set, sorted_ops)
             if vault_sim > 0.85:
-                rows_x.append((chash, "X", "X:VAULT_AST_CLONE", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                rows_x.append((chash, "X", "X:VAULT_AST_CLONE", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso, norm, expr))
                 continue
 
             fc_jacc = failed_idx.max_field_jaccard(reg_u, dly, field_set)
@@ -704,6 +735,7 @@ def build_ai_tuned_triage_index(
             survivors.append({
                 "chash": chash,
                 "expression": expr,
+                "canon_norm": norm,
                 "region": reg_u,
                 "delay": dly,
                 "dataset_id": ds_id,
@@ -722,7 +754,7 @@ def build_ai_tuned_triage_index(
         base_max_corr_risk=base_max_corr_risk,
     )
 
-    all_rows: list[tuple[str, str, str, str, int, str, float, float, float, str, str]] = list(rows_x)
+    all_rows: list[tuple[str, str, str, str, int, str, float, float, float, str, str, str, str]] = list(rows_x)
     for i, cand in enumerate(survivors):
         reg_u = cand["region"]
         dly = cand["delay"]
@@ -770,6 +802,8 @@ def build_ai_tuned_triage_index(
             round(p_pass, 5),
             cand["batch_file"],
             now_iso,
+            cand["canon_norm"],
+            cand["expression"],
         ))
 
     target_index.parent.mkdir(parents=True, exist_ok=True)
@@ -779,6 +813,8 @@ def build_ai_tuned_triage_index(
             tmp_db.unlink()
         except OSError as rm_exc:
             _logger.debug("old triage tmp unlink skipped: %s", rm_exc)
+    model_pkl_path = target_model_dir / "brain_surrogate_prescreener.pkl"
+    model_mtime_val = float(model_pkl_path.stat().st_mtime) if model_pkl_path.is_file() else 0.0
     try:
         with closing(sqlite3.connect(str(tmp_db), timeout=10.0)) as conn:
             conn.execute("PRAGMA journal_mode=DELETE")
@@ -796,20 +832,38 @@ def build_ai_tuned_triage_index(
                     corr_risk REAL NOT NULL,
                     pass_prob REAL NOT NULL,
                     batch_file TEXT NOT NULL,
-                    indexed_at_utc TEXT NOT NULL
+                    indexed_at_utc TEXT NOT NULL,
+                    canon_norm TEXT,
+                    expression TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE triage_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
                 )
                 """
             )
             conn.executemany(
                 """
                 INSERT OR REPLACE INTO ai_tuned_triage
-                    (candidate_hash, tier, reason, region, delay, dataset_id, ev_score, corr_risk, pass_prob, batch_file, indexed_at_utc)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (candidate_hash, tier, reason, region, delay, dataset_id, ev_score, corr_risk, pass_prob, batch_file, indexed_at_utc, canon_norm, expression)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 all_rows,
             )
+            conn.executemany(
+                "INSERT OR REPLACE INTO triage_meta (key, value) VALUES (?, ?)",
+                [
+                    ("last_model_mtime", str(model_mtime_val)),
+                    ("indexed_at_utc", now_iso),
+                ],
+            )
             conn.execute("CREATE INDEX idx_triage_tier_reg ON ai_tuned_triage (tier, region, delay)")
             conn.execute("CREATE INDEX idx_triage_ev ON ai_tuned_triage (tier, ev_score DESC)")
+            conn.execute("CREATE INDEX idx_triage_reg_dly_norm ON ai_tuned_triage (region, delay, canon_norm)")
             conn.commit()
         _atomic_replace_with_retry(tmp_db, target_index)
     except Exception:
@@ -830,7 +884,7 @@ def build_ai_tuned_triage_index(
     c_reasons: Counter[str] = Counter()
     a_reasons: Counter[str] = Counter()
 
-    for _ch, tier, reason, reg_u, dly, _ds, _ev, _cr, _pp, _bf, _ts in all_rows:
+    for _ch, tier, reason, reg_u, dly, _ds, _ev, _cr, _pp, _bf, _ts, _cn, _ex in all_rows:
         tier_counts[tier] += 1
         r_d = tier_by_region.setdefault(reg_u, {"A": 0, "B": 0, "C": 0, "X": 0})
         r_d[tier] = r_d.get(tier, 0) + 1
@@ -868,6 +922,52 @@ def build_ai_tuned_triage_index(
     return report
 
 
+def _resolve_batch_file_path(pool_dir: Path, bf_name: str) -> Path | None:
+    if not bf_name:
+        return None
+    direct = pool_dir / bf_name
+    if direct.is_file():
+        return direct
+    arch = pool_dir / "_archive" / bf_name
+    if arch.is_file():
+        return arch
+    return None
+
+
+def _load_batch_hash_map(pool_dir: Path, bf_names: set[str]) -> dict[str, tuple[str, str, str]]:
+    out: dict[str, tuple[str, str, str]] = {}
+    for bf_name in sorted(bf_names):
+        bf_path = _resolve_batch_file_path(pool_dir, bf_name)
+        if bf_path is None:
+            continue
+        parsed = _read_batch_json_safe(bf_path)
+        if parsed is None:
+            continue
+        _bid, raw_items = parsed
+        batch_n = len(raw_items)
+        for item in raw_items:
+            if not isinstance(item, Mapping):
+                continue
+            expr = str(item.get("expression") or "").strip()
+            if not expr:
+                continue
+            sett = _sanitize_settings(
+                item.get("settings") if isinstance(item.get("settings"), Mapping) else {},
+                item=item,
+                batch_size=batch_n,
+            )
+            reg_u = str(sett.get("region") or "USA").strip().upper() or "USA"
+            chash = _candidate_hash(
+                reg_u,
+                expr,
+                int(sett.get("decay") or 0),
+                str(sett.get("neutralization") or ""),
+                float(sett.get("truncation") or 0.0),
+            )
+            out[chash] = (_canon_norm(expr), expr, bf_name)
+    return out
+
+
 def update_ai_tuned_triage_incremental(
     *,
     pool_dir: str | Path | None = None,
@@ -877,7 +977,8 @@ def update_ai_tuned_triage_incremental(
     feedback_path: str | Path | None = None,
     surrogate_model_dir: str | Path | None = None,
     base_max_corr_risk: float = 0.88,
-    tier_c_cooldown_days: float = 7.0,
+    tier_c_cooldown_days: float | None = None,
+    tier_c_cooldown_hours: float | None = None,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     target_index = Path(index_path) if index_path is not None else default_triage_index_path()
@@ -896,16 +997,60 @@ def update_ai_tuned_triage_incremental(
     target_fb = Path(feedback_path) if feedback_path is not None else _DEFAULT_FEEDBACK_PATH
     target_model_dir = Path(surrogate_model_dir) if surrogate_model_dir is not None else default_surrogate_model_dir()
     now_dt = datetime.now(timezone.utc)
+    now_ep = now_dt.timestamp()
     now_iso = now_dt.isoformat()
 
-    existing_hashes: set[str] = set()
-    last_ts_epoch = 0.0
-    aged_c_rows: list[tuple[str, str, int, str, float, float, float, str]] = []
+    model_pkl_path = target_model_dir / "brain_surrogate_prescreener.pkl"
+    cur_model_mtime = float(model_pkl_path.stat().st_mtime) if model_pkl_path.is_file() else 0.0
+
     with closing(sqlite3.connect(str(target_index), timeout=10.0)) as conn:
-        for ch, tier, reg_u, dly, ds_id, ev_s, corr_r, pass_p, bf_name, idx_ts in conn.execute(
-            "SELECT candidate_hash, tier, region, delay, dataset_id, ev_score, corr_risk, pass_prob, batch_file, indexed_at_utc FROM ai_tuned_triage"
+        tcols = {str(r[1]).lower() for r in conn.execute("PRAGMA table_info(ai_tuned_triage)").fetchall() if len(r) > 1}
+        if "canon_norm" not in tcols:
+            conn.execute("ALTER TABLE ai_tuned_triage ADD COLUMN canon_norm TEXT")
+        if "expression" not in tcols:
+            conn.execute("ALTER TABLE ai_tuned_triage ADD COLUMN expression TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_triage_reg_dly_norm ON ai_tuned_triage (region, delay, canon_norm)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS triage_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+            """
+        )
+        meta_row = conn.execute("SELECT value FROM triage_meta WHERE key = 'last_model_mtime'").fetchone()
+        last_model_mtime = float(meta_row[0]) if (meta_row and meta_row[0]) else 0.0
+        model_advanced = bool(cur_model_mtime > 0.0 and cur_model_mtime > (last_model_mtime + 1e-6))
+
+        missing_rows = conn.execute(
+            "SELECT candidate_hash, batch_file FROM ai_tuned_triage WHERE canon_norm IS NULL"
+        ).fetchall()
+        if missing_rows:
+            missing_bfs = {str(bf or "") for _ch, bf in missing_rows if bf}
+            hash_map = _load_batch_hash_map(target_pool, missing_bfs)
+            backfill_updates: list[tuple[str, str, str]] = []
+            for ch, _bf in missing_rows:
+                ch_s = str(ch)
+                hit = hash_map.get(ch_s)
+                if hit is not None:
+                    backfill_updates.append((hit[0], hit[1], ch_s))
+                else:
+                    backfill_updates.append(("", "", ch_s))
+            if backfill_updates:
+                conn.executemany(
+                    "UPDATE ai_tuned_triage SET canon_norm = ?, expression = COALESCE(NULLIF(expression, ''), ?) WHERE candidate_hash = ?",
+                    backfill_updates,
+                )
+        conn.commit()
+
+        existing_hashes: set[str] = set()
+        non_x_rows: list[tuple[str, str, str, str, int, str, float, float, float, str, str, str, str]] = []
+        last_ts_epoch = 0.0
+        for ch, tier, rsn, reg_u, dly, ds_id, ev_s, corr_r, pass_p, bf_name, idx_ts, c_norm, expr_s in conn.execute(
+            "SELECT candidate_hash, tier, reason, region, delay, dataset_id, ev_score, corr_risk, pass_prob, batch_file, indexed_at_utc, COALESCE(canon_norm, ''), COALESCE(expression, '') FROM ai_tuned_triage"
         ):
-            existing_hashes.add(str(ch))
+            ch_s = str(ch)
+            existing_hashes.add(ch_s)
             if idx_ts:
                 try:
                     dt_v = datetime.fromisoformat(str(idx_ts).replace("Z", "+00:00"))
@@ -914,12 +1059,27 @@ def update_ai_tuned_triage_incremental(
                     ep = dt_v.timestamp()
                     if ep > last_ts_epoch:
                         last_ts_epoch = ep
-                    if tier == "C" and (now_dt.timestamp() - ep) >= float(tier_c_cooldown_days) * 86400.0:
-                        aged_c_rows.append((str(ch), str(reg_u), int(dly), str(ds_id), float(ev_s), float(corr_r), float(pass_p), str(bf_name)))
                 except ValueError:
-                    dt_v = None
+                    pass
+            if str(tier) != "X":
+                non_x_rows.append((
+                    ch_s,
+                    str(tier),
+                    str(rsn or ""),
+                    str(reg_u),
+                    int(dly),
+                    str(ds_id),
+                    float(ev_s),
+                    float(corr_r),
+                    float(pass_p),
+                    str(bf_name),
+                    str(idx_ts or ""),
+                    str(c_norm or ""),
+                    str(expr_s or ""),
+                ))
 
     simulated_hashes: set[str] = set()
+    simulated_reg_dly_norms: set[tuple[str, int, str]] = set()
     if target_vault.is_file():
         try:
             uri = f"file:{target_vault.as_posix()}?mode=ro"
@@ -928,20 +1088,65 @@ def update_ai_tuned_triage_incremental(
                     for (ch_s,) in vconn.execute("SELECT candidate_hash FROM ai_tuned_ingest_history"):
                         if ch_s:
                             simulated_hashes.add(str(ch_s))
+                if vconn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='funnel_reference_db'").fetchone():
+                    for expr_f, s_json_f in vconn.execute(
+                        "SELECT expression, settings_json FROM funnel_reference_db WHERE expression IS NOT NULL AND expression != ''"
+                    ):
+                        reg_f, dly_f = _parse_region_delay(s_json_f)
+                        cn_f = _canon_norm(str(expr_f))
+                        if cn_f:
+                            simulated_reg_dly_norms.add((reg_f, dly_f, cn_f))
         except Exception as exc:
-            _logger.debug("incremental triage ingest_history scan warning: %s", exc)
+            _logger.debug("incremental triage simulated scan warning: %s", exc)
+
+    sim_x_targets: list[tuple[str, str]] = []
+    sim_x_set: set[str] = set()
+    c_eval_rows: list[tuple[str, str, str, str, int, str, float, float, float, str, str, str, str, bool]] = []
+    for row in non_x_rows:
+        ch_s, tier, rsn, reg_u, dly, ds_id, ev_s, corr_r, pass_p, bf_name, idx_ts, c_norm, expr_s = row
+        if ch_s in simulated_hashes or (c_norm and (reg_u, dly, c_norm) in simulated_reg_dly_norms):
+            sim_x_targets.append((now_iso, ch_s))
+            sim_x_set.add(ch_s)
+            continue
+        if tier == "C":
+            age_sec = 0.0
+            if idx_ts:
+                try:
+                    dt_v = datetime.fromisoformat(idx_ts.replace("Z", "+00:00"))
+                    if dt_v.tzinfo is None:
+                        dt_v = dt_v.replace(tzinfo=timezone.utc)
+                    age_sec = max(0.0, now_ep - dt_v.timestamp())
+                except ValueError:
+                    age_sec = 0.0
+            if tier_c_cooldown_days is not None:
+                req_sec = float(tier_c_cooldown_days) * 86400.0
+            elif tier_c_cooldown_hours is not None:
+                req_sec = float(tier_c_cooldown_hours) * 3600.0
+            elif rsn == "C:FAILED_CORR_FIELD_OVERLAP":
+                req_sec = 72.0 * 3600.0
+            else:
+                req_sec = 24.0 * 3600.0
+            aged = bool(age_sec >= req_sec)
+            if aged or model_advanced:
+                c_eval_rows.append((ch_s, tier, rsn, reg_u, dly, ds_id, ev_s, corr_r, pass_p, bf_name, idx_ts, c_norm, expr_s, aged))
 
     marked_simulated = 0
     promoted_from_c = 0
-    new_rows_added: list[tuple[str, str, str, str, int, str, float, float, float, str, str]] = []
+    new_rows_added: list[tuple[str, str, str, str, int, str, float, float, float, str, str, str, str]] = []
     batch_files = _iter_batch_files(target_pool)
     modified_files = [
         bf for bf in batch_files
         if bf.exists() and (last_ts_epoch <= 0.0 or bf.stat().st_mtime > (last_ts_epoch - 5.0))
     ]
-    if modified_files:
+    need_scoring_ctx = bool(modified_files or c_eval_rows)
+    vault_idx = None
+    failed_idx = None
+    surrogate_art = None
+    if need_scoring_ctx:
         vault_idx, failed_idx, _ = _load_vault_and_failed_corr_indices(target_vault, target_fb)
         surrogate_art, _ = _load_surrogate_artifact(target_model_dir)
+
+    if modified_files:
         survivors: list[dict[str, Any]] = []
         for bf in modified_files:
             parsed = _read_batch_json_safe(bf)
@@ -968,31 +1173,31 @@ def update_ai_tuned_triage_incremental(
                 if chash in existing_hashes:
                     continue
                 existing_hashes.add(chash)
-                if chash in simulated_hashes:
-                    new_rows_added.append((chash, "X", "X:ALREADY_SIMULATED", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                norm = _canon_norm(expr)
+                if chash in simulated_hashes or (norm and (reg_u, dly, norm) in simulated_reg_dly_norms):
+                    new_rows_added.append((chash, "X", "X:ALREADY_SIMULATED", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso, norm, expr))
                     continue
                 if (not expr) or (not _is_gold_safe_expression(expr)) or has_nested_turnover_wrapper(expr):
-                    new_rows_added.append((chash, "X", "X:GOLD_UNSAFE", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                    new_rows_added.append((chash, "X", "X:GOLD_UNSAFE", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso, norm, expr))
                     continue
                 if _is_region_locked(reg_u):
-                    new_rows_added.append((chash, "X", "X:LOCKED_REGION", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                    new_rows_added.append((chash, "X", "X:LOCKED_REGION", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso, norm, expr))
                     continue
                 if _POISON_FND110_RE.search(expr) or _POISON_FND110_RE.search(ds_id):
-                    new_rows_added.append((chash, "X", "X:POISON_FND110", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                    new_rows_added.append((chash, "X", "X:POISON_FND110", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso, norm, expr))
                     continue
                 if _LONG_TS_WINDOW_RE.search(expr):
-                    new_rows_added.append((chash, "X", "X:LONG_TS_WINDOW_600", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                    new_rows_added.append((chash, "X", "X:LONG_TS_WINDOW_600", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso, norm, expr))
                     continue
                 if not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
-                    new_rows_added.append((chash, "X", "X:LINT_FAIL", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                    new_rows_added.append((chash, "X", "X:LINT_FAIL", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso, norm, expr))
                     continue
                 if reg_u == "USA" and dly == 0 and not validate_usa_d0_expression(expr, sett).get("ok", False):
-                    new_rows_added.append((chash, "X", "X:USA_D0_INVALID", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                    new_rows_added.append((chash, "X", "X:USA_D0_INVALID", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso, norm, expr))
                     continue
-                norm = _canon_norm(expr)
                 op_set, field_set, sorted_ops = _extract_ast_tokens(expr)
-                if vault_idx.max_ast_similarity(reg_u, dly, norm, op_set, field_set, sorted_ops) > 0.85:
-                    new_rows_added.append((chash, "X", "X:VAULT_AST_CLONE", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso))
+                if vault_idx is not None and vault_idx.max_ast_similarity(reg_u, dly, norm, op_set, field_set, sorted_ops) > 0.85:
+                    new_rows_added.append((chash, "X", "X:VAULT_AST_CLONE", reg_u, dly, ds_id, 0.0, 0.0, 0.0, bf.name, now_iso, norm, expr))
                     continue
                 neut_u = str(sett.get("neutralization") or "").strip().upper()
                 win_score = (2 if neut_u in _WINNING_NEUTS else 0) + min(3, len(op_set & _WINNING_OPS))
@@ -1001,13 +1206,14 @@ def update_ai_tuned_triage_incremental(
                 survivors.append({
                     "chash": chash,
                     "expression": expr,
+                    "canon_norm": norm,
                     "region": reg_u,
                     "delay": dly,
                     "dataset_id": ds_id,
                     "neut": neut_u,
                     "fresh_decay": fresh_decay,
                     "win_score": win_score,
-                    "fc_jacc": failed_idx.max_field_jaccard(reg_u, dly, field_set),
+                    "fc_jacc": failed_idx.max_field_jaccard(reg_u, dly, field_set) if failed_idx is not None else 0.0,
                     "batch_file": bf.name,
                 })
         pass_p, corr_r, eff_t = _score_batch_with_surrogate(survivors, surrogate_art, base_max_corr_risk=base_max_corr_risk)
@@ -1026,41 +1232,116 @@ def update_ai_tuned_triage_incremental(
                 tier, reason = "A", "A:BLUE_OCEAN_GOLD"
             else:
                 tier, reason = "B", "B:STANDARD_RESERVE"
-            new_rows_added.append((cand["chash"], tier, reason, reg_u, dly, ds_id, round(ev_s, 5), round(p_corr, 5), round(p_pass, 5), cand["batch_file"], now_iso))
+            new_rows_added.append((cand["chash"], tier, reason, reg_u, dly, ds_id, round(ev_s, 5), round(p_corr, 5), round(p_pass, 5), cand["batch_file"], now_iso, cand["canon_norm"], cand["expression"]))
 
-    with closing(sqlite3.connect(str(target_index), timeout=10.0)) as conn:
-        if simulated_hashes:
-            sim_targets = [(ch,) for ch in (existing_hashes & simulated_hashes)]
-            if sim_targets:
-                cur = conn.executemany(
-                    "UPDATE ai_tuned_triage SET tier = 'X', reason = 'X:ALREADY_SIMULATED', indexed_at_utc = ? WHERE candidate_hash = ? AND tier != 'X'",
-                    [(now_iso, ch) for (ch,) in sim_targets],
+    c_promo_updates: list[tuple[str, str, float, float, float, str, str, str, str]] = []
+    c_score_updates: list[tuple[float, float, float, str, str]] = []
+    if c_eval_rows:
+        need_bf_lookup = {bf for *_r, bf, _ts, _cn, ex_s, _aged in c_eval_rows if not ex_s and bf}
+        c_hash_map = _load_batch_hash_map(target_pool, need_bf_lookup) if need_bf_lookup else {}
+        c_with_expr: list[dict[str, Any]] = []
+        c_no_expr: list[tuple[str, str, str, str, int, str, float, float, float, str, str, bool]] = []
+        for ch_s, _t, rsn, reg_u, dly, ds_id, ev_s, corr_r, pass_p, bf_name, idx_ts, c_norm, expr_s, aged in c_eval_rows:
+            resolved_expr = expr_s
+            resolved_norm = c_norm
+            if not resolved_expr and ch_s in c_hash_map:
+                resolved_norm, resolved_expr, _ = c_hash_map[ch_s]
+            if resolved_expr:
+                _op_s, fld_s, _ = _extract_ast_tokens(resolved_expr)
+                fc_j = failed_idx.max_field_jaccard(reg_u, dly, fld_s) if failed_idx is not None else 0.0
+                c_with_expr.append({
+                    "chash": ch_s,
+                    "expression": resolved_expr,
+                    "canon_norm": resolved_norm or _canon_norm(resolved_expr),
+                    "region": reg_u,
+                    "delay": dly,
+                    "dataset_id": ds_id,
+                    "old_rsn": rsn,
+                    "old_idx_ts": idx_ts,
+                    "fc_jacc": fc_j,
+                    "aged": aged,
+                    "batch_file": bf_name,
+                })
+            elif aged:
+                c_no_expr.append((ch_s, rsn, reg_u, dly, ds_id, ev_s, corr_r, pass_p, bf_name, idx_ts, aged))
+        if c_with_expr:
+            c_pp, c_cr, c_thr = _score_batch_with_surrogate(c_with_expr, surrogate_art, base_max_corr_risk=base_max_corr_risk)
+            for idx_w, cw in enumerate(c_with_expr):
+                reg_u, dly, ds_id = cw["region"], cw["delay"], cw["dataset_id"]
+                p_pass, p_corr, thr = float(c_pp[idx_w]), float(c_cr[idx_w]), float(c_thr[idx_w])
+                gap_w = 3.0 if (reg_u == "USA" and dly == 0) else (1.8 if reg_u in _UNCOVERED_PYRAMID_REGIONS else 1.0)
+                ev_s = float(compute_eiv_priority_score(p_pass, p_corr, compute_freshness_decay(_extract_batch_date(cw["batch_file"])), gap_w))
+                usa_d0_dead = bool(reg_u == "USA" and dly == 0 and ds_id in _USA_D0_DEAD_DATASETS)
+                if (surrogate_art is None or p_corr < thr) and cw["fc_jacc"] < 0.75 and not (usa_d0_dead and p_corr >= 0.45):
+                    if (reg_u == "USA" and dly == 0 and not usa_d0_dead and p_corr < 0.65) or (reg_u in _DEFICIT_REGIONS and p_corr < 0.55 and (p_pass >= 0.25 or ev_s >= 0.18)):
+                        new_tier = "A"
+                    else:
+                        new_tier = "B"
+                    rsn_tag = "COOLED_RETRY" if cw["aged"] else "MODEL_REFRESH"
+                    new_rsn = f"{new_tier}:{rsn_tag}"
+                    c_promo_updates.append((new_tier, new_rsn, round(ev_s, 5), round(p_corr, 5), round(p_pass, 5), now_iso, cw["canon_norm"], cw["expression"], cw["chash"]))
+                else:
+                    upd_ts = now_iso if cw["aged"] else cw["old_idx_ts"]
+                    c_score_updates.append((round(ev_s, 5), round(p_corr, 5), round(p_pass, 5), upd_ts, cw["chash"]))
+        if c_no_expr:
+            fallback_thr = 0.65
+            if surrogate_art is not None:
+                fallback_thr = float(
+                    resolve_effective_corr_threshold(
+                        float(base_max_corr_risk),
+                        {"recommended_corr_threshold": surrogate_art.get("recommended_corr_threshold"), "corr_gate_trusted": True},
+                    )
                 )
-                marked_simulated = int(cur.rowcount or 0)
-        if aged_c_rows:
-            re_eval_updates = []
-            for ch, reg_u, dly, ds_id, ev_s, corr_r, pass_p, _bf in aged_c_rows:
+            for ch_s, _rsn, reg_u, dly, ds_id, ev_s, corr_r, pass_p, _bf, _its, _aged in c_no_expr:
                 if reg_u == "USA" and dly == 0 and ds_id in _USA_D0_DEAD_DATASETS:
                     continue
-                if corr_r < 0.65:
+                if corr_r < fallback_thr:
                     new_tier = "A" if (reg_u == "USA" and dly == 0) else "B"
-                    new_rsn = "A:COOLED_RETRY" if new_tier == "A" else "B:COOLED_RETRY"
-                    re_eval_updates.append((new_tier, new_rsn, now_iso, ch))
-            if re_eval_updates:
-                cur_c = conn.executemany(
-                    "UPDATE ai_tuned_triage SET tier = ?, reason = ?, indexed_at_utc = ? WHERE candidate_hash = ?",
-                    re_eval_updates,
-                )
-                promoted_from_c = int(cur_c.rowcount or 0)
+                    new_rsn = f"{new_tier}:COOLED_RETRY"
+                    c_promo_updates.append((new_tier, new_rsn, round(ev_s, 5), round(corr_r, 5), round(pass_p, 5), now_iso, "", "", ch_s))
+
+    with closing(sqlite3.connect(str(target_index), timeout=10.0)) as conn:
+        if sim_x_targets:
+            cur = conn.executemany(
+                "UPDATE ai_tuned_triage SET tier = 'X', reason = 'X:ALREADY_SIMULATED', indexed_at_utc = ? WHERE candidate_hash = ? AND tier != 'X'",
+                sim_x_targets,
+            )
+            marked_simulated = int(cur.rowcount or 0)
+        if c_promo_updates:
+            cur_c = conn.executemany(
+                """
+                UPDATE ai_tuned_triage
+                SET tier = ?, reason = ?, ev_score = ?, corr_risk = ?, pass_prob = ?, indexed_at_utc = ?,
+                    canon_norm = COALESCE(NULLIF(?, ''), canon_norm),
+                    expression = COALESCE(NULLIF(?, ''), expression)
+                WHERE candidate_hash = ?
+                """,
+                c_promo_updates,
+            )
+            promoted_from_c = int(cur_c.rowcount or 0)
+        if c_score_updates:
+            conn.executemany(
+                "UPDATE ai_tuned_triage SET ev_score = ?, corr_risk = ?, pass_prob = ?, indexed_at_utc = ? WHERE candidate_hash = ?",
+                c_score_updates,
+            )
         if new_rows_added:
             conn.executemany(
                 """
                 INSERT OR IGNORE INTO ai_tuned_triage
-                    (candidate_hash, tier, reason, region, delay, dataset_id, ev_score, corr_risk, pass_prob, batch_file, indexed_at_utc)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (candidate_hash, tier, reason, region, delay, dataset_id, ev_score, corr_risk, pass_prob, batch_file, indexed_at_utc, canon_norm, expression)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 new_rows_added,
             )
+        if cur_model_mtime > 0.0:
+            conn.execute(
+                "INSERT OR REPLACE INTO triage_meta (key, value) VALUES ('last_model_mtime', ?)",
+                (str(cur_model_mtime),),
+            )
+        conn.execute(
+            "INSERT OR REPLACE INTO triage_meta (key, value) VALUES ('indexed_at_utc', ?)",
+            (now_iso,),
+        )
         conn.commit()
         tier_counts = {str(t): int(n) for t, n in conn.execute("SELECT tier, COUNT(*) FROM ai_tuned_triage GROUP BY tier").fetchall()}
 
@@ -1074,6 +1355,8 @@ def update_ai_tuned_triage_incremental(
         "new_rows_added": len(new_rows_added),
         "marked_simulated_x": marked_simulated,
         "tier_c_cooled_repromoted": promoted_from_c,
+        "tier_c_evaluated": len(c_eval_rows),
+        "model_advanced": model_advanced,
         "tier_counts": {k: int(tier_counts.get(k, 0)) for k in ("A", "B", "C", "X")},
         "elapsed_seconds": round(time.monotonic() - t0, 2),
     }

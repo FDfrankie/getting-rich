@@ -174,6 +174,21 @@ def build_failure_repair_mutations(
                 s2d["neutralization"] = _pick_supported_neutralization(reg, ("CROWDING", "STATISTICAL", "SECTOR", "INDUSTRY"), exclude=orig_neut)
                 s2d["decay"] = _clamp_repair_decay(reg, dly, 6, s2d.get("decay"))
                 muts.append(("FIX_CORR_TRADE_WHEN_TAIL", _tw_expr, s2d))
+            if _heavy_cnt < 5 and not _has_wrapper(expr, "quantile"):
+                _cau_inner = expr if _has_wrapper(expr, "vector_neut") else f"vector_neut(zscore({expr}), rank(returns))"
+                _cau_expr = _cau_inner if _has_wrapper(expr, "group_neutralize") else f"group_neutralize(quantile({_cau_inner}, driver=cauchy, sigma=1.0), subindustry)"
+                s2e = dict(s2)
+                s2e["neutralization"] = _pick_supported_neutralization(reg, ("CROWDING", "REVERSION_AND_MOMENTUM", "STATISTICAL", "SUBINDUSTRY", "INDUSTRY"), exclude=orig_neut)
+                s2e["decay"] = _clamp_repair_decay(reg, dly, 8, s2e.get("decay"))
+                muts.append(("FIX_CORR_ORTHO_CAUCHY", _cau_expr, s2e))
+            if _heavy_cnt < 5 and not _has_wrapper(expr, "signed_power"):
+                _sp_base = expr if _has_wrapper(expr, "vector_neut") else f"vector_neut(zscore({expr}), rank(adv20))"
+                _sp_core = f"signed_power(zscore({_sp_base}), 1.5)"
+                _sp_expr = _sp_core if _has_wrapper(expr, "group_neutralize") else f"group_neutralize({_sp_core}, industry)"
+                s2f = dict(s2)
+                s2f["neutralization"] = _pick_supported_neutralization(reg, ("STATISTICAL", "CROWDING", "SUBINDUSTRY", "INDUSTRY", "MARKET"), exclude=orig_neut)
+                s2f["decay"] = _clamp_repair_decay(reg, dly, 6, s2f.get("decay"))
+                muts.append(("FIX_CORR_RANK_SIGNED_POW", _sp_expr, s2f))
 
     if "CONCENTRATED_WEIGHT" in codes_u:
         s3 = dict(base_s)
@@ -215,15 +230,28 @@ def build_failure_repair_mutations(
                 _sd0_o["truncation"] = 0.04
                 _so_expr = expr if _has_wrapper(expr, "vector_neut") else f"winsorize(zscore(vector_neut({expr}, rank(returns))), std=3.0)"
                 muts.append(("FIX_D0_SHARPE_ZSCORE_ORTHO", _so_expr, _sd0_o))
-            if "LOW_SUB_UNIVERSE_SHARPE" in codes_u:
+            if "LOW_SUB_UNIVERSE_SHARPE" in codes_u or "LOW_ROBUST_UNIVERSE_SHARPE" in codes_u:
                 _sd0_su = dict(base_s)
                 _sd0_su["neutralization"] = _pick_supported_neutralization(reg, ("CROWDING", "INDUSTRY", "FAST", "SECTOR"), exclude=orig_neut)
                 _sd0_su["truncation"] = 0.03
                 _sd0_su["decay"] = 3
                 _su_expr = expr if (has_semicolon or _has_wrapper(expr, "winsorize")) else f"winsorize({expr}, std=2.5)"
                 muts.append(("FIX_D0_SUBUNIV_ROBUST", _su_expr, _sd0_su))
+                if not has_semicolon and _heavy_cnt < 5:
+                    _sd0_vn = dict(base_s)
+                    _sd0_vn["neutralization"] = _pick_supported_neutralization(reg, ("CROWDING", "FAST", "REVERSION_AND_MOMENTUM", "INDUSTRY"), exclude=orig_neut)
+                    _sd0_vn["truncation"] = 0.03
+                    _sd0_vn["decay"] = 2
+                    _vn_inner = expr if _has_wrapper(expr, "vector_neut") else f"vector_neut({expr}, rank(cap))"
+                    _vn_expr = _vn_inner if _has_wrapper(expr, "group_neutralize") else f"winsorize(group_neutralize({_vn_inner}, industry), std=2.5)"
+                    muts.append(("FIX_D0_SUBUNIV_VECTOR_NEUT", _vn_expr, _sd0_vn))
         if not has_semicolon and not slow_has_tvr and _heavy_op_count(slow_expr) < 5:
             slow_expr = f"winsorize(zscore(ts_decay_linear({slow_expr}, 10)), std=3.0)"
+            s5_hump = dict(s5)
+            s5_hump["decay"] = _clamp_repair_decay(reg, dly, 4, s5_hump.get("decay"))
+            s5_hump["truncation"] = min(0.04, float(s5_hump.get("truncation") or 0.04))
+            _hump_expr = f"hump(winsorize(zscore(ts_decay_linear({_replace_short_window(expr, min_win=30)}, 12)), std=3.0), hump=0.002)"
+            muts.append(("FIX_LADDER_SLOW_DECAY12_HUMP", _hump_expr, s5_hump))
         muts.append(("FIX_LADDER_DUAL_HORIZON", slow_expr, s5))
         if not has_semicolon and _heavy_cnt < 5 and not has_tvr_wrap and not _has_wrapper(expr, "vector_neut") and not _has_wrapper(expr, "group_neutralize"):
             _gm_expr = f"group_neutralize(winsorize(vector_neut(ts_decay_linear({_replace_short_window(expr, min_win=40)}, 8), group_mean(returns, 1, subindustry)), std=3.0), subindustry)"
@@ -299,82 +327,215 @@ def run_post_mortem_auto_repair(
     pruners_by_domain: dict[tuple[str, str], ASTFamilyPruner] = {}
     guard = PreSimSevenGateGuard(vault_path=vp_p if vp_p.is_file() else None, feedback_path=fb_p if fb_p.is_file() else None)
     sources: list[dict[str, Any]] = []
+    seen_src_keys: set[tuple[str, str]] = set()
+    _d0_dead = {
+        "ai_news_scores", "social_sent_score", "acquisition_model", "other545", "model68",
+        "forward_beta_risk", "event_sentiment_signals", "model267", "news_sentiment_nlp", "news_sentiment_transfer",
+    }
+    _all_repair_codes = (
+        "LOW_ROBUST_UNIVERSE_SHARPE", "LOW_SUB_UNIVERSE_SHARPE",
+        "PROD_CORRELATION", "SELF_CORRELATION", "CLUSTER_TEST",
+        "CONCENTRATED_WEIGHT", "HIGH_TURNOVER", "IS_LADDER_SHARPE", "LOW_2Y_SHARPE",
+        "LOW_DURATION", "OLD_SIMULATION", "LOW_RETURNS", "LOW_MARGIN", "LOW_FITNESS",
+    )
+
+    def _append_funnel_rows(rows_iter: list[tuple[Any, ...]], *, tier_prio: int) -> None:
+        for aid, expr, sjson, rsn, sh_v, tv_v, ds_id in rows_iter:
+            _ex_s = str(expr or "").strip()
+            if not _ex_s:
+                continue
+            _ex_l = _ex_s.lower()
+            _rsn_u = str(rsn or "").upper()
+            if "fnd110_kic" in _ex_l or "fnd110_calendar_year" in _ex_l or "TURNOVER_OUT_OF_RANGE" in _rsn_u:
+                continue
+            try:
+                sett = json.loads(sjson) if sjson else {}
+            except ValueError:
+                sett = {}
+            if not isinstance(sett, dict):
+                sett = {}
+            _row_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+            _row_reg_u = str(sett.get("region") or "").strip().upper()
+            _ds_lo = str(ds_id or sett.get("dataset_id") or "").strip().lower()
+            if _row_reg_u == "USA" and _row_dly == 0 and _ds_lo in _d0_dead:
+                continue
+            _max_tv = 0.95 if _row_dly == 0 else 0.75
+            if float(sh_v or 0.0) > 8.0 or float(tv_v or 0.0) > _max_tv:
+                continue
+            codes = [code for code in _all_repair_codes if code in _rsn_u]
+            if _row_reg_u == "USA" and _row_dly == 0 and float(sh_v or 0.0) >= 1.65 and "LOW_SHARPE" in _rsn_u and "LOW_SHARPE" not in codes:
+                codes.append("LOW_SHARPE")
+            if not codes:
+                continue
+            _aid_s = str(aid or "nm")
+            _sk = (_aid_s, _ex_s)
+            if _sk in seen_src_keys:
+                continue
+            seen_src_keys.add(_sk)
+            sources.append({
+                "alpha_id": _aid_s,
+                "expression": _ex_s,
+                "settings": sett,
+                "failed_codes": codes,
+                "dataset_id": str(ds_id or sett.get("dataset_id") or "post_mortem_repair"),
+                "tier_prio": tier_prio,
+            })
 
     if fb_p.is_file():
         fb = json.loads(fb_p.read_text(encoding="utf-8-sig"))
         for row in fb.get("recent_failures") or []:
             if isinstance(row, Mapping) and row.get("expression"):
-                sources.append({
-                    "alpha_id": str(row.get("alpha_id") or "fb"),
-                    "expression": str(row["expression"]),
-                    "settings": dict(row.get("settings") or {"region": row.get("region") or "USA", "delay": 1}),
-                    "failed_codes": list(row.get("failed_codes") or []),
-                })
+                _aid_fb = str(row.get("alpha_id") or "fb")
+                _ex_fb = str(row["expression"]).strip()
+                _sk_fb = (_aid_fb, _ex_fb)
+                if _sk_fb not in seen_src_keys:
+                    seen_src_keys.add(_sk_fb)
+                    sources.append({
+                        "alpha_id": _aid_fb,
+                        "expression": _ex_fb,
+                        "settings": dict(row.get("settings") or {"region": row.get("region") or "USA", "delay": 1}),
+                        "failed_codes": list(row.get("failed_codes") or []),
+                        "tier_prio": 0,
+                    })
 
     if db_p.is_file():
         conn = sqlite3.connect(f"file:{db_p}?mode=ro", uri=True, timeout=5.0)
         try:
-            _f_cols = {
-                str(c[1]).lower()
-                for c in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()
-                if c and len(c) > 1 and c[1]
-            }
-            _ds_sel = "COALESCE(dataset_id, '')" if "dataset_id" in _f_cols else "''"
-            rows = conn.execute(
-                f"""
-                SELECT COALESCE(alpha_id, ''), expression, COALESCE(settings_json, '{{}}'), COALESCE(UPPER(reason), ''),
-                       COALESCE(sharpe, 0.0), COALESCE(turnover, 0.0), {_ds_sel}
-                FROM funnel_reference_db
-                WHERE outcome IN ('NEAR_MISS', 'SUBMIT_FAILED')
-                  AND datetime(updated_at) >= datetime('now', '-72 hours')
-                  AND expression IS NOT NULL AND expression != ''
-                ORDER BY
+            _tbls = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() if r and r[0]}
+            if "funnel_reference_db" in _tbls:
+                _f_cols = {
+                    str(c[1]).lower()
+                    for c in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall()
+                    if c and len(c) > 1 and c[1]
+                }
+                _ds_sel = "COALESCE(dataset_id, '')" if "dataset_id" in _f_cols else "''"
+                _upd_ord = "COALESCE(updated_at, '') DESC" if "updated_at" in _f_cols else "rowid DESC"
+                _usa_d0_ord = """
                   CASE WHEN UPPER(COALESCE(json_extract(settings_json, '$.region'), '')) = 'USA'
                         AND COALESCE(CAST(json_extract(settings_json, '$.delay') AS INTEGER), 1) = 0
-                       THEN 0 ELSE 1 END ASC,
-                  sharpe DESC
-                LIMIT 80
+                       THEN 0 ELSE 1 END ASC
                 """
-            ).fetchall()
-            for aid, expr, sjson, rsn, sh_v, tv_v, ds_id in rows:
-                _ex_l = str(expr or "").lower()
-                _rsn_u = str(rsn or "").upper()
-                if "fnd110_kic" in _ex_l or "fnd110_calendar_year" in _ex_l or "TURNOVER_OUT_OF_RANGE" in _rsn_u:
-                    continue
-                try:
-                    sett = json.loads(sjson) if sjson else {}
-                except ValueError:
-                    sett = {}
-                _row_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
-                _row_reg_u = str(sett.get("region") or "").strip().upper()
-                _ds_lo = str(ds_id or sett.get("dataset_id") or "").strip().lower()
-                _d0_dead = {
-                    "ai_news_scores", "social_sent_score", "acquisition_model", "other545", "model68",
-                    "forward_beta_risk", "event_sentiment_signals", "model267", "news_sentiment_nlp", "news_sentiment_transfer",
+                rows_72h = conn.execute(
+                    f"""
+                    SELECT COALESCE(alpha_id, ''), expression, COALESCE(settings_json, '{{}}'), COALESCE(UPPER(reason), ''),
+                           COALESCE(sharpe, 0.0), COALESCE(turnover, 0.0), {_ds_sel}
+                    FROM funnel_reference_db
+                    WHERE outcome IN ('NEAR_MISS', 'SUBMIT_FAILED')
+                      AND datetime(replace(substr(COALESCE(updated_at, ''), 1, 19), 'T', ' ')) >= datetime('now', '-72 hours')
+                      AND expression IS NOT NULL AND expression != ''
+                    ORDER BY {_usa_d0_ord}, sharpe DESC
+                    LIMIT 200
+                    """
+                ).fetchall()
+                _append_funnel_rows(rows_72h, tier_prio=1)
+
+                rows_14d = conn.execute(
+                    f"""
+                    SELECT COALESCE(alpha_id, ''), expression, COALESCE(settings_json, '{{}}'), COALESCE(UPPER(reason), ''),
+                           COALESCE(sharpe, 0.0), COALESCE(turnover, 0.0), {_ds_sel}
+                    FROM funnel_reference_db
+                    WHERE outcome IN ('NEAR_MISS', 'SUBMIT_FAILED', 'REJECTED')
+                      AND COALESCE(sharpe, 0.0) >= 1.15
+                      AND datetime(replace(substr(COALESCE(updated_at, ''), 1, 19), 'T', ' ')) >= datetime('now', '-14 days')
+                      AND expression IS NOT NULL AND expression != ''
+                    ORDER BY {_usa_d0_ord}, sharpe DESC, {_upd_ord}
+                    LIMIT 400
+                    """
+                ).fetchall()
+                _append_funnel_rows(rows_14d, tier_prio=2)
+
+            if "brain_candidate_pool" in _tbls:
+                _b_cols = {
+                    str(c[1]).lower()
+                    for c in conn.execute("PRAGMA table_info(brain_candidate_pool)").fetchall()
+                    if c and len(c) > 1 and c[1]
                 }
-                if _row_reg_u == "USA" and _row_dly == 0 and _ds_lo in _d0_dead:
-                    continue
-                _max_tv = 0.95 if _row_dly == 0 else 0.75
-                if float(sh_v or 0.0) > 8.0 or float(tv_v or 0.0) > _max_tv:
-                    continue
-                codes = [
-                    code for code in (
-                        "LOW_ROBUST_UNIVERSE_SHARPE", "LOW_SUB_UNIVERSE_SHARPE",
-                        "PROD_CORRELATION", "SELF_CORRELATION", "CLUSTER_TEST",
-                        "CONCENTRATED_WEIGHT", "HIGH_TURNOVER", "IS_LADDER_SHARPE", "LOW_2Y_SHARPE",
-                        "LOW_DURATION", "OLD_SIMULATION", "LOW_RETURNS", "LOW_MARGIN", "LOW_FITNESS",
-                    )
-                    if code in _rsn_u
-                ]
-                if _row_reg_u == "USA" and _row_dly == 0 and float(sh_v or 0.0) >= 1.65 and "LOW_SHARPE" in _rsn_u and "LOW_SHARPE" not in codes:
-                    codes.append("LOW_SHARPE")
-                if codes:
+                _has_qa = "qualified_alpha_archive" in _tbls
+                _has_fr = "funnel_reference_db" in _tbls
+                _b_sett = "COALESCE(b.settings_json, '')" if "settings_json" in _b_cols else "''"
+                _b_ds = "COALESCE(b.dataset_id, '')" if "dataset_id" in _b_cols else "''"
+                _b_reg = "COALESCE(b.region, '')" if "region" in _b_cols else "''"
+                _b_dly = "b.delay" if "delay" in _b_cols else "NULL"
+                _joins = []
+                _sett_exprs = [_b_sett]
+                _ds_exprs = [_b_ds]
+                _rsn_exprs = []
+                if _has_qa:
+                    _qa_cols = {str(c[1]).lower() for c in conn.execute("PRAGMA table_info(qualified_alpha_archive)").fetchall() if c and len(c) > 1}
+                    if "alpha_id" in _qa_cols:
+                        _joins.append("LEFT JOIN qualified_alpha_archive q ON q.alpha_id = b.alpha_id")
+                        if "settings_json" in _qa_cols:
+                            _sett_exprs.append("COALESCE(q.settings_json, '')")
+                        if "dataset_id" in _qa_cols:
+                            _ds_exprs.append("COALESCE(q.dataset_id, '')")
+                if _has_fr:
+                    _fr_cols = {str(c[1]).lower() for c in conn.execute("PRAGMA table_info(funnel_reference_db)").fetchall() if c and len(c) > 1}
+                    if "alpha_id" in _fr_cols:
+                        _joins.append("LEFT JOIN funnel_reference_db f ON f.alpha_id = b.alpha_id")
+                        if "settings_json" in _fr_cols:
+                            _sett_exprs.append("COALESCE(f.settings_json, '')")
+                        if "dataset_id" in _fr_cols:
+                            _ds_exprs.append("COALESCE(f.dataset_id, '')")
+                        if "reason" in _fr_cols:
+                            _rsn_exprs.append("COALESCE(UPPER(f.reason), '')")
+                _sel_sett = "COALESCE(" + ", ".join(f"NULLIF({x}, '')" for x in _sett_exprs) + ", '{}')"
+                _sel_ds = "COALESCE(" + ", ".join(f"NULLIF({x}, '')" for x in _ds_exprs) + ", '')"
+                _sel_rsn = ("COALESCE(" + ", ".join(f"NULLIF({x}, '')" for x in _rsn_exprs) + ", '')") if _rsn_exprs else "''"
+                _b_tv = "COALESCE(b.turnover, 0.0)" if "turnover" in _b_cols else "0.0"
+                pool_rows = conn.execute(
+                    f"""
+                    SELECT COALESCE(b.alpha_id, ''), COALESCE(b.expression, ''), {_sel_sett}, UPPER(COALESCE(b.status, '')),
+                           {_sel_rsn}, COALESCE(b.sharpe, 0.0), {_b_tv}, {_sel_ds}, {_b_reg}, {_b_dly}
+                    FROM brain_candidate_pool b {' '.join(_joins)}
+                    WHERE UPPER(COALESCE(b.status, '')) IN ('FAILED_CORR', 'FAILED_CHECKS', 'LOW_VF_STANDBY')
+                      AND COALESCE(b.sharpe, 0.0) >= 1.15
+                      AND COALESCE(b.expression, '') != ''
+                    ORDER BY b.sharpe DESC
+                    LIMIT 200
+                    """
+                ).fetchall()
+                for aid, expr, sjson, st_u, fr_rsn, sh_v, tv_v, ds_id, b_reg, b_dly in pool_rows:
+                    _ex_s = str(expr or "").strip()
+                    if not _ex_s or "fnd110_kic" in _ex_s.lower() or "fnd110_calendar_year" in _ex_s.lower():
+                        continue
+                    try:
+                        sett = json.loads(sjson) if sjson else {}
+                    except ValueError:
+                        sett = {}
+                    if not isinstance(sett, dict):
+                        sett = {}
+                    if not sett.get("region") and b_reg:
+                        sett["region"] = str(b_reg).strip().upper()
+                    if sett.get("delay") is None and b_dly is not None:
+                        sett["delay"] = int(b_dly)
+                    _row_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+                    _row_reg_u = str(sett.get("region") or "").strip().upper()
+                    _ds_lo = str(ds_id or sett.get("dataset_id") or "").strip().lower()
+                    if _row_reg_u == "USA" and _row_dly == 0 and _ds_lo in _d0_dead:
+                        continue
+                    _max_tv = 0.95 if _row_dly == 0 else 0.75
+                    if float(sh_v or 0.0) > 8.0 or float(tv_v or 0.0) > _max_tv:
+                        continue
+                    codes = [code for code in _all_repair_codes if code in str(fr_rsn or "")]
+                    if not codes:
+                        if st_u == "FAILED_CORR":
+                            codes = ["PROD_CORRELATION", "SELF_CORRELATION"]
+                        elif st_u == "FAILED_CHECKS":
+                            codes = ["IS_LADDER_SHARPE", "LOW_SUB_UNIVERSE_SHARPE"]
+                        else:
+                            codes = ["LOW_FITNESS", "LOW_SHARPE"]
+                    _aid_s = str(aid or "pool")
+                    _sk = (_aid_s, _ex_s)
+                    if _sk in seen_src_keys:
+                        continue
+                    seen_src_keys.add(_sk)
                     sources.append({
-                        "alpha_id": str(aid or "nm"),
-                        "expression": str(expr),
+                        "alpha_id": _aid_s,
+                        "expression": _ex_s,
                         "settings": sett,
                         "failed_codes": codes,
                         "dataset_id": str(ds_id or sett.get("dataset_id") or "post_mortem_repair"),
+                        "tier_prio": 3,
                     })
         finally:
             conn.close()
@@ -383,10 +544,32 @@ def run_post_mortem_auto_repair(
     repair_types: Counter[str] = Counter()
     reject_counts: Counter[str] = Counter()
     survivors: list[dict[str, Any]] = []
+    repaired_items: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
 
     try:
         existing_qids = queue.existing_queue_ids(cooldown_hours=24.0) if hasattr(queue, "existing_queue_ids") else set()
+        neg_hyp_ids: set[str] = set()
+        exhausted_alpha_ids: set[str] = set()
+        try:
+            for (hid, d_json) in queue._conn.execute("SELECT hyp_id, COALESCE(detail_json, '') FROM negative_hypotheses").fetchall():
+                if hid:
+                    neg_hyp_ids.add(str(hid))
+                if d_json:
+                    try:
+                        _dj = json.loads(str(d_json))
+                        if isinstance(_dj, dict) and _dj.get("alpha_id"):
+                            exhausted_alpha_ids.add(str(_dj["alpha_id"]))
+                    except ValueError:
+                        pass
+        except Exception:
+            neg_hyp_ids = set()
+        sources.sort(
+            key=lambda s: (
+                int(s.get("tier_prio", 9)),
+                1 if str(s.get("alpha_id") or "") in exhausted_alpha_ids else 0,
+            )
+        )
         for src in sources:
             if len(survivors) >= int(max_repairs):
                 break
@@ -413,11 +596,14 @@ def run_post_mortem_auto_repair(
                 if qid in existing_qids:
                     reject_counts["ALREADY_QUEUED"] += 1
                     continue
+                if qid in neg_hyp_ids:
+                    reject_counts["NEGATIVE_HYP_SKIPPED"] += 1
+                    continue
 
                 lr = lint_fastexpr(m_expr, m_sett, consultant_mode=True)
                 if not lr.get("ok"):
                     reject_counts["LINT_FAIL"] += 1
-                    queue.record_negative(qid, "POST_MORTEM", "LINT_FAIL", expression=m_expr, region=reg, detail={"tag": tag})
+                    queue.record_negative(qid, "POST_MORTEM", "LINT_FAIL", expression=m_expr, region=reg, detail={"tag": tag, "alpha_id": src["alpha_id"]})
                     continue
 
                 _core_sig = ",".join(sorted(extract_core_fields(m_expr))[:3]) if "extract_core_fields" in globals() else ""
@@ -433,14 +619,14 @@ def run_post_mortem_auto_repair(
                     ok_ast, sim, matched = pruner.check(m_expr)
                     if not ok_ast:
                         reject_counts["AST_SIMILAR"] += 1
-                        queue.record_negative(qid, "POST_MORTEM", "AST_SIMILAR", expression=m_expr, region=reg, detail={"sim": sim, "matched": matched, "tag": tag})
+                        queue.record_negative(qid, "POST_MORTEM", "AST_SIMILAR", expression=m_expr, region=reg, detail={"sim": sim, "matched": matched, "tag": tag, "alpha_id": src["alpha_id"]})
                         continue
 
                     g_res = guard.evaluate(m_expr, m_sett)
                     if not g_res.get("passed"):
                         gr = str(g_res.get("blocked_gate") or "PRESIM_BLOCK")
                         reject_counts["PRESIM_GUARD"] += 1
-                        queue.record_negative(qid, "POST_MORTEM", f"PRESIM_GUARD:{gr}", expression=m_expr, region=reg, detail={"tag": tag})
+                        queue.record_negative(qid, "POST_MORTEM", f"PRESIM_GUARD:{gr}", expression=m_expr, region=reg, detail={"tag": tag, "alpha_id": src["alpha_id"]})
                         continue
 
                 _src_ds = str(src.get("dataset_id") or "post_mortem_repair")
@@ -455,7 +641,7 @@ def run_post_mortem_auto_repair(
                 )
                 if _enforce_corr_gate and cr >= _eff_corr_thr:
                     reject_counts["SURROGATE_CORR_HIGH"] += 1
-                    queue.record_negative(qid, "POST_MORTEM", "SURROGATE_CORR_HIGH", expression=m_expr, region=reg, detail={"tag": tag, "corr_risk_prob": cr, "eff_thr": _eff_corr_thr})
+                    queue.record_negative(qid, "POST_MORTEM", "SURROGATE_CORR_HIGH", expression=m_expr, region=reg, detail={"tag": tag, "corr_risk_prob": cr, "eff_thr": _eff_corr_thr, "alpha_id": src["alpha_id"]})
                     continue
                 if tag != "FIX_OLD_SIM_REFRESH":
                     try:
@@ -475,7 +661,7 @@ def run_post_mortem_auto_repair(
                                 "CORR_IMMUNE_BLOCKED",
                                 expression=m_expr,
                                 region=reg,
-                                detail={"tag": tag, "reason": _pm_reason},
+                                detail={"tag": tag, "reason": _pm_reason, "alpha_id": src["alpha_id"]},
                             )
                             continue
                     except Exception as _ci_pm_exc:
@@ -488,6 +674,14 @@ def run_post_mortem_auto_repair(
                 est_sec = 18.0 if reg in ("ASI", "JPN") else 12.0
                 pruner.add(m_expr, item_id=qid)
                 repair_types[tag] += 1
+                repaired_items.append({
+                    "alpha_id": src["alpha_id"],
+                    "queue_id": qid,
+                    "tag": tag,
+                    "region": reg,
+                    "delay": dly,
+                    "status": "QUEUED",
+                })
                 survivors.append({
                     "queue_id": qid,
                     "expression": m_expr,
@@ -517,6 +711,7 @@ def run_post_mortem_auto_repair(
         "enqueued_changes": int(enqueued),
         "repair_types": dict(repair_types),
         "reject_counts": dict(reject_counts),
+        "repaired_items": repaired_items,
         "queue_stats": qstats,
     }
     if out_report_path is not None:

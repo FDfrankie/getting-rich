@@ -1325,6 +1325,7 @@ def _build_prior_shift_state(
     min_obs: int = 12,
     window: int = 30,
     pseudo_count: float = 4.0,
+    sample_weights: Sequence[float] | np.ndarray | None = None,
 ) -> dict[str, Any]:
     by_reg: dict[str, list[int]] = {}
     win = max(1, int(window))
@@ -1334,10 +1335,22 @@ def _build_prior_shift_state(
         lst.append(int(yv))
         if len(lst) > win:
             by_reg[rk] = lst[-win:]
+    tr_prior = 0.25
+    if len(y_seq):
+        y_arr = np.asarray(y_seq, dtype=np.float64)
+        if sample_weights is not None and len(sample_weights) == len(y_seq):
+            w_arr = np.asarray(sample_weights, dtype=np.float64)
+            w_sum = float(np.sum(w_arr))
+            if w_sum > 0.0:
+                tr_prior = float(np.average(y_arr, weights=w_arr))
+            else:
+                tr_prior = float(np.mean(y_arr))
+        else:
+            tr_prior = float(np.mean(y_arr))
     return {
         "enabled": bool(enabled),
         "estimator_kind": str(estimator_kind),
-        "train_prior": round(float(np.mean(y_seq)) if len(y_seq) else 0.25, 6),
+        "train_prior": round(tr_prior, 6),
         "damp": float(damp),
         "min_obs": int(min_obs),
         "window": win,
@@ -1913,8 +1926,11 @@ def train_brain_surrogate_models(
     corr_prior_shift_state: dict[str, Any] | None = None
     corr_candidates_report: dict[str, dict[str, Any]] = {}
     oof_corr_auc = 0.0
+    oof_corr_fold_auc = 0.0
     oof_corr_brier: float | None = None
     oof_corr_ece: float | None = None
+    oof_corr_fold_ece: float | None = None
+    oof_fold_metrics: list[dict[str, Any]] = []
     if corr_conditional_used:
         from datetime import datetime as _dt, timezone as _tz
         from worldquant_brain.corr_immune import has_outer_orthogonalization_ast as _has_outer_ortho_fn
@@ -2308,13 +2324,34 @@ def train_brain_surrogate_models(
 
             return chosen, best_t_loc
 
+        oof_corr_auc = 0.0
+        oof_corr_fold_auc = 0.0
+        oof_corr_brier: float | None = None
+        oof_corr_ece: float | None = None
+        oof_corr_fold_ece: float | None = None
+        oof_fold_metrics: list[dict[str, Any]] = []
         corr_calibrator: dict[str, Any] | None = None
         best_t = 1.0
         _oof_p_parts: list[np.ndarray] = []
         _oof_y_parts: list[np.ndarray] = []
+        if c_tr_end >= 480:
+            _oof_folds: tuple[tuple[float, float], ...] = ((0.50, 0.63), (0.63, 0.76), (0.76, 0.88), (0.88, 1.00))
+        elif c_tr_end >= 270:
+            _s0 = max(0.50, 240.0 / float(c_tr_end))
+            if _s0 < 0.85:
+                _step = (1.0 - _s0) / 3.0
+                _oof_folds = (
+                    (_s0, _s0 + _step),
+                    (_s0 + _step, _s0 + 2.0 * _step),
+                    (_s0 + 2.0 * _step, 1.00),
+                )
+            else:
+                _oof_folds = ((0.35, 0.55), (0.55, 0.72), (0.72, 0.86), (0.86, 1.00))
+        else:
+            _oof_folds = ((0.35, 0.55), (0.55, 0.72), (0.72, 0.86), (0.86, 1.00))
         if len(yc_tr) >= 160 and len(np.unique(yc_tr)) >= 2:
             try:
-                for _f0, _f1 in ((0.35, 0.55), (0.55, 0.72), (0.72, 0.86), (0.86, 1.00)):
+                for _f0, _f1 in _oof_folds:
                     _i0 = int(c_tr_end * _f0)
                     _i1 = int(c_tr_end * _f1)
                     _f_tr_end = max(30, _i0 - purge_gap)
@@ -2351,6 +2388,8 @@ def train_brain_surrogate_models(
                         if len(np.unique(_oof_y_all)) >= 2:
                             oof_corr_auc = round(float(roc_auc_score(_oof_y_all, _oof_p_cal)), 4)
                         oof_corr_brier, oof_corr_ece = _compute_brier_and_ece(_oof_y_all, _oof_p_cal)
+                    oof_corr_fold_auc = oof_corr_auc
+                    oof_corr_fold_ece = oof_corr_ece
                 else:
                     corr_calibrator = {"kind": "temperature", "temperature": 1.0}
             except Exception as _cal_exc:
@@ -2397,12 +2436,13 @@ def train_brain_surrogate_models(
                     "brier": round(float(xgb_raw_brier), 4),
                     "ece": round(float(xgb_raw_ece), 4),
                 }
-                _tr_prior_v = float(np.mean(yc_tr))
+                _tr_prior_v = float(np.average(yc_tr, weights=sw_c)) if float(np.sum(sw_c)) > 0.0 else float(np.mean(yc_tr))
                 _seed_ps_tr = _build_prior_shift_state(
-                    [int(v) for v in yc_tr[-60:]],
-                    reg_chk[:c_tr_end][-60:],
+                    [int(v) for v in yc_tr],
+                    reg_chk[:c_tr_end],
                     enabled=True,
                     estimator_kind="xgb_prior_shift",
+                    sample_weights=sw_c,
                 )
                 xgb_ps_va = _apply_causal_prior_shift_series(
                     xgb_raw_va,
@@ -2485,6 +2525,7 @@ def train_brain_surrogate_models(
         corr_cols = list(corr_lowdim_cols)
         _deploy_corr_clf = corr_clf
         _deploy_corr_calibrator = corr_calibrator
+        _deploy_corr_sw: np.ndarray | None = sw_c if corr_estimator_kind in ("xgb_prior_shift", "xgb_raw") else None
         corr_rate_stats = dict(_tr_rate_stats)
         if len(Xc_va) >= 20 and len(np.unique(yc_tr)) >= 2 and len(np.unique(yc_va)) >= 2:
             try:
@@ -2502,6 +2543,7 @@ def train_brain_surrogate_models(
                         _full_xgb.fit(_Xc_full, yc_chk, sample_weight=_sw_full)
                         _deploy_corr_clf = _full_xgb
                         _deploy_corr_calibrator = None
+                        _deploy_corr_sw = _sw_full
                         corr_rate_stats = dict(_full_rate_stats)
                         corr_cal["full_data_refit"] = True
                 else:
@@ -2543,10 +2585,18 @@ def train_brain_surrogate_models(
                 reg_chk,
                 enabled=True,
                 estimator_kind=corr_estimator_kind,
+                sample_weights=_deploy_corr_sw if bool(corr_cal.get("full_data_refit")) else None,
             )
+            if not bool(corr_cal.get("full_data_refit")) and _deploy_corr_sw is not None and len(_deploy_corr_sw) == len(yc_tr) and float(np.sum(_deploy_corr_sw)) > 0.0:
+                corr_prior_shift_state["train_prior"] = round(float(np.average(yc_tr, weights=_deploy_corr_sw)), 6)
             _oof_ps_parts: list[np.ndarray] = []
             _oof_ps_y: list[np.ndarray] = []
-            for _f0, _f1 in ((0.35, 0.55), (0.55, 0.72), (0.72, 0.86), (0.86, 1.00)):
+            oof_fold_metrics = []
+            _fold_auc_num = 0.0
+            _fold_auc_den = 0.0
+            _fold_ece_num = 0.0
+            _fold_ece_den = 0.0
+            for _f_idx, (_f0, _f1) in enumerate(_oof_folds):
                 _i0 = int(c_tr_end * _f0)
                 _i1 = int(c_tr_end * _f1)
                 _f_tr_end = max(30, _i0 - purge_gap)
@@ -2565,33 +2615,65 @@ def train_brain_surrogate_models(
                     break
                 _f_xgb.fit(_fx_tr, yc_chk[:_f_tr_end], sample_weight=_f_sw)
                 _f_raw_va = np.asarray(_f_xgb.predict_proba(_fx_va)[:, 1], dtype=np.float64)
+                _f_tr_prior = float(np.average(yc_chk[:_f_tr_end], weights=_f_sw)) if float(np.sum(_f_sw)) > 0.0 else float(np.mean(yc_chk[:_f_tr_end]))
                 _f_seed = _build_prior_shift_state(
-                    [int(v) for v in yc_chk[:_f_tr_end][-60:]],
-                    reg_chk[:_f_tr_end][-60:],
+                    [int(v) for v in yc_chk[:_f_tr_end]],
+                    reg_chk[:_f_tr_end],
                     enabled=True,
                     estimator_kind="xgb_prior_shift",
+                    sample_weights=_f_sw,
                 )
                 _f_ps_va = _apply_causal_prior_shift_series(
                     _f_raw_va,
                     yc_chk[_i0:_i1],
                     reg_chk[_i0:_i1],
-                    train_prior=float(np.mean(yc_chk[:_f_tr_end])),
+                    train_prior=_f_tr_prior,
                     seed_global=_f_seed["recent_labels_global"],
                     seed_by_region=_f_seed["recent_labels_by_region"],
                 )
+                _f_y_va = yc_chk[_i0:_i1]
+                _f_brier, _f_ece = _compute_brier_and_ece(_f_y_va, _f_ps_va)
+                _f_auc: float | None = None
+                if len(np.unique(_f_y_va)) >= 2:
+                    _f_auc = round(float(roc_auc_score(_f_y_va, _f_ps_va)), 4)
+                    _fold_auc_num += _f_auc * float(len(_f_y_va))
+                    _fold_auc_den += float(len(_f_y_va))
+                _fold_ece_num += float(_f_ece) * float(len(_f_y_va))
+                _fold_ece_den += float(len(_f_y_va))
+                oof_fold_metrics.append({
+                    "fold": _f_idx,
+                    "train_end": int(_f_tr_end),
+                    "val_start": int(_i0),
+                    "val_end": int(_i1),
+                    "n_val": int(len(_f_y_va)),
+                    "pos_rate": round(float(np.mean(_f_y_va)), 4),
+                    "auc": _f_auc,
+                    "brier": round(float(_f_brier), 4),
+                    "ece": round(float(_f_ece), 4),
+                })
                 _oof_ps_parts.append(_f_ps_va)
-                _oof_ps_y.append(yc_chk[_i0:_i1])
+                _oof_ps_y.append(_f_y_va)
             if _oof_ps_parts:
                 _ops_p = np.concatenate(_oof_ps_parts)
                 _ops_y = np.concatenate(_oof_ps_y)
                 if len(np.unique(_ops_y)) >= 2:
                     oof_corr_auc = round(float(roc_auc_score(_ops_y, _ops_p)), 4)
                 oof_corr_brier, oof_corr_ece = _compute_brier_and_ece(_ops_y, _ops_p)
+                if _fold_auc_den > 0.0:
+                    oof_corr_fold_auc = round(_fold_auc_num / _fold_auc_den, 4)
+                if _fold_ece_den > 0.0:
+                    oof_corr_fold_ece = round(_fold_ece_num / _fold_ece_den, 4)
         corr_rate_stats["sw_hl"] = float(sw_hl)
         corr_rate_stats["reg_alpha"] = float(corr_reg_alpha)
         corr_rate_stats["core_pow"] = float(corr_core_pow)
         corr_rate_stats["lr_c"] = float(corr_lr_c)
     else:
+        oof_corr_auc = 0.0
+        oof_corr_fold_auc = 0.0
+        oof_corr_brier = None
+        oof_corr_ece = None
+        oof_corr_fold_ece = None
+        oof_fold_metrics = []
         corr_calibrator = None
         yc_tr_f, yc_va_f = y_corr_all[:cut], y_corr_all[cut:]
         corr_clf, corr_auc, corr_p20, corr_p50, corr_imp, corr_probs_va = _fit_one(X_corr_arr[:cut], yc_tr_f, X_corr_arr[cut:], yc_va_f, corr_cols)
@@ -2688,8 +2770,11 @@ def train_brain_surrogate_models(
         _eff_corr_reg_m = corr_reg_metrics if _use_corr_new else (_prev_art.get("corr_regional_metrics") or (_prev_m.get("regional_metrics") or {}).get("corr") or corr_reg_metrics)
         _eff_corr_rd_m = corr_rd_metrics if _use_corr_new else (_prev_art.get("corr_region_delay_metrics") or _prev_m.get("regional_delay_metrics") or corr_rd_metrics)
         _eff_oof_c_auc = oof_corr_auc if _use_corr_new else float(_prev_art.get("oof_corr_auc") or _prev_m.get("oof_corr_auc") or 0.0)
+        _eff_oof_c_fold_auc = oof_corr_fold_auc if _use_corr_new else float(_prev_art.get("oof_corr_fold_auc") or _prev_m.get("oof_corr_fold_auc") or _eff_oof_c_auc)
         _eff_oof_c_brier = oof_corr_brier if _use_corr_new else _prev_art.get("oof_corr_brier", _prev_m.get("oof_corr_brier"))
         _eff_oof_c_ece = oof_corr_ece if _use_corr_new else _prev_art.get("oof_corr_ece", _prev_m.get("oof_corr_ece"))
+        _eff_oof_c_fold_ece = oof_corr_fold_ece if _use_corr_new else _prev_art.get("oof_corr_fold_ece", _prev_m.get("oof_corr_fold_ece"))
+        _eff_oof_fold_metrics = oof_fold_metrics if _use_corr_new else (_prev_art.get("oof_fold_metrics") or _prev_m.get("oof_fold_metrics") or [])
         _eff_corr_p20 = corr_p20 if _use_corr_new else _prev_m.get("corr_p_at_20", 0.0)
         _eff_corr_p50 = corr_p50 if _use_corr_new else _prev_m.get("corr_p_at_50", 0.0)
         _eff_corr_cond = bool(corr_conditional_used) if _use_corr_new else bool(_prev_art.get("corr_model_conditional", _prev_m.get("corr_model_conditional", False)))
@@ -2716,8 +2801,11 @@ def train_brain_surrogate_models(
             "corr_brier": _eff_corr_brier,
             "corr_ece": _eff_corr_ece,
             "oof_corr_auc": _eff_oof_c_auc,
+            "oof_corr_fold_auc": _eff_oof_c_fold_auc,
             "oof_corr_brier": _eff_oof_c_brier,
             "oof_corr_ece": _eff_oof_c_ece,
+            "oof_corr_fold_ece": _eff_oof_c_fold_ece,
+            "oof_fold_metrics": _eff_oof_fold_metrics,
             "corr_regional_metrics": _eff_corr_reg_m,
             "corr_region_delay_metrics": _eff_corr_rd_m,
             "chronological_split": {"train": int(cut), "val": int(len(X_arr) - cut)} if _use_pass_new else (_prev_art.get("chronological_split") or {"train": int(_prev_m.get("train_rows") or 0), "val": int(_prev_m.get("val_rows") or 0)}),
@@ -2743,8 +2831,11 @@ def train_brain_surrogate_models(
             "corr_brier": _eff_corr_brier,
             "corr_ece": _eff_corr_ece,
             "oof_corr_auc": _eff_oof_c_auc,
+            "oof_corr_fold_auc": _eff_oof_c_fold_auc,
             "oof_corr_brier": _eff_oof_c_brier,
             "oof_corr_ece": _eff_oof_c_ece,
+            "oof_corr_fold_ece": _eff_oof_c_fold_ece,
+            "oof_fold_metrics": _eff_oof_fold_metrics,
             "recommended_corr_threshold": _eff_corr_thr,
             "corr_calibration": _eff_corr_cal,
             "estimator_kind": _eff_corr_est_kind,
@@ -2790,8 +2881,11 @@ def train_brain_surrogate_models(
         "corr_brier": corr_brier,
         "corr_ece": corr_ece,
         "oof_corr_auc": oof_corr_auc,
+        "oof_corr_fold_auc": oof_corr_fold_auc,
         "oof_corr_brier": oof_corr_brier,
         "oof_corr_ece": oof_corr_ece,
+        "oof_corr_fold_ece": oof_corr_fold_ece,
+        "oof_fold_metrics": oof_fold_metrics,
         "corr_pos_rate_val": corr_pos_val,
         "recommended_corr_threshold": corr_cal["recommended_corr_threshold"],
         "val_corr_recall": corr_cal["val_corr_recall"],
@@ -2804,6 +2898,109 @@ def train_brain_surrogate_models(
         "regional_delay_metrics": corr_rd_metrics,
         "top_features_pass": pass_imp,
         "top_features_corr": corr_imp,
+    }
+
+
+def refresh_corr_prior_shift_buffer(
+    db_path: str | Path,
+    model_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    import json as _json
+    import os as _os
+    import pickle as _pkl
+    import sqlite3 as _sq3
+
+    db_p = Path(db_path)
+    out_dir = Path(model_dir) if model_dir else (Path(_os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state") / "models")
+    mp = out_dir / "brain_surrogate_prescreener.pkl"
+    if not db_p.is_file() or not mp.is_file():
+        return {"ok": False, "refreshed": False, "reason": "MISSING_DB_OR_MODEL"}
+    try:
+        art = _pkl.loads(_read_bytes_with_retry(mp))
+    except Exception as _load_exc:
+        return {"ok": False, "refreshed": False, "reason": f"LOAD_ERROR:{_load_exc}"}
+    if not isinstance(art, dict) or str(art.get("estimator_kind") or "") != "xgb_prior_shift":
+        return {
+            "ok": True,
+            "refreshed": False,
+            "reason": f"ESTIMATOR_NOT_XGB_PRIOR_SHIFT:{art.get('estimator_kind') if isinstance(art, dict) else 'INVALID'}",
+        }
+    cps_prev = art.get("corr_prior_shift")
+    if not isinstance(cps_prev, dict):
+        return {"ok": True, "refreshed": False, "reason": "NO_PRIOR_SHIFT_STATE"}
+
+    conn = _sq3.connect(f"file:{db_p.as_posix()}?mode=ro", uri=True, timeout=10.0)
+    try:
+        rows = conn.execute(
+            """
+            SELECT COALESCE(json_extract(settings_json, '$.region'), 'USA'),
+                   COALESCE(UPPER(outcome), ''),
+                   COALESCE(UPPER(reason), '')
+            FROM funnel_reference_db
+            WHERE expression IS NOT NULL AND expression != ''
+            ORDER BY updated_at ASC
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    y_seq: list[int] = []
+    reg_seq: list[str] = []
+    for reg, outc, rsn in rows:
+        reg_u = str(reg or "USA").strip().upper() or "USA"
+        rsn_u = str(rsn or "").upper()
+        explicit_corr = any(k in rsn_u for k in ("PROD_CORR", "SELF_CORR", "PP_CORR", "CLUSTER_TEST")) and ("CLUSTER_TEST=ERROR" not in rsn_u)
+        non_corr_artifact = any(k in rsn_u for k in ("OLD_SIMULATION", "CLUSTER_TEST=ERROR", "REGULAR_SUBMISSION=FAIL"))
+        if explicit_corr or ((not non_corr_artifact) and (outc in ("PASSED", "SUBMITTED", "ACCEPTED"))):
+            y_seq.append(1 if explicit_corr else 0)
+            reg_seq.append(reg_u)
+
+    if not y_seq:
+        return {"ok": True, "refreshed": False, "reason": "NO_CORR_CHECKED_ROWS"}
+
+    preserved_train_prior = float(cps_prev.get("train_prior") or 0.25)
+    win = max(1, int(cps_prev.get("window") or 30))
+    new_ps = _build_prior_shift_state(
+        y_seq,
+        reg_seq,
+        enabled=bool(cps_prev.get("enabled", True)),
+        estimator_kind="xgb_prior_shift",
+        damp=float(cps_prev.get("damp") or 0.75),
+        min_obs=max(1, int(cps_prev.get("min_obs") or 12)),
+        window=win,
+        pseudo_count=float(cps_prev.get("pseudo_count") or 4.0),
+    )
+    new_ps["train_prior"] = preserved_train_prior
+    art["corr_prior_shift"] = new_ps
+    _atomic_write_bytes(mp, _pkl.dumps(art, protocol=_pkl.HIGHEST_PROTOCOL))
+
+    meta_p = mp.with_suffix(".json")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    meta_obj: dict[str, Any] = {}
+    if meta_p.is_file():
+        try:
+            loaded_m = _json.loads(meta_p.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded_m, dict):
+                meta_obj = loaded_m
+        except Exception:
+            meta_obj = {}
+    meta_obj["corr_prior_shift_refreshed_at_utc"] = now_iso
+    meta_obj["corr_prior_shift_rows"] = len(y_seq)
+    meta_obj["corr_prior_shift_global_pos_rate"] = round(float(np.mean(new_ps["recent_labels_global"])), 4)
+    _atomic_write_bytes(meta_p, (_json.dumps(meta_obj, indent=2) + "\n").encode("utf-8"))
+
+    with _SURROGATE_CACHE_LOCK:
+        _SURROGATE_CACHE["path"] = ""
+        _SURROGATE_CACHE["mtime"] = 0.0
+        _SURROGATE_CACHE["artifact"] = None
+
+    return {
+        "ok": True,
+        "refreshed": True,
+        "corr_checked_rows": len(y_seq),
+        "global_recent_n": len(new_ps["recent_labels_global"]),
+        "regions_count": len(new_ps["recent_labels_by_region"]),
+        "train_prior_preserved": preserved_train_prior,
     }
 
 

@@ -2594,7 +2594,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         if qty >= min_qty:
             side = "BUY" if dw > 0.0 else "SELL"
             is_reduce = (abs(tgt_w) < abs(cur_w)) and (not cross_zero)
-            self.execute_order(
+            _rebal_ok = self.execute_order(
                 side,
                 qty,
                 px,
@@ -2603,6 +2603,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 prefer_maker=True,
                 skip_no_trade_band=True,
             )
+            if not _rebal_ok:
+                self._last_rebalance_state["last_rebalance_reason"] = "MAKER_REBALANCE_BLOCKED"
             if self.position_side in ("LONG", "SHORT") and float(self.entry_price or 0.0) > 0.0:
                 ep = float(self.entry_price)
                 self.active_stop_loss = (ep * (1.0 - emg_stop_pct)) if self.position_side == "LONG" else (ep * (1.0 + emg_stop_pct))

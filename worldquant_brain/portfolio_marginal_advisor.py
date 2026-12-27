@@ -19,6 +19,10 @@ from worldquant_brain.consultant_rules import (
     CONSULTANT_REGION_PROFILES,
     LIVE_Q4_2026_PYRAMID_MULTIPLIERS,
 )
+from worldquant_brain.superalpha_optimizer import (
+    get_superalpha_family_weights,
+    run_superalpha_optimization,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_TELEMETRY = _REPO_ROOT / "data_persistence" / "brain_account_telemetry.json"
@@ -295,6 +299,37 @@ def analyze_portfolio_marginal_gaps(
     sa_source = submitted + archive_elites
     superalpha_baskets = build_superalpha_baskets(sa_source, basket_size=3, top_k=5)
 
+    sa_opt_summary: dict[str, Any] = {}
+    sa_family_weights: dict[str, float] = {}
+    try:
+        sa_opt = run_superalpha_optimization(
+            vault_db_path=v_path,
+            telemetry_path=tel_p,
+            output_path=None,
+        )
+        if isinstance(sa_opt, Mapping) and sa_opt.get("ok"):
+            sa_family_weights = {
+                str(k): float(v)
+                for k, v in (sa_opt.get("family_weights") or {}).items()
+                if v is not None
+            }
+            corr_info = sa_opt.get("account_correlation_matrix") or {}
+            sim_info = sa_opt.get("superalpha_simulation") or {}
+            sa_opt_summary = {
+                "ok": True,
+                "account_correlation_summary": {
+                    "alpha_count": corr_info.get("alpha_count", 0),
+                    "pnl_backed_count": corr_info.get("pnl_backed_count", 0),
+                    "mean_offdiag_corr": corr_info.get("mean_offdiag_corr", 0.0),
+                    "max_offdiag_corr": corr_info.get("max_offdiag_corr", 0.0),
+                    "effective_independent_alphas": corr_info.get("effective_independent_alphas", 0.0),
+                },
+                "simulated_baskets_count": len(sim_info.get("baskets") or []),
+                "recommended_low_corr_families": (sim_info.get("recommended_low_corr_families") or [])[:8],
+            }
+    except Exception as exc:
+        sa_opt_summary = {"ok": False, "error": str(exc)}
+
     recommended_targets: list[list[Any]] = []
     seen_rd: set[tuple[str, int]] = set()
     for g in ranked_gaps:
@@ -324,9 +359,35 @@ def analyze_portfolio_marginal_gaps(
         "top_marginal_gaps": ranked_gaps[:20],
         "recommended_genetic_targets": recommended_targets,
         "superalpha_3baskets": superalpha_baskets,
+        "superalpha_family_weights": sa_family_weights,
+        "superalpha_optimization": sa_opt_summary,
     }
     atomic_write_json(out_p, report, indent=2, ensure_ascii=False)
     return report
+
+
+def get_superalpha_marginal_family_weights(
+    *,
+    vault_db_path: str | Path | None = None,
+    telemetry_path: str | Path | None = None,
+    sim_path: str | Path | None = None,
+) -> dict[str, float]:
+    if vault_db_path is None:
+        cached = get_superalpha_family_weights(sim_path=sim_path)
+        if cached:
+            return cached
+    sa_opt = run_superalpha_optimization(
+        vault_db_path=vault_db_path,
+        telemetry_path=telemetry_path,
+        output_path=None,
+    )
+    if isinstance(sa_opt, Mapping) and sa_opt.get("ok"):
+        return {
+            str(k): float(v)
+            for k, v in (sa_opt.get("family_weights") or {}).items()
+            if v is not None
+        }
+    return {}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

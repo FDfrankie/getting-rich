@@ -52,6 +52,7 @@ except ImportError as _dotenv_exc:
     _logger.debug("quant_core.settings.load_quant_dotenv skipped: %s", _dotenv_exc)
 
 from worldquant_brain.alpha_vault import AlphaVault
+from worldquant_brain.auth_session import next_est_midnight_plus_5m
 from worldquant_brain.brain_client import AuthDailyLimitError, BrainClient, _parse_utc_iso, next_utc_midnight_plus_5m
 from worldquant_brain.multi_sim_client import (
     apply_consultant_quick_mode,
@@ -848,13 +849,26 @@ def run_region_agnostic_probe(
     return client.submit_and_poll_simulation(payload)
 
 
-def _can_clear_auth_block(client: Any, *, now_utc: datetime | None = None) -> bool:
+def _can_clear_auth_block(
+    client: Any,
+    *,
+    now_utc: datetime | None = None,
+    standby_target_utc: str | None = None,
+) -> bool:
     cur = now_utc or datetime.now(timezone.utc)
+    if cur.tzinfo is None:
+        cur = cur.replace(tzinfo=timezone.utc)
     try:
+        if standby_target_utc and not hasattr(client, "_load_auth_state"):
+            tgt = _parse_utc_iso(standby_target_utc)
+            if tgt is not None and cur >= tgt:
+                return True
         if hasattr(client, "get_auth_blocked_until_utc"):
             rem = client.get_auth_blocked_until_utc(now_utc=cur)
             if rem:
                 return False
+            if hasattr(client, "_load_auth_state"):
+                return True
         if hasattr(client, "_load_auth_state"):
             st = client._load_auth_state()
             if isinstance(st, dict) and bool(st.get("biometrics_required")):
@@ -875,12 +889,18 @@ def wait_in_auth_standby(
     now_fn: Any = None,
     max_sleep_cycles: int | None = None,
     standby_prescreen_fn: Callable[[], Any] | None = None,
+    standby_status_sync_fn: Callable[[], Any] | None = None,
+    status_sync_interval_sec: float = 300.0,
     reason: str | None = None,
     client: Any = None,
 ) -> bool:
     """Sleep in Watchdog-safe standby until blocked_until_utc without spawning new /authentication storms."""
     get_now = now_fn or (lambda: datetime.now(timezone.utc))
-    target_dt = _parse_utc_iso(blocked_until_utc) or _parse_utc_iso(next_utc_midnight_plus_5m(get_now()))
+    _entry_cur = get_now()
+    if _entry_cur.tzinfo is None:
+        _entry_cur = _entry_cur.replace(tzinfo=timezone.utc)
+    target_dt = _parse_utc_iso(blocked_until_utc) or _parse_utc_iso(next_est_midnight_plus_5m(_entry_cur))
+    _est_boundary_dt = _parse_utc_iso(next_est_midnight_plus_5m(_entry_cur))
     cycles = 0
     _reason_lbl = str(reason or "Auth 429 circuit breaker").strip() or "Auth 429 circuit breaker"
     _ck_path = (
@@ -889,6 +909,10 @@ def wait_in_auth_standby(
         else Path(os.getenv("BRAIN_SESSION_COOKIES_PATH", r"C:\quant_envs\state\brain_session_cookies.json"))
     )
     _ck_mtime = float(_ck_path.stat().st_mtime) if _ck_path.exists() else 0.0
+    _last_sync_mono = 0.0
+    _last_sync_cur: datetime | None = None
+    _last_probe_mono = 0.0
+    _last_probe_cur: datetime | None = None
     if _ck_path.exists() and target_dt is not None:
         _woke_entry, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
         if _woke_entry:
@@ -896,8 +920,53 @@ def wait_in_auth_standby(
             print(_hot_msg, flush=True)
             _logger.info(_hot_msg)
             return True
+
+    def _run_standby_sync_and_probe(cur_dt: datetime) -> bool:
+        nonlocal _last_sync_mono, _last_sync_cur, _last_probe_mono, _last_probe_cur
+        _sync_iv = max(30.0, float(status_sync_interval_sec))
+        if callable(standby_status_sync_fn):
+            _cur_due = _last_sync_cur is None or (cur_dt - _last_sync_cur).total_seconds() >= _sync_iv
+            _mono_due = (time.monotonic() - _last_sync_mono) >= _sync_iv
+            if _cur_due or _mono_due:
+                _last_sync_cur = cur_dt
+                _last_sync_mono = time.monotonic()
+                try:
+                    standby_status_sync_fn()
+                except Exception as _sync_exc:
+                    _logger.debug("standby_status_sync_fn skipped: %s", _sync_exc)
+        if (
+            client is not None
+            and not getattr(client, "offline_mode", True)
+            and getattr(client, "_fixed_session", None) is None
+            and _ck_path is not None
+            and _ck_path.exists()
+        ):
+            _probe_iv = 300.0
+            _p_cur_due = _last_probe_cur is None or (cur_dt - _last_probe_cur).total_seconds() >= _probe_iv
+            _p_mono_due = (time.monotonic() - _last_probe_mono) >= _probe_iv
+            if _p_cur_due or _p_mono_due:
+                _last_probe_cur = cur_dt
+                _last_probe_mono = time.monotonic()
+                try:
+                    if hasattr(client, "_load_persisted_cookies"):
+                        client._load_persisted_cookies()
+                    _base = str(getattr(client, "BASE_URL", "https://api.worldquantbrain.com") or "https://api.worldquantbrain.com").rstrip("/")
+                    _tout = min(float(getattr(client, "timeout", 15.0) or 15.0), 15.0)
+                    _pr = client.session.get(f"{_base}/users/self", timeout=_tout)
+                    if int(getattr(_pr, "status_code", 0) or 0) == 200:
+                        if hasattr(client, "_clear_auth_429_block"):
+                            client._clear_auth_429_block()
+                        client.authenticated = True
+                        _pr_msg = "[AUTH_STANDBY_SESSION_PROBE_OK] Persisted session validated via GET /users/self == 200; resuming immediately!"
+                        print(_pr_msg, flush=True)
+                        _logger.info(_pr_msg)
+                        return True
+                except Exception as _pr_exc:
+                    _logger.debug("standby session probe skipped: %s", _pr_exc)
+        return False
+
     while True:
-        cur = get_now()
+        cur = _entry_cur if cycles == 0 else get_now()
         if cur.tzinfo is None:
             cur = cur.replace(tzinfo=timezone.utc)
         remaining = (target_dt - cur).total_seconds()
@@ -906,8 +975,22 @@ def wait_in_auth_standby(
             print(_res_msg, flush=True)
             _logger.info(_res_msg)
             return True
+        if _est_boundary_dt is not None and cur >= _est_boundary_dt:
+            _excess_target = (target_dt - _est_boundary_dt) > timedelta(hours=6)
+            _client_cleared = (
+                client is not None
+                and hasattr(client, "get_auth_blocked_until_utc")
+                and not client.get_auth_blocked_until_utc(now_utc=cur)
+            )
+            if _excess_target or _client_cleared:
+                _est_msg = f"[AUTH_STANDBY_EST_RESET_WAKEUP] EST 00:05 reset boundary {_est_boundary_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} reached; resuming auth."
+                print(_est_msg, flush=True)
+                _logger.info(_est_msg)
+                return True
         if max_sleep_cycles is not None and cycles >= max_sleep_cycles:
             return False
+        if _run_standby_sync_and_probe(cur):
+            return True
         if callable(standby_prescreen_fn):
             _woke_pre, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
             if _woke_pre:
@@ -997,8 +1080,9 @@ def authenticate_with_backoff(
     now_fn: Any = None,
     max_standby_cycles: int | None = None,
     standby_prescreen_fn: Callable[[], Any] | None = None,
+    standby_status_sync_fn: Callable[[], Any] | None = None,
 ) -> bool:
-    """Authenticate BRAIN client with persisted-cookie reuse, UTC-midnight standby, and 429 backoff."""
+    """Authenticate BRAIN client with persisted-cookie reuse, EST-midnight standby, and 429 backoff."""
     if getattr(client, "is_authenticated", False):
         return True
     standby_cycles_left = max_standby_cycles
@@ -1026,11 +1110,17 @@ def authenticate_with_backoff(
                     now_fn=now_fn,
                     max_sleep_cycles=standby_cycles_left,
                     standby_prescreen_fn=standby_prescreen_fn,
+                    standby_status_sync_fn=standby_status_sync_fn,
                     client=client,
                 )
                 if not ok:
                     return False
-                if hasattr(client, "_clear_auth_429_block") and _can_clear_auth_block(client):
+                _cur_after_sb = now_fn() if callable(now_fn) else None
+                if hasattr(client, "_clear_auth_429_block") and _can_clear_auth_block(
+                    client,
+                    now_utc=_cur_after_sb,
+                    standby_target_utc=blocked_until,
+                ):
                     client._clear_auth_429_block()
                 idx = 0
                 continue
@@ -1056,12 +1146,18 @@ def authenticate_with_backoff(
                 now_fn=now_fn,
                 max_sleep_cycles=standby_cycles_left,
                 standby_prescreen_fn=standby_prescreen_fn,
+                standby_status_sync_fn=standby_status_sync_fn,
                 reason=getattr(dle, "reason", None),
                 client=client,
             )
             if not ok:
                 return False
-            if hasattr(client, "_clear_auth_429_block") and _can_clear_auth_block(client):
+            _cur_after_dle = now_fn() if callable(now_fn) else None
+            if hasattr(client, "_clear_auth_429_block") and _can_clear_auth_block(
+                client,
+                now_utc=_cur_after_dle,
+                standby_target_utc=dle.blocked_until_utc,
+            ):
                 client._clear_auth_429_block()
             idx = 0
             continue
@@ -3410,7 +3506,7 @@ def run_headless_miner(
                                         print(f"[DAILY_SIM_LIMIT_REACHED] Remaining~{_rem_g} & 429 limit hit; switching to offline local mining until EST midnight reset.", flush=True)
                                         stats["last_batch_error"] = f"DAILY_SIM_LIMIT_STANDBY(rem={_rem_g})"
                                         _maybe_sync_to_drive(force=True)
-                                        wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen, client=client)
+                                        wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen, standby_status_sync_fn=lambda: _maybe_sync_to_drive(force=True), client=client)
                                         stats["last_batch_error"] = ""
                                         _daily_sim_guard.update({"est_date": _current_est_date(), "remaining": None, "conserve_mode": False, "conc_429_streak": 0})
                                 elif batch_res and all(not bool(r.get("success")) for r in batch_res) and any("cancel" in str(r.get("error") or "").lower() for r in batch_res):
@@ -3447,7 +3543,7 @@ def run_headless_miner(
                                     print(f"[DAILY_SIM_LIMIT_REACHED] Remaining~{_rem_g} & 429 exception hit; switching to offline local mining until EST midnight reset.", flush=True)
                                     stats["last_batch_error"] = f"DAILY_SIM_LIMIT_STANDBY(rem={_rem_g})"
                                     _maybe_sync_to_drive(force=True)
-                                    wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen)
+                                    wait_in_auth_standby(_next_est_sim_reset_utc_iso(), heartbeat_sec=45.0, standby_prescreen_fn=_standby_prescreen, standby_status_sync_fn=lambda: _maybe_sync_to_drive(force=True), client=client)
                                     stats["last_batch_error"] = ""
                                     _daily_sim_guard.update({"est_date": _current_est_date(), "remaining": None, "conserve_mode": False, "conc_429_streak": 0})
                     else:
@@ -3463,10 +3559,16 @@ def run_headless_miner(
                     _consec_zero["reauth_attempts"] = 0
                     stats["last_batch_error"] = "AUTH_STANDBY_WAITING_RESET"
                     _maybe_sync_to_drive(force=True)
+                    _blocked_until_arg = (
+                        client.get_auth_blocked_until_utc()
+                        if hasattr(client, "get_auth_blocked_until_utc")
+                        else None
+                    ) or _next_est_sim_reset_utc_iso()
                     _woke_auth = wait_in_auth_standby(
-                        next_utc_midnight_plus_5m(),
+                        _blocked_until_arg,
                         heartbeat_sec=45.0,
                         standby_prescreen_fn=_standby_prescreen,
+                        standby_status_sync_fn=lambda: _maybe_sync_to_drive(force=True),
                         client=client,
                     )
                     stats["last_batch_error"] = ""
@@ -3488,6 +3590,7 @@ def run_headless_miner(
                             standby_on_daily_limit=True,
                             standby_heartbeat_sec=45.0,
                             standby_prescreen_fn=_standby_prescreen,
+                            standby_status_sync_fn=lambda: _maybe_sync_to_drive(force=True),
                         )
                     continue
 
@@ -3577,13 +3680,20 @@ def run_headless_miner(
                             _consec_zero["reauth_attempts"] = 0
                             stats["last_batch_error"] = "AUTH_STANDBY_WAITING_RESET"
                             _maybe_sync_to_drive(force=True)
+                            _reauth_blocked_until = (
+                                client.get_auth_blocked_until_utc()
+                                if hasattr(client, "get_auth_blocked_until_utc")
+                                else None
+                            ) or _next_est_sim_reset_utc_iso()
                             _woke_reauth = wait_in_auth_standby(
-                                next_utc_midnight_plus_5m(),
+                                _reauth_blocked_until,
                                 heartbeat_sec=45.0,
                                 standby_prescreen_fn=_standby_prescreen,
+                                standby_status_sync_fn=lambda: _maybe_sync_to_drive(force=True),
                                 reason="REAUTH_EXHAUSTED_OR_DAILY_CAP",
                                 client=client,
                             )
+                            stats["last_batch_error"] = ""
                             if _woke_reauth:
                                 cooldown_until = 0.0
                                 _empty_dispatch_streak = 0

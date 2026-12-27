@@ -419,6 +419,13 @@ class MultiSymbolBotManager:
             _env_max_pos = int(os.getenv("CRYPTO_MAX_OPEN_POSITIONS", "4") or 4)
             _eff_max_pos = max(_env_max_pos, len(self.bots)) if self.sleeve_c_symbols else max(1, min(_env_max_pos, max(2, len(self.bots))))
             self.portfolio_allocator = PortfolioRiskAllocator(max_open_positions=_eff_max_pos)
+        _alloc_max_pos = int(getattr(self.portfolio_allocator, "max_open_positions", 0) or 0)
+        if _alloc_max_pos > 0:
+            for _sync_bot in self.bots.values():
+                _sync_rm = getattr(_sync_bot, "risk_manager", None)
+                if _sync_rm is not None and hasattr(_sync_rm, "max_open_positions"):
+                    if int(getattr(_sync_rm, "max_open_positions", 0) or 0) < _alloc_max_pos:
+                        _sync_rm.max_open_positions = _alloc_max_pos
 
     def sync_external_positions(self, force: bool = False) -> dict[str, float]:
         """Sync exchange positions for symbols NOT managed by self.bots into external_positions_notional."""
@@ -982,6 +989,11 @@ class MultiSymbolBotManager:
                         and str(getattr(_ob, "position_side", "FLAT") or "FLAT").upper() != "FLAT"
                     ) + _ext_non_sa_cnt
                     bot._manager_open_positions_count = int(_open_cnt)
+                    _alloc_mp = int(getattr(self.portfolio_allocator, "max_open_positions", 0) or 0)
+                    _bot_rm = getattr(bot, "risk_manager", None)
+                    if _alloc_mp > 0 and _bot_rm is not None and hasattr(_bot_rm, "max_open_positions"):
+                        if int(getattr(_bot_rm, "max_open_positions", 0) or 0) < _alloc_mp:
+                            _bot_rm.max_open_positions = _alloc_mp
                     _active_map = self.active_positions_notional(mark_prices)
                     _other_notional = sum(
                         abs(float(_nv or 0.0))

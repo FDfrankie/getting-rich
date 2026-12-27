@@ -388,7 +388,7 @@ def generate_usa_d0_candidates(limit: int = 18) -> List[Dict[str, Any]]:
         ("fundamental", "fnd_d0", "group_neutralize(winsorize(zscore(divide(ts_backfill(operating_income, 60), add(ts_backfill(assets, 60), 1.0))), std=3.0), industry)", "INDUSTRY", 4),
         ("fundamental", "fnd_d0", "winsorize(zscore(vector_neut(rank(divide(ts_backfill(cashflow_op, 60), add(cap, 1.0))), rank(cap))), std=3.0)", "CROWDING", 4),
         ("fundamental", "fnd_d0", "winsorize(rank(ts_decay_linear(divide(subtract(ts_backfill(assets, 60), ts_backfill(liabilities, 60)), add(cap, 1.0)), 6)), std=3.0)", "STATISTICAL", 2),
-        ("fundamental", "fnd_d0", "group_rank(winsorize(divide(ts_backfill(sales, 60), add(ts_backfill(assets, 60), 1.0)), std=3.0), subindustry)", "FAST", 4),
+        ("fundamental", "fnd_d0", "group_rank(winsorize(vector_neut(ts_delta(divide(ts_backfill(sales, 60), add(abs(ts_backfill(assets, 60)), 1.0)), 63), rank(ts_std_dev(returns, 20))), std=3.0), subindustry)", "FAST", 4),
         ("fundamental", "fnd_d0", "winsorize(zscore(ts_decay_linear(divide(subtract(ts_backfill(operating_income, 60), ts_backfill(debt, 60)), add(ts_backfill(assets, 60), 1.0)), 8)), std=3.0)", "CROWDING", 2),
         ("option", "opt_d0", "winsorize(zscore(vector_neut(subtract(ts_backfill(implied_volatility_call_30, 60), ts_backfill(implied_volatility_put_30, 60)), ts_zscore(returns, 20))), std=3.0)", "SUBINDUSTRY", 4),
         ("option", "opt_d0", "group_rank(-divide(subtract(ts_backfill(implied_volatility_put_60, 60), ts_backfill(implied_volatility_call_60, 60)), add(ts_backfill(implied_volatility_mean_60, 60), 0.01)), industry)", "INDUSTRY", 4),
