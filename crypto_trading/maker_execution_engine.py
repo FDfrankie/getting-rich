@@ -4,7 +4,38 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+import os
 from typing import Any
+
+
+def is_urgency_ioc_enabled(*, live_order_entry_approved: bool = False) -> bool:
+    venue = os.getenv("CRYPTO_VENUE", "BINANCE_TESTNET").strip().upper()
+    if live_order_entry_approved or venue == "BITUNIX_LIVE":
+        return False
+    raw = os.getenv("CRYPTO_URGENCY_IOC_ENABLED", "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    return venue == "BINANCE_TESTNET"
+
+
+def compute_ex_ante_urgency_bps(
+    delta_weight: float,
+    signal_strength: float = 0.0,
+    spread_bps: float = 0.0,
+    book_imbalance: float = 0.0,
+) -> float:
+    dw = abs(float(delta_weight or 0.0))
+    sig = abs(float(signal_strength or 0.0))
+    sp = max(0.0, float(spread_bps or 0.0))
+    imb = max(-1.0, min(1.0, float(book_imbalance or 0.0)))
+    if not all(math.isfinite(x) for x in (dw, sig, sp, imb)):
+        return 0.0
+    base = (dw * 60.0) + (sig * 25.0)
+    imb_adj = max(0.0, imb) * 4.0
+    raw = base + imb_adj - (0.35 * sp)
+    return round(max(0.0, min(40.0, raw)), 4)
 
 
 @dataclass(frozen=True)

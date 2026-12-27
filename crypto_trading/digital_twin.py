@@ -308,7 +308,18 @@ def load_live_telemetry(
     closes = [t for t in trade_logs_list if str(t.get("action") or "").upper().startswith("CLOSE")]
     opens = [t for t in trade_logs_list if str(t.get("action") or "").upper().startswith("OPEN")]
     legacy_backfill_closes = [t for t in closes if "BACKFILL" in str(t.get("reason") or "").upper()]
-    live_exec_closes = [t for t in closes if "BACKFILL" not in str(t.get("reason") or "").upper()]
+    corrupt_zero_entry_closes = [
+        t for t in closes
+        if "BACKFILL" not in str(t.get("reason") or "").upper()
+        and (_safe_float(t.get("price"), 0.0) * _safe_float(t.get("amount"), 0.0)) >= 50.0
+        and abs(_safe_float(t.get("pnl"), 0.0)) >= 0.90 * (_safe_float(t.get("price"), 0.0) * _safe_float(t.get("amount"), 0.0))
+    ]
+    _corrupt_ids = {t.get("id") for t in corrupt_zero_entry_closes}
+    live_exec_closes = [
+        t for t in closes
+        if "BACKFILL" not in str(t.get("reason") or "").upper()
+        and t.get("id") not in _corrupt_ids
+    ]
     win_closes = [t for t in closes if _safe_float(t.get("pnl"), 0.0) > 0.0]
     live_win_closes = [t for t in live_exec_closes if _safe_float(t.get("pnl"), 0.0) > 0.0]
 
@@ -358,6 +369,8 @@ def load_live_telemetry(
             "trade_logs_win_rate_pct": round(len(win_closes) / max(1, len(closes)) * 100.0, 2) if closes else 0.0,
             "legacy_backfill_closes_count": len(legacy_backfill_closes),
             "legacy_backfill_closes_pnl_usdt": round(sum(_safe_float(t.get("pnl"), 0.0) for t in legacy_backfill_closes), 4),
+            "corrupt_zero_entry_closes_count": len(corrupt_zero_entry_closes),
+            "corrupt_zero_entry_closes_pnl_usdt": round(sum(_safe_float(t.get("pnl"), 0.0) for t in corrupt_zero_entry_closes), 4),
             "live_exec_closes_count": len(live_exec_closes),
             "live_exec_win_rate_pct": round(len(live_win_closes) / max(1, len(live_exec_closes)) * 100.0, 2) if live_exec_closes else 0.0,
             "live_exec_closes_pnl_usdt": round(sum(_safe_float(t.get("pnl"), 0.0) for t in live_exec_closes), 4),

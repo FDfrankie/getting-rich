@@ -311,24 +311,51 @@ def build_pnl_snapshot(
     else:
         pnl_usdt = total_equity - initial_total_equity
     pnl_pct = (pnl_usdt / initial_total_equity * 100.0) if initial_total_equity > 0 else 0.0
-    _eq_agg = {"maker_fills": 0, "taker_fills": 0, "cancels": 0, "replaces": 0, "adverse_pauses": 0, "is_bps_sum": 0.0, "is_bps_count": 0}
+    _eq_agg = {
+        "maker_fills": 0,
+        "taker_fills": 0,
+        "ioc_fills": 0,
+        "ioc_escalations": 0,
+        "cancels": 0,
+        "replaces": 0,
+        "adverse_pauses": 0,
+        "is_bps_sum": 0.0,
+        "is_bps_count": 0,
+        "maker_is_bps_sum": 0.0,
+        "maker_is_bps_count": 0,
+        "ioc_is_bps_sum": 0.0,
+        "ioc_is_bps_count": 0,
+    }
     for _bt_obj in (getattr(manager, "bots", None) or {}).values():
         _eq_st = getattr(_bt_obj, "_exec_quality_stats", None)
         if isinstance(_eq_st, dict):
-            for _ek in ("maker_fills", "taker_fills", "cancels", "replaces", "adverse_pauses", "is_bps_count"):
+            for _ek in ("maker_fills", "taker_fills", "ioc_fills", "ioc_escalations", "cancels", "replaces", "adverse_pauses", "is_bps_count", "maker_is_bps_count", "ioc_is_bps_count"):
                 _eq_agg[_ek] += int(_eq_st.get(_ek, 0) or 0)
-            _eq_agg["is_bps_sum"] += float(_eq_st.get("is_bps_sum", 0.0) or 0.0)
+            for _sfk in ("is_bps_sum", "maker_is_bps_sum", "ioc_is_bps_sum"):
+                _eq_agg[_sfk] += float(_eq_st.get(_sfk, 0.0) or 0.0)
     _eq_tot = _eq_agg["maker_fills"] + _eq_agg["taker_fills"]
+    _mk_mean_is = round((_eq_agg["maker_is_bps_sum"] / _eq_agg["maker_is_bps_count"]) if _eq_agg["maker_is_bps_count"] > 0 else 0.0, 4)
+    _ioc_mean_is = round((_eq_agg["ioc_is_bps_sum"] / _eq_agg["ioc_is_bps_count"]) if _eq_agg["ioc_is_bps_count"] > 0 else 0.0, 4)
+    from crypto_trading.maker_execution_engine import is_urgency_ioc_enabled as _is_ioc_on
     _exec_quality_snap = {
         "maker_fills": _eq_agg["maker_fills"],
         "taker_fills": _eq_agg["taker_fills"],
+        "ioc_fills": _eq_agg["ioc_fills"],
+        "ioc_escalations": _eq_agg["ioc_escalations"],
+        "urgency_ioc_enabled": _is_ioc_on(live_order_entry_approved=False),
         "maker_ratio_pct": round((_eq_agg["maker_fills"] / _eq_tot * 100.0) if _eq_tot > 0 else 0.0, 2),
         "cancels": _eq_agg["cancels"],
         "replaces": _eq_agg["replaces"],
         "adverse_pauses": _eq_agg["adverse_pauses"],
         "mean_is_bps": round((_eq_agg["is_bps_sum"] / _eq_agg["is_bps_count"]) if _eq_agg["is_bps_count"] > 0 else 0.0, 4),
+        "maker_vs_ioc_is_bps": {
+            "maker_mean_is_bps": _mk_mean_is,
+            "ioc_mean_is_bps": _ioc_mean_is,
+        },
     }
     _regime_alloc = getattr(manager, "_last_regime_allocation", None)
+    _cyc_lat_ms = float(getattr(manager, "_last_cycle_latency_ms", 0.0) or 0.0)
+    _lat_brk = getattr(manager, "_last_latency_breakdown_ms", None)
     return {
         "updated_at_utc": datetime.now(timezone.utc).isoformat(),
         "pid": os.getpid(),
@@ -338,6 +365,8 @@ def build_pnl_snapshot(
         "total_equity_usdt": round(total_equity, 2),
         "pnl_usdt": round(pnl_usdt, 2),
         "pnl_pct": round(pnl_pct, 4),
+        "cycle_latency_ms": round(_cyc_lat_ms, 2),
+        "latency_breakdown_ms": dict(_lat_brk) if isinstance(_lat_brk, dict) else {},
         "execution_quality": _exec_quality_snap,
         "regime_allocation": dict(_regime_alloc) if isinstance(_regime_alloc, dict) else {},
         "symbols": per_symbol,

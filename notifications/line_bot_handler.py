@@ -2183,6 +2183,23 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
         today_count=_pf_today["count"],
         daily_cap=_pf_today["daily_cap"],
     )
+    _sa_line = ""
+    try:
+        _sa_snap = _load_status_snapshot(root, state_dir, "superalpha_ready_baskets.json")
+        if isinstance(_sa_snap, dict) and _sa_snap.get("ok"):
+            _sa_cnt = int(_sa_snap.get("live_submitted_baskets_count") or 0)
+            _sa_best = _sa_snap.get("best_live_submitted_basket") if isinstance(_sa_snap.get("best_live_submitted_basket"), dict) else None
+            if _sa_cnt > 0 and _sa_best is not None:
+                _sa_line = (
+                    f"\n• 🧩 SuperAlpha 就緒：{_sa_cnt} 組"
+                    f"（最佳 {_sa_best.get('actual_basket_size', 0)} 支"
+                    f"｜預估 {_num_or(_sa_best.get('consultant_payout_multiplier_lift'), 1.0):.2f}x"
+                    f"｜S={_num_or(_sa_best.get('simulated_portfolio_sharpe'), 0.0):.2f}）"
+                )
+    except Exception:
+        _sa_line = ""
+    if _sa_line:
+        _acct_line = f"{_acct_line}{_sa_line}"
     _elite_block = format_elite_list_block(brain_pending, limit=5)
 
     _cloud_pool_line = _format_cloud_ai_pool_line(_load_cloud_ai_pool_summary(root, state_dir))

@@ -121,8 +121,8 @@ def test_p589_source_contracts_throughput_submit_and_guards():
     assert '_timeout_backoff["remaining"] = 2' in ms_src
 
     sa_src = Path("worldquant_brain/submit_api.py").read_text(encoding="utf-8")
-    assert '(_reg_d == "CHN" and _sh_d < 2.08)' in sa_src
-    assert "P589_RESERVE_BACKFILL" in sa_src
+    assert 'get_delay_submission_thresholds' in sa_src
+    assert ("P589_RESERVE_BACKFILL" in sa_src) or ("P591_RESERVE_BACKFILL" in sa_src)
 
     mr_src = Path("crypto_trading/multi_symbol_runner.py").read_text(encoding="utf-8")
     assert "_cooled_syms" in mr_src

@@ -14,6 +14,7 @@ import numpy as np
 
 from crypto_trading.bot_runner import CryptoTradingBot
 from crypto_trading.instruments import get_instrument_spec
+from crypto_trading.maker_execution_engine import compute_ex_ante_urgency_bps, is_urgency_ioc_enabled
 from crypto_trading.strategies.momentum_breakout import BaseStrategy
 from portfolio.risk_allocator import PortfolioAllocationDecision, PortfolioRiskAllocator
 
@@ -707,8 +708,43 @@ class MultiSymbolBotManager:
             bot.strategy = strategy_factory(sym)
 
     def step_all(self, mark_prices: dict[str, float] | None = None) -> dict[str, dict[str, Any]]:
+        _t_cycle_start = time.perf_counter()
+        _fetch_ms = 0.0
+        _compute_ms = 0.0
+        _exec_ms = 0.0
         self._step_cycle_count = int(getattr(self, "_step_cycle_count", 0) or 0) + 1
+        _t_f0 = time.perf_counter()
         self.sync_external_positions()
+        if (
+            len(self.bots) >= 2
+            and not os.getenv("PYTEST_CURRENT_TEST")
+            and getattr(self, "exchange_adapter", None) is not None
+        ):
+            try:
+                from concurrent.futures import ThreadPoolExecutor
+                from crypto_trading.data_loader import CryptoDataLoader
+                _needed_tfs: set[str] = set()
+                for _sb in self.bots.values():
+                    _btf = str(getattr(_sb, "exec_timeframe", "4h") or "4h")
+                    _ce = self._btc_df_ttl_cache.get(_btf)
+                    if _ce is None or (time.monotonic() - _ce[0]) >= _btc_benchmark_ttl_sec(_btf):
+                        _needed_tfs.add(_btf)
+                def _prefetch_btc(_tf: str) -> tuple[str, Any]:
+                    try:
+                        _df = CryptoDataLoader("BTC/USDT").fetch_ohlcv(limit=1000, timeframe=_tf, allow_synthetic=False, allow_cache=False)
+                        return (_tf, _df)
+                    except Exception:
+                        return (_tf, None)
+                if _needed_tfs:
+                    _now_pm = time.monotonic()
+                    with ThreadPoolExecutor(max_workers=min(6, max(1, len(_needed_tfs)))) as _ex:
+                        for _tf_k, _tf_df in _ex.map(_prefetch_btc, sorted(_needed_tfs)):
+                            if _tf_df is not None and not getattr(_tf_df, "empty", False):
+                                self._btc_df_ttl_cache[_tf_k] = (_now_pm, _tf_df)
+            except Exception as _pf_exc:
+                _logger.debug("step_all parallel btc prefetch skipped: %s", _pf_exc)
+        _fetch_ms += (time.perf_counter() - _t_f0) * 1000.0
+        _t_c0 = time.perf_counter()
         results: dict[str, dict[str, Any]] = {}
         btc_df_cache: dict[str, Any] = {}
         _tf_ann_bars = {
@@ -1038,6 +1074,14 @@ class MultiSymbolBotManager:
                     "symbol": sym,
                     "error": f"{type(exc).__name__}: {exc}",
                 }
+        _total_ms = (time.perf_counter() - _t_cycle_start) * 1000.0
+        _exec_ms = max(0.0, _total_ms - _fetch_ms - _compute_ms)
+        self._last_cycle_latency_ms = round(_total_ms, 2)
+        self._last_latency_breakdown_ms = {
+            "fetch_ms": round(_fetch_ms, 2),
+            "compute_ms": round(_compute_ms, 2),
+            "exec_ms": round(_exec_ms, 2),
+        }
         return results
 
     def status_summary(self) -> list[dict[str, Any]]:

@@ -480,6 +480,11 @@ def lint_fastexpr(
         if _rd_hits:
             errors.append(f"FE22: field(s) {_rd_hits[:3]} quarantined for ({_fe22_reg}, delay={_fe22_dly})")
             rules.append("FE22")
+        if _fe22_reg == "USA" and _fe22_dly == 0:
+            _fnd110_hits = sorted(t for t in _fe22_toks if t.startswith("fnd110_") or t == "fundamental110")
+            if _fnd110_hits:
+                errors.append(f"FE22: fundamental110 field(s) {_fnd110_hits[:3]} blocked for (USA, delay=0)")
+                rules.append("FE22")
 
     _fe23_stmts: list[str] = []
     _fe23_buf: list[str] = []

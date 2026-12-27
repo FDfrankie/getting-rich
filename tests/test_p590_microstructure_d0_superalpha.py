@@ -130,10 +130,10 @@ def test_p590_superalpha_precheck_hard_corr_veto_and_weighting(tmp_path: Path) -
         output_path=out_p,
     )
     assert res["ok"] is True
-    assert res["ready_baskets_count"] == 1
+    assert res["shadow_potential_baskets_count"] == 1
     assert res["rejected_baskets_count"] == 1
     assert out_p.is_file()
-    best = res["best_ready_basket"]
+    best = res["shadow_potential_baskets"][0]
     assert "A2" not in best["member_ids"]
     cmp_w = best["weighting_comparison"]
     assert cmp_w["inverse_turnover"]["portfolio_turnover"] <= cmp_w["equal_weight"]["portfolio_turnover"]

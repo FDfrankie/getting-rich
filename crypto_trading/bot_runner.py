@@ -341,11 +341,17 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         self._exec_quality_stats: dict[str, Any] = {
             "maker_fills": 0,
             "taker_fills": 0,
+            "ioc_fills": 0,
+            "ioc_escalations": 0,
             "cancels": 0,
             "replaces": 0,
             "adverse_pauses": 0,
             "is_bps_sum": 0.0,
             "is_bps_count": 0,
+            "maker_is_bps_sum": 0.0,
+            "maker_is_bps_count": 0,
+            "ioc_is_bps_sum": 0.0,
+            "ioc_is_bps_count": 0,
         }
 
     def _record_exec_quality_fill(
@@ -1292,12 +1298,20 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     else:
                         self._taker_fills_count += 1
                         self._exec_quality_stats["taker_fills"] = int(self._exec_quality_stats.get("taker_fills", 0)) + 1
+                        if str(_tif or "").upper() == "IOC":
+                            self._exec_quality_stats["ioc_fills"] = int(self._exec_quality_stats.get("ioc_fills", 0)) + 1
                     if _arrival_mid > 0.0 and fill_price > 0.0:
                         _is_sign = 1.0 if order_side.upper() == "BUY" else -1.0
                         _is_bps = _is_sign * (fill_price - _arrival_mid) / _arrival_mid * 10000.0
                         if math.isfinite(_is_bps):
                             self._exec_quality_stats["is_bps_sum"] = float(self._exec_quality_stats.get("is_bps_sum", 0.0)) + _is_bps
                             self._exec_quality_stats["is_bps_count"] = int(self._exec_quality_stats.get("is_bps_count", 0)) + 1
+                            if _is_maker_fill:
+                                self._exec_quality_stats["maker_is_bps_sum"] = float(self._exec_quality_stats.get("maker_is_bps_sum", 0.0)) + _is_bps
+                                self._exec_quality_stats["maker_is_bps_count"] = int(self._exec_quality_stats.get("maker_is_bps_count", 0)) + 1
+                            elif str(_tif or "").upper() == "IOC":
+                                self._exec_quality_stats["ioc_is_bps_sum"] = float(self._exec_quality_stats.get("ioc_is_bps_sum", 0.0)) + _is_bps
+                                self._exec_quality_stats["ioc_is_bps_count"] = int(self._exec_quality_stats.get("ioc_is_bps_count", 0)) + 1
                     self._filled_notional_usdt += float(fill_price * actual_fill_qty)
                     self._filled_fee_usdt += float(_order_fee)
                     self.sync.record_order(
@@ -2232,23 +2246,44 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             _rep_cnt = int(pend.get("replaces_count") or 0)
                             if _elapsed_s >= 30.0 and _rep_cnt < 3 and hasattr(adapter, "fetch_ticker") and hasattr(adapter, "cancel_order"):
                                 try:
-                                    from crypto_trading.maker_execution_engine import MakerExecutionConfig, MakerFirstExecutionStateMachine, MakerOrderState
+                                    from crypto_trading.maker_execution_engine import (
+                                        MakerExecutionConfig,
+                                        MakerFirstExecutionStateMachine,
+                                        MakerOrderState,
+                                        compute_ex_ante_urgency_bps,
+                                        is_urgency_ioc_enabled,
+                                    )
                                     _tkr_r = adapter.fetch_ticker(self.symbol) or {}
                                     _rb = float(_tkr_r.get("bid") or 0.0)
                                     _ra = float(_tkr_r.get("ask") or 0.0)
                                     if _rb > 0.0 and _ra > 0.0:
-                                        _sm_r = getattr(self, "_maker_exec_sm", None) or MakerFirstExecutionStateMachine(MakerExecutionConfig(enable_urgency_ioc=True))
+                                        _ioc_on = is_urgency_ioc_enabled(live_order_entry_approved=False)
+                                        _sm_r = getattr(self, "_maker_exec_sm", None) or MakerFirstExecutionStateMachine(MakerExecutionConfig(enable_urgency_ioc=_ioc_on))
                                         self._maker_exec_sm = _sm_r
                                         _mos = MakerOrderState.from_dict(pend)
+                                        _dw_est = abs(float(pend.get("delta_weight") or 0.0))
+                                        _sig_est = abs(float(getattr(self, "_last_raw_strategy_weight", 0.0) or 0.0))
+                                        _sp_bps_r = ((_ra - _rb) / (0.5 * (_ra + _rb)) * 10000.0) if (_ra + _rb) > 0.0 else 0.0
+                                        _bsz_r = float(_tkr_r.get("bidVolume") or _tkr_r.get("bidSize") or 0.0)
+                                        _asz_r = float(_tkr_r.get("askVolume") or _tkr_r.get("askSize") or 0.0)
+                                        _imb_r = ((_bsz_r - _asz_r) / (_bsz_r + _asz_r)) if (_bsz_r + _asz_r) > 0.0 else 0.0
+                                        _eff_urg = abs(float(pend.get("urgency_bps") or 0.0))
+                                        if _eff_urg <= 0.0 and _ioc_on and (_dw_est > 0.0 or _sig_est > 0.0):
+                                            _eff_urg = compute_ex_ante_urgency_bps(
+                                                _dw_est,
+                                                _sig_est,
+                                                _sp_bps_r,
+                                                _imb_r if str(pend.get("side") or "").upper() == "BUY" else -_imb_r,
+                                            )
                                         _rep_dec = _sm_r.evaluate_reprice(
                                             _mos,
                                             _rb,
                                             _ra,
-                                            float(_tkr_r.get("bidVolume") or _tkr_r.get("bidSize") or 0.0),
-                                            float(_tkr_r.get("askVolume") or _tkr_r.get("askSize") or 0.0),
+                                            _bsz_r,
+                                            _asz_r,
                                             tick_size=float(getattr(getattr(self, "instrument_spec", None), "price_tick", 0.0) or 0.0),
                                             elapsed_sec=_elapsed_s,
-                                            urgency_bps=abs(float(pend.get("urgency_bps") or 0.0)),
+                                            urgency_bps=_eff_urg if _ioc_on else 0.0,
                                         )
                                         if _rep_dec.get("action") == "CROSS_IOC":
                                             _ioc_qty = float(pend.get("amount") or _mos.remaining_qty or 0.0)

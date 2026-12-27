@@ -44,7 +44,7 @@ _DEFAULT_REPORT_OUT = _REPO_ROOT / "data_persistence" / "ast_genetic_synthesis_p
 _POISON_RE = re.compile(r"\bfnd110_[a-z0-9_]*\b|\bfundamental110\b|\bts_target_tvr_decay\b", re.IGNORECASE)
 _LONG_WIN_RE = re.compile(r"\bts_[a-z0-9_]+\([^;]+,\s*(?:[6-9]\d\d|\d{4,})\s*(?:,|\))", re.IGNORECASE)
 
-_D0_NEUTS: tuple[str, ...] = ("CROWDING", "FAST", "REVERSION_AND_MOMENTUM", "INDUSTRY")
+_D0_NEUTS: tuple[str, ...] = ("CROWDING", "FAST", "REVERSION_AND_MOMENTUM", "SUBINDUSTRY", "INDUSTRY")
 _D1_NEUTS: tuple[str, ...] = ("CROWDING", "FAST", "REVERSION_AND_MOMENTUM", "SUBINDUSTRY", "INDUSTRY")
 _UNIV_MAP: dict[str, str] = {
     "USA": "TOP3000",

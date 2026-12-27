@@ -13,7 +13,7 @@ def test_p394_submit_api_patches_present_and_valid() -> None:
     assert 'os.getenv("BRAIN_SLOT2_MIN_BUFFER", "0" if os.getenv("PYTEST_CURRENT_TEST") else "2")' in src
     assert "_p394_usa_elite_slot2" in src
     assert "P394_OLD_SIM_AUTO_RESIM" in src
-    assert "if (not _admitted_pp) and _aid_p and (_fit_d < _p221_fallback_fit or _sh_d < 1.58" in src
+    assert "if (not _admitted_pp) and _aid_p and (_fit_d < max(_p221_fallback_fit, _req_fit_p591)" in src
     assert "AND datetime(COALESCE(q.archived_at, datetime('now'))) >= datetime('now', '-6 days')" in src
 
 

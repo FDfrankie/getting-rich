@@ -212,7 +212,8 @@ def test_p580_brain_rules_d0_pm_presim_and_line_fixes(tmp_path: Path) -> None:
     assert not any("SHARPE_BELOW" in r or "FITNESS_BELOW" in r for r in vf["reasons"])
 
     d0_cands = generate_usa_d0_candidates(limit=100)
-    assert all(int(c["settings"]["decay"]) >= 2 for c in d0_cands)
+    from worldquant_brain.d0_and_ast_engine import validate_usa_d0_expression
+    assert all(validate_usa_d0_expression(c["expression"], c["settings"])["ok"] for c in d0_cands)
 
     from worldquant_brain.crowded_factor_bank import CrowdedFactorBank
     muts = build_failure_repair_mutations(

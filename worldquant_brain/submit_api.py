@@ -1979,7 +1979,7 @@ class BrainSubmitAPIMixin:
                             delay=_dly_d,
                             consultant_mode=True,
                             min_fitness=_p221_fallback_fit,
-                        ) or (_reg_d != "CHN" and _sh_d >= 1.58 and _fit_d >= _p221_fallback_fit):
+                        ) or (_reg_d != "CHN" and _dly_d != 0 and _sh_d >= 1.58 and _fit_d >= _p221_fallback_fit):
                             _tier_a_ok = (
                                 _fit_d >= _p214_min_fit
                                 and (_pc_abs is None or _pc_abs < _p214_max_pc)
@@ -2034,7 +2034,9 @@ class BrainSubmitAPIMixin:
                                 _d["_p221_tier"] = 0
                                 _viable_dicts.append(_d)
                                 _admitted_pp = True
-                        if (not _admitted_pp) and _aid_p and (_fit_d < _p221_fallback_fit or _sh_d < 1.58 or (_reg_d == "CHN" and _sh_d < 2.08)):
+                        from worldquant_brain.consultant_rules import get_delay_submission_thresholds as _get_dly_thr_p591
+                        _req_sh_p591, _req_fit_p591 = _get_dly_thr_p591(_reg_d, _dly_d)
+                        if (not _admitted_pp) and _aid_p and (_fit_d < max(_p221_fallback_fit, _req_fit_p591) or _sh_d < _req_sh_p591):
                             _p221_park_reserve.append(_aid_p)
                     if _p221_park_corr or _p221_park_reserve:
                         try:
@@ -2167,30 +2169,51 @@ class BrainSubmitAPIMixin:
 
                 if _viable_dicts == [] and remaining > 0 and is_consultant_mode_enabled():
                     try:
+                        from worldquant_brain.consultant_rules import get_delay_submission_thresholds as _get_bf_thr
                         _c_bf = open_managed_connection(db_p, timeout=5.0)
                         try:
+                            _bf_tables = {
+                                str(r[0]) for r in _c_bf.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                            }
+                            _has_cc = "brain_alpha_corr_cache" in _bf_tables
+                            _cc_join = "LEFT JOIN brain_alpha_corr_cache c ON p.alpha_id = c.alpha_id" if _has_cc else ""
+                            _cc_filter = (
+                                "AND COALESCE(ABS(c.prod_corr), 0.0) < 0.68 "
+                                "AND COALESCE(ABS(c.local_self_corr), 0.0) < 0.68 "
+                                if _has_cc
+                                else ""
+                            )
                             _bf_rows = _c_bf.execute(
-                                """
+                                f"""
                                 SELECT p.alpha_id, p.sharpe, p.fitness, p.turnover,
+                                       COALESCE(p.expression, '') AS expression,
                                        COALESCE(q.settings_json, '') AS settings_json
                                 FROM brain_candidate_pool p
                                 LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id
+                                {_cc_join}
                                 WHERE p.status IN ('CONSULTANT_RESERVE', 'THEME_STANDBY')
                                   AND COALESCE(p.sharpe, 0.0) >= 1.58
                                   AND COALESCE(p.fitness, 0.0) >= 1.0
                                   AND COALESCE(p.turnover, 0.0) BETWEEN 0.01 AND 0.70
+                                  AND COALESCE(ABS(p.self_correlation), 0.0) < 0.68
+                                  AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fnd110_%'
+                                  AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fundamental110%'
+                                  {_cc_filter}
                                   AND p.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
                                 ORDER BY p.sharpe DESC, p.fitness DESC
-                                LIMIT 25
+                                LIMIT 40
                                 """
                             ).fetchall()
                             _bf_promoted = 0
                             for _br in _bf_rows:
                                 _b_aid = str(_br["alpha_id"] or "")
                                 _b_sh = safe_float(_br["sharpe"], 0.0)
+                                _b_fit = safe_float(_br["fitness"], 0.0)
                                 _b_sett = parse_settings_json(_br["settings_json"])
                                 _b_reg = str(_b_sett.get("region") or "USA").strip().upper()
-                                if _b_reg == "CHN" and _b_sh < 2.08:
+                                _b_dly = safe_int(_b_sett.get("delay"), 1)
+                                _req_sh_bf, _req_fit_bf = _get_bf_thr(_b_reg, _b_dly)
+                                if _b_sh < _req_sh_bf or _b_fit < _req_fit_bf:
                                     continue
                                 if _b_aid:
                                     _c_bf.execute(
@@ -2202,11 +2225,11 @@ class BrainSubmitAPIMixin:
                                         break
                             if _bf_promoted > 0:
                                 _c_bf.commit()
-                                logger.info("[P589_RESERVE_BACKFILL] Promoted %d standby elite(s) -> PENDING for EST day %s", _bf_promoted, day)
+                                logger.info("[P591_RESERVE_BACKFILL] Promoted %d delay/corr-verified standby elite(s) -> PENDING for EST day %s", _bf_promoted, day)
                         finally:
                             _c_bf.close()
                     except Exception as _bf_exc:
-                        logger.debug("P589 reserve backfill skipped: %s", _bf_exc)
+                        logger.debug("P591 reserve backfill skipped: %s", _bf_exc)
                 _viable_dicts.sort(key=_pre_shortlist_key, reverse=True)
                 _shortlist_cap = max(4, min(8, int(max_daily_submissions or 2) * 3))
                 if hasattr(self, "check_local_active_self_correlation"):

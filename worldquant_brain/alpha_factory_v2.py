@@ -1960,9 +1960,15 @@ class AlphaFactoryV2:
             buckets: dict[tuple[str, str, int, str, int, str, str], list[sqlite3.Row]] = defaultdict(list)
             _bad_q_ids: list[int] = []
             _bad_reg_ids: list[int] = []
+            _bad_poison_ids: list[int] = []
             for r in rows:
                 _r_reg = str(r["region"] or "USA").strip().upper()
                 _r_expr = str(r["expression"] or "")
+                _r_expr_l = _r_expr.lower()
+                _r_dly = int(r["delay"] if r["delay"] is not None else 1)
+                if _r_reg == "USA" and _r_dly == 0 and ("fnd110_" in _r_expr_l or "fundamental110" in _r_expr_l):
+                    _bad_poison_ids.append(int(r["id"]))
+                    continue
                 _r_flds = {f.lower() for f in _pop_extract_fields(_r_expr)}
                 if any((_r_reg, rf) in self._quarantined_fields or ("ALL", rf) in self._quarantined_fields for rf in _r_flds):
                     _bad_q_ids.append(int(r["id"]))
@@ -1976,11 +1982,13 @@ class AlphaFactoryV2:
                     sett = _sanitize_settings(r["region"], quick_mode=(r["queue_type"] not in ("FULL_PROMOTE", "HEALER")), dataset_id=str(r["dataset_id"] or ""))
                 sig = _settings_homogeneity_sig(sett)
                 buckets[sig].append(r)
+            if _bad_poison_ids:
+                conn.execute(f"UPDATE afv2_queue SET status = 'SKIPPED_POISON' WHERE id IN ({','.join('?' for _ in _bad_poison_ids)})", _bad_poison_ids)
             if _bad_q_ids:
                 conn.execute(f"UPDATE afv2_queue SET status = 'SKIPPED_QUARANTINED' WHERE id IN ({','.join('?' for _ in _bad_q_ids)})", _bad_q_ids)
             if _bad_reg_ids:
                 conn.execute(f"UPDATE afv2_queue SET status = 'SKIPPED_BAD_REGION_FIELD' WHERE id IN ({','.join('?' for _ in _bad_reg_ids)})", _bad_reg_ids)
-            if _bad_q_ids or _bad_reg_ids:
+            if _bad_poison_ids or _bad_q_ids or _bad_reg_ids:
                 conn.commit()
 
             from worldquant_brain.corr_immune import core_signal_signature as _pop_core_sig
