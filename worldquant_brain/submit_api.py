@@ -447,7 +447,7 @@ class BrainSubmitAPIMixin:
         finally:
             conn.close()
 
-    def get_daily_submission_count(self, day_str: str | None = None) -> int:
+    def get_daily_submission_breakdown(self, day_str: str | None = None) -> dict[str, int]:
         day = day_str or self._today_taipei()
         db_p = self._quota_db()
         os.makedirs(os.path.dirname(os.path.abspath(db_p)), exist_ok=True)
@@ -458,13 +458,27 @@ class BrainSubmitAPIMixin:
             )
             ensure_schema_from_ddl(conn, 'CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)')
             self._ensure_daily_submission_pool_columns(conn)
-            cur = conn.execute(
-                "SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ? AND COALESCE(UPPER(submission_type), 'REGULAR') NOT IN ('SUPERALPHA', 'POWER_POOL_PURE')",
+            rows = conn.execute(
+                "SELECT COALESCE(UPPER(submission_type), 'REGULAR'), COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ? GROUP BY COALESCE(UPPER(submission_type), 'REGULAR')",
                 (day,),
-            )
-            return int(cur.fetchone()[0])
+            ).fetchall()
+            out = {"regular_combined": 0, "power_pool_pure": 0, "superalpha": 0, "total": 0}
+            for st_raw, cnt_raw in rows:
+                st = str(st_raw or "REGULAR").upper()
+                cnt = int(cnt_raw or 0)
+                out["total"] += cnt
+                if st == "SUPERALPHA":
+                    out["superalpha"] += cnt
+                elif st == "POWER_POOL_PURE":
+                    out["power_pool_pure"] += cnt
+                else:
+                    out["regular_combined"] += cnt
+            return out
         finally:
             conn.close()
+
+    def get_daily_submission_count(self, day_str: str | None = None) -> int:
+        return int(self.get_daily_submission_breakdown(day_str=day_str).get("regular_combined", 0))
 
     def _record_daily_submission(
         self,
@@ -1185,6 +1199,32 @@ class BrainSubmitAPIMixin:
         os.makedirs(os.path.dirname(os.path.abspath(db_p)), exist_ok=True)
         conn = open_managed_connection(db_p, timeout=10.0)
         pool_status = "CONSULTANT_RESERVE" if tier == "CONSULTANT_RESERVE" else "PENDING"
+        if pool_status == "PENDING" and is_consultant_mode_enabled():
+            try:
+                from worldquant_brain.consultant_rules import (
+                    classify_alpha_submission_track as _cls_trk_p593,
+                    get_delay_submission_thresholds as _get_dly_thr_p593,
+                )
+                _stg_reg = str((settings or {}).get("region") or "USA").strip().upper()
+                _stg_dly = int((settings or {}).get("delay") if isinstance(settings, dict) and settings.get("delay") is not None else 1)
+                _req_sh_stg, _req_ft_stg = _get_dly_thr_p593(_stg_reg, _stg_dly)
+                _sh_f = safe_float(sharpe, 0.0)
+                _ft_f = safe_float(fitness, 0.0)
+                if _sh_f < _req_sh_stg or _ft_f < _req_ft_stg:
+                    _trk_stg = _cls_trk_p593(
+                        expression,
+                        sharpe=_sh_f,
+                        fitness=_ft_f,
+                        turnover=safe_float(turnover, 0.0),
+                        margin=safe_float(margin, 0.0),
+                        region=_stg_reg,
+                        delay=_stg_dly,
+                        self_correlation=self_correlation,
+                    )
+                    if str(_trk_stg.get("track") or "") != "POWER_POOL_PURE":
+                        pool_status = "LOW_VF_STANDBY"
+            except Exception as _stg_exc:
+                logger.debug("P593 stage threshold gate skipped: %s", _stg_exc)
         try:
             with conn:
                 conn.execute(
@@ -1216,6 +1256,12 @@ class BrainSubmitAPIMixin:
                         alpha_id, float(sharpe), float(fitness),
                     )
                     return "CONSULTANT_RESERVE"
+                if pool_status == "LOW_VF_STANDBY":
+                    conn.execute(
+                        "INSERT OR REPLACE INTO brain_candidate_pool (alpha_id, expression, sharpe, fitness, turnover, margin, score, candidate_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'LOW_VF_STANDBY', ?)",
+                        (str(alpha_id), str(expression), safe_float(sharpe, 0.0), safe_float(fitness, 0.0), safe_float(turnover, 0.0), safe_float(margin, 0.0), score, day, now_iso),
+                    )
+                    return "LOW_VF_STANDBY"
                 worst_first = self._submit_order_mode() == "worst_first"
                 if worst_first:
                     _sub_rows = conn.execute(
@@ -1719,40 +1765,121 @@ class BrainSubmitAPIMixin:
                       )
                     """
                 )
-            conn.execute(
-                f"""
-                UPDATE brain_candidate_pool
-                SET status = 'PENDING', candidate_date = ?
-                WHERE status = 'LOW_VF_STANDBY'
-                  AND sharpe >= 1.58
-                  AND fitness >= 1.00
-                  AND turnover BETWEEN 0.01 AND 0.70
-                  AND datetime(created_at) >= datetime('now', '-25 days')
-                  AND alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
-                  {_cc_guard_sql}
-                """,
-                (day,),
-            )
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO brain_candidate_pool
-                    (alpha_id, expression, sharpe, fitness, turnover, margin, score, candidate_date, status, created_at)
-                SELECT q.alpha_id, q.expression, COALESCE(q.sharpe, 0.0), COALESCE(q.fitness, 0.0),
-                       COALESCE(q.turnover, 0.0), COALESCE(q.margin, 0.0),
-                       (COALESCE(q.fitness, 0.0) * 1.5 + COALESCE(q.sharpe, 0.0)),
-                       ?, 'PENDING', COALESCE(q.archived_at, datetime('now'))
-                FROM qualified_alpha_archive q
-                WHERE UPPER(COALESCE(q.submit_status, '')) IN ('ARCHIVED', 'CONSULTANT_RESERVE', 'CHECK_REVIEW', 'PENDING')
-                  AND UPPER(COALESCE(q.settings_json, '')) NOT LIKE '%QUICK%'
-                  AND UPPER(COALESCE(q.settings_json, '')) NOT LIKE '%STAGE1%'
-                  AND COALESCE(q.sharpe, 0.0) >= 1.58
-                  AND COALESCE(q.fitness, 0.0) >= 1.00
-                  AND COALESCE(q.turnover, 1.0) BETWEEN 0.01 AND 0.70
-                  AND datetime(COALESCE(q.archived_at, datetime('now'))) >= datetime('now', '-6 days')
-                  AND q.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
-                """,
-                (day,),
-            )
+            if is_consultant_mode_enabled():
+                from worldquant_brain.consultant_rules import (
+                    classify_alpha_submission_track as _cls_trk_fl_p593,
+                    get_delay_submission_thresholds as _get_dly_thr_fl_p593,
+                )
+                _lv_rows = conn.execute(
+                    f"""
+                    SELECT p.alpha_id, p.expression, p.sharpe, p.fitness, p.turnover, p.margin, q.settings_json
+                    FROM brain_candidate_pool p
+                    LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id
+                    WHERE p.status = 'LOW_VF_STANDBY'
+                      AND p.turnover BETWEEN 0.01 AND 0.70
+                      AND datetime(p.created_at) >= datetime('now', '-25 days')
+                      AND p.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
+                      {_cc_guard_sql.replace('alpha_id', 'p.alpha_id')}
+                    """
+                ).fetchall()
+                _repromote_ids: list[str] = []
+                for _lv_r in _lv_rows:
+                    _lv_sett: dict[str, Any] = {}
+                    try:
+                        _lv_sett = json.loads(_lv_r[6]) if _lv_r[6] else {}
+                    except (TypeError, ValueError):
+                        _lv_sett = {}
+                    _lv_reg = str(_lv_sett.get("region") or "USA").strip().upper()
+                    _lv_dly = int(_lv_sett.get("delay") if _lv_sett.get("delay") is not None else 1)
+                    _lv_req_sh, _lv_req_ft = _get_dly_thr_fl_p593(_lv_reg, _lv_dly)
+                    _lv_sh = safe_float(_lv_r[2], 0.0)
+                    _lv_ft = safe_float(_lv_r[3], 0.0)
+                    if _lv_sh >= _lv_req_sh and _lv_ft >= _lv_req_ft:
+                        _repromote_ids.append(str(_lv_r[0]))
+                if _repromote_ids:
+                    _ph_rp = ",".join("?" for _ in _repromote_ids)
+                    conn.execute(
+                        f"UPDATE brain_candidate_pool SET status = 'PENDING', candidate_date = ? WHERE alpha_id IN ({_ph_rp})",
+                        (day, *_repromote_ids),
+                    )
+                _arch_rows = conn.execute(
+                    """
+                    SELECT q.alpha_id, q.expression, COALESCE(q.sharpe, 0.0), COALESCE(q.fitness, 0.0),
+                           COALESCE(q.turnover, 0.0), COALESCE(q.margin, 0.0),
+                           COALESCE(q.archived_at, datetime('now')), q.settings_json
+                    FROM qualified_alpha_archive q
+                    WHERE UPPER(COALESCE(q.submit_status, '')) IN ('ARCHIVED', 'CONSULTANT_RESERVE', 'CHECK_REVIEW', 'PENDING')
+                      AND UPPER(COALESCE(q.settings_json, '')) NOT LIKE '%QUICK%'
+                      AND UPPER(COALESCE(q.settings_json, '')) NOT LIKE '%STAGE1%'
+                      AND COALESCE(q.turnover, 1.0) BETWEEN 0.01 AND 0.70
+                      AND datetime(COALESCE(q.archived_at, datetime('now'))) >= datetime('now', '-6 days')
+                      AND q.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
+                    """
+                ).fetchall()
+                for _ar_p593 in _arch_rows:
+                    _ar_sett: dict[str, Any] = {}
+                    try:
+                        _ar_sett = json.loads(_ar_p593[7]) if _ar_p593[7] else {}
+                    except (TypeError, ValueError):
+                        _ar_sett = {}
+                    _ar_reg = str(_ar_sett.get("region") or "USA").strip().upper()
+                    _ar_dly = int(_ar_sett.get("delay") if _ar_sett.get("delay") is not None else 1)
+                    _ar_req_sh, _ar_req_ft = _get_dly_thr_fl_p593(_ar_reg, _ar_dly)
+                    _ar_sh = safe_float(_ar_p593[2], 0.0)
+                    _ar_ft = safe_float(_ar_p593[3], 0.0)
+                    _ar_ok = _ar_sh >= _ar_req_sh and _ar_ft >= _ar_req_ft
+                    if _ar_ok:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO brain_candidate_pool "
+                            "(alpha_id, expression, sharpe, fitness, turnover, margin, score, candidate_date, status, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)",
+                            (
+                                str(_ar_p593[0]),
+                                str(_ar_p593[1] or ""),
+                                _ar_sh,
+                                _ar_ft,
+                                safe_float(_ar_p593[4], 0.0),
+                                safe_float(_ar_p593[5], 0.0),
+                                _ar_ft * 1.5 + _ar_sh,
+                                day,
+                                str(_ar_p593[6]),
+                            ),
+                        )
+            else:
+                conn.execute(
+                    f"""
+                    UPDATE brain_candidate_pool
+                    SET status = 'PENDING', candidate_date = ?
+                    WHERE status = 'LOW_VF_STANDBY'
+                      AND sharpe >= 1.58
+                      AND fitness >= 1.00
+                      AND turnover BETWEEN 0.01 AND 0.70
+                      AND datetime(created_at) >= datetime('now', '-25 days')
+                      AND alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
+                      {_cc_guard_sql}
+                    """,
+                    (day,),
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO brain_candidate_pool
+                        (alpha_id, expression, sharpe, fitness, turnover, margin, score, candidate_date, status, created_at)
+                    SELECT q.alpha_id, q.expression, COALESCE(q.sharpe, 0.0), COALESCE(q.fitness, 0.0),
+                           COALESCE(q.turnover, 0.0), COALESCE(q.margin, 0.0),
+                           (COALESCE(q.fitness, 0.0) * 1.5 + COALESCE(q.sharpe, 0.0)),
+                           ?, 'PENDING', COALESCE(q.archived_at, datetime('now'))
+                    FROM qualified_alpha_archive q
+                    WHERE UPPER(COALESCE(q.submit_status, '')) IN ('ARCHIVED', 'CONSULTANT_RESERVE', 'CHECK_REVIEW', 'PENDING')
+                      AND UPPER(COALESCE(q.settings_json, '')) NOT LIKE '%QUICK%'
+                      AND UPPER(COALESCE(q.settings_json, '')) NOT LIKE '%STAGE1%'
+                      AND COALESCE(q.sharpe, 0.0) >= 1.58
+                      AND COALESCE(q.fitness, 0.0) >= 1.00
+                      AND COALESCE(q.turnover, 1.0) BETWEEN 0.01 AND 0.70
+                      AND datetime(COALESCE(q.archived_at, datetime('now'))) >= datetime('now', '-6 days')
+                      AND q.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
+                    """,
+                    (day,),
+                )
             conn.execute(
                 "UPDATE brain_candidate_pool SET candidate_date = ? "
                 "WHERE status IN ('PENDING', 'CONSULTANT_RESERVE') "
@@ -2835,6 +2962,7 @@ class BrainSubmitAPIMixin:
                         except Exception as _q_exc:
                             logger.debug("Failed persisting server quota state: %s", _q_exc)
                     break
+        _p593_sub_bd = self.get_daily_submission_breakdown(day_str=day)
         _p318_dbg = getattr(self, "_last_flush_debug", None)
         if not isinstance(_p318_dbg, dict) or _p318_dbg.get("stage") == "INIT":
             self._last_flush_debug = {
@@ -2846,6 +2974,9 @@ class BrainSubmitAPIMixin:
                 "submitted": submitted_count,
                 "remaining": remaining,
                 "already_today": _p173_already_today,
+                "power_pool_pure_today": int(_p593_sub_bd.get("power_pool_pure", 0)),
+                "superalpha_today": int(_p593_sub_bd.get("superalpha", 0)),
+                "total_submitted_today": int(_p593_sub_bd.get("total", 0)),
                 "skip_reasons": dict(_skip_reasons),
             }
         else:
@@ -2857,6 +2988,9 @@ class BrainSubmitAPIMixin:
                     "submitted": submitted_count,
                     "remaining": remaining,
                     "already_today": _p173_already_today,
+                    "power_pool_pure_today": int(_p593_sub_bd.get("power_pool_pure", 0)),
+                    "superalpha_today": int(_p593_sub_bd.get("superalpha", 0)),
+                    "total_submitted_today": int(_p593_sub_bd.get("total", 0)),
                     "skip_reasons": dict(_skip_reasons),
                 }
             )

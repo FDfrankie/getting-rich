@@ -199,6 +199,7 @@ class MarginalUSDContextualBandit:
         category: str,
         *,
         accepted: bool = False,
+        pp_accepted: bool = False,
         corr_failed: bool = False,
         submitted: bool = False,
     ) -> None:
@@ -207,6 +208,8 @@ class MarginalUSDContextualBandit:
         st["pulls"] += 1.0
         if accepted:
             st["accepts"] += 1.0
+        if pp_accepted:
+            st["pp_accepts"] = float(st.get("pp_accepts", 0.0)) + 1.0
         if corr_failed:
             st["corr_fails"] += 1.0
         if submitted:
@@ -230,28 +233,36 @@ class MarginalUSDContextualBandit:
                 continue
             if st["pulls"] < float(min_pulls_for_eval):
                 continue
+            pp_acc = float(st.get("pp_accepts", 0.0))
             a_acc = self.prior_alpha + st["accepts"]
             b_acc = self.prior_beta + max(0.0, st["pulls"] - st["accepts"])
+            a_pp = 0.5 + pp_acc
+            b_pp = 14.5 + max(0.0, st["pulls"] - pp_acc)
             a_surv = 3.0 + max(0.0, st["accepts"] - st["corr_fails"])
             b_surv = 1.0 + st["corr_fails"]
             mean_acc = a_acc / (a_acc + b_acc)
+            mean_pp = a_pp / (a_pp + b_pp)
             mean_surv = a_surv / (a_surv + b_surv)
             if mode == "ucb":
                 bonus = c_ucb * math.sqrt(math.log(total_pulls + 1.0) / max(1.0, st["pulls"]))
                 p_eff = min(1.0, mean_acc + bonus)
             else:
                 p_eff = _sample_beta(a_acc, b_acc, self.rng)
+            dead_arm_decay = 0.15 if (st["pulls"] >= 100.0 and (st["accepts"] + pp_acc) <= 0.0) else 1.0
             marg_mult = self.expected_marginal_multiplier(*key)
-            emv = p_eff * mean_surv * marg_mult
+            emv = (p_eff * mean_surv + 0.65 * mean_pp) * marg_mult * dead_arm_decay
             scored.append({
                 "region": key[0],
                 "delay": key[1],
                 "category": key[2],
                 "pulls": int(st["pulls"]),
                 "accepts": int(st["accepts"]),
+                "pp_accepts": int(pp_acc),
                 "corr_fails": int(st["corr_fails"]),
                 "submitted": int(st["submitted"]),
+                "dead_arm_decay": dead_arm_decay,
                 "posterior_accept": round(mean_acc, 5),
+                "posterior_pp_accept": round(mean_pp, 5),
                 "posterior_corr_survive": round(mean_surv, 4),
                 "marginal_value_mult": marg_mult,
                 "expected_marginal_usd_score": round(emv, 6),
@@ -290,9 +301,27 @@ def evaluate_marginal_usd_bandit(
     rows: list[tuple[str, int, str, bool, bool, bool]] = []
     uri = f"file:{v_path.as_posix()}?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+        seen_sub_ids: set[str] = set()
         sub_map: dict[tuple[str, int, str], int] = defaultdict(int)
-        for reg, dly, cat in conn.execute("SELECT region, delay, pyramid_category FROM brain_daily_submissions"):
+        for aid, reg, dly, cat in conn.execute("SELECT alpha_id, region, delay, pyramid_category FROM brain_daily_submissions"):
+            seen_sub_ids.add(str(aid or ""))
             sub_map[(str(reg or "USA").upper(), int(dly if dly is not None else 1), str(cat or "other").lower())] += 1
+        try:
+            for aid, expr, sj in conn.execute(
+                "SELECT p.alpha_id, p.expression, q.settings_json "
+                "FROM brain_candidate_pool p "
+                "LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id "
+                "WHERE UPPER(COALESCE(p.status, '')) = 'SUBMITTED'"
+            ):
+                a_s = str(aid or "")
+                if a_s in seen_sub_ids:
+                    continue
+                seen_sub_ids.add(a_s)
+                reg, dly = _parse_region_delay(sj)
+                cat = _infer_arm_category("", str(expr or ""))
+                sub_map[(reg, dly, cat)] += 1
+        except sqlite3.Error as _union_exc:
+            _ = _union_exc
         for k, cnt in sub_map.items():
             bandit.arms[k]["submitted"] = float(cnt)
 

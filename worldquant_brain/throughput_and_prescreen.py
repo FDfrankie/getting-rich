@@ -335,12 +335,22 @@ class PreFlightAlphaScreener:
         return True, "OK", meta
 
     @staticmethod
-    def has_fatal_quick_check(failed_checks: Sequence[str] | None) -> bool:
+    def has_fatal_quick_check(failed_checks: Sequence[str] | None, *, track: str = "REGULAR") -> bool:
         if not failed_checks:
             return False
-        for c in failed_checks:
-            cu = str(c or "").strip().upper()
-            if cu in {
+        trk = str(track or "REGULAR").strip().upper()
+        if trk == "POWER_POOL_PURE":
+            fatal_set = {
+                "LOW_SUB_UNIVERSE_SHARPE",
+                "LOW_ASI_JPN_SHARPE",
+                "LOW_ROBUST_UNIVERSE_SHARPE",
+                "LOW_ROBUST_UNIVERSE_RETURNS",
+                "LOW_DURATION",
+                "HIGH_TURNOVER",
+                "LOW_TURNOVER",
+            }
+        else:
+            fatal_set = {
                 "LOW_SUB_UNIVERSE_SHARPE",
                 "LOW_ASI_JPN_SHARPE",
                 "LOW_2Y_SHARPE",
@@ -349,7 +359,10 @@ class PreFlightAlphaScreener:
                 "LOW_ROBUST_UNIVERSE_RETURNS",
                 "IS_LADDER_SHARPE",
                 "CONCENTRATED_WEIGHT",
-            }:
+            }
+        for c in failed_checks:
+            cu = str(c or "").strip().upper()
+            if cu in fatal_set:
                 return True
         return False
 

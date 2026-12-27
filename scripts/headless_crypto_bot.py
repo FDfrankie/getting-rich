@@ -326,6 +326,8 @@ def build_pnl_snapshot(
         "ioc_is_bps_sum": 0.0,
         "ioc_is_bps_count": 0,
     }
+    _eq_last_urg = 0.0
+    _eq_max_urg = 0.0
     for _bt_obj in (getattr(manager, "bots", None) or {}).values():
         _eq_st = getattr(_bt_obj, "_exec_quality_stats", None)
         if isinstance(_eq_st, dict):
@@ -333,6 +335,12 @@ def build_pnl_snapshot(
                 _eq_agg[_ek] += int(_eq_st.get(_ek, 0) or 0)
             for _sfk in ("is_bps_sum", "maker_is_bps_sum", "ioc_is_bps_sum"):
                 _eq_agg[_sfk] += float(_eq_st.get(_sfk, 0.0) or 0.0)
+            _u_last = float(_eq_st.get("last_urgency_bps", 0.0) or 0.0)
+            _u_max = float(_eq_st.get("max_urgency_bps", 0.0) or 0.0)
+            if _u_last > 0.0:
+                _eq_last_urg = _u_last
+            if _u_max > _eq_max_urg:
+                _eq_max_urg = _u_max
     _eq_tot = _eq_agg["maker_fills"] + _eq_agg["taker_fills"]
     _mk_mean_is = round((_eq_agg["maker_is_bps_sum"] / _eq_agg["maker_is_bps_count"]) if _eq_agg["maker_is_bps_count"] > 0 else 0.0, 4)
     _ioc_mean_is = round((_eq_agg["ioc_is_bps_sum"] / _eq_agg["ioc_is_bps_count"]) if _eq_agg["ioc_is_bps_count"] > 0 else 0.0, 4)
@@ -343,6 +351,8 @@ def build_pnl_snapshot(
         "ioc_fills": _eq_agg["ioc_fills"],
         "ioc_escalations": _eq_agg["ioc_escalations"],
         "urgency_ioc_enabled": _is_ioc_on(live_order_entry_approved=False),
+        "last_urgency_bps": round(_eq_last_urg, 4),
+        "max_urgency_bps": round(_eq_max_urg, 4),
         "maker_ratio_pct": round((_eq_agg["maker_fills"] / _eq_tot * 100.0) if _eq_tot > 0 else 0.0, 2),
         "cancels": _eq_agg["cancels"],
         "replaces": _eq_agg["replaces"],

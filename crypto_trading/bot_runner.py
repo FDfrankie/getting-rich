@@ -378,6 +378,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 "maker_is_bps_count": 0,
                 "ioc_is_bps_sum": 0.0,
                 "ioc_is_bps_count": 0,
+                "last_urgency_bps": 0.0,
+                "max_urgency_bps": 0.0,
             }
         key = "maker_fills" if is_maker else "taker_fills"
         self._exec_quality_stats[key] = int(self._exec_quality_stats.get(key, 0)) + 1
@@ -949,6 +951,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         prefer_maker: bool = True,
         skip_no_trade_band: bool = False,
         urgent_exit: bool | None = None,
+        delta_weight: float | None = None,
+        urgency_bps: float | None = None,
     ) -> bool:
         """下單撮合：先經 manual_override 防護，再走 RiskManager 閘道與 OrderManager 冪等下單"""
         if self.manual_controller.is_symbol_locked(self.symbol):
@@ -1250,12 +1254,17 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     _filled_qty = res.get("filled_qty")
                     if _ord_state == "ACKNOWLEDGED" or (_filled_qty is not None and float(_filled_qty) <= 0.0):
                         self.last_order_info = res
+                        _now_iso_ord = datetime.now(timezone.utc).isoformat()
+                        _dw_ord = float(delta_weight) if delta_weight is not None else 0.0
+                        _urg_ord = float(urgency_bps) if urgency_bps is not None else 0.0
                         self.pending_limit_order = {
                             "symbol": self.symbol,
                             "side": order_side,
                             "amount": amount,
                             "limit_price": _exec_price,
                             "arrival_mid": _arrival_mid,
+                            "delta_weight": _dw_ord,
+                            "urgency_bps": _urg_ord,
                             "replaces_count": 0,
                             "cancels_count": 0,
                             "reduce_only": bool(reduce_only),
@@ -1266,7 +1275,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             "pre_order_pos": float(self.position or 0.0),
                             "pre_order_side": str(self.position_side or "FLAT"),
                             "pre_order_entry": float(self.entry_price or getattr(self, "_last_known_entry_price", 0.0) or 0.0),
-                            "created_at": datetime.now(timezone.utc).isoformat(),
+                            "original_created_at": _now_iso_ord,
+                            "created_at": _now_iso_ord,
                         }
                         self.log(
                             f"⏳ [委託掛單待成交] {order_side} {amount:.4f} {self.symbol} @ {_exec_price:.4f} | state={_ord_state} | order_id={order_id} (嚴禁預先入帳)"
@@ -1483,12 +1493,17 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         and _ord_state not in ("FILLED", "CLOSED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED")
                         and _tif_u not in ("IOC", "FOK")
                     ):
+                        _now_iso_pf = datetime.now(timezone.utc).isoformat()
                         self.pending_limit_order = {
                             "symbol": self.symbol,
                             "side": order_side,
                             "amount": _rem_partial_qty,
                             "limit_price": _exec_price,
                             "arrival_mid": _arrival_mid,
+                            "delta_weight": float(delta_weight) if delta_weight is not None else 0.0,
+                            "urgency_bps": float(urgency_bps) if urgency_bps is not None else 0.0,
+                            "replaces_count": 0,
+                            "cancels_count": 0,
                             "reduce_only": bool(reduce_only),
                             "reason": str(reason or ""),
                             "client_order_id": res.get("client_order_id"),
@@ -1497,7 +1512,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             "pre_order_pos": float(self.position or 0.0),
                             "pre_order_side": str(self.position_side or "FLAT"),
                             "pre_order_entry": float(self.entry_price or getattr(self, "_last_known_entry_price", 0.0) or 0.0),
-                            "created_at": datetime.now(timezone.utc).isoformat(),
+                            "original_created_at": _now_iso_pf,
+                            "created_at": _now_iso_pf,
                         }
                     return True
                 else:
@@ -2221,7 +2237,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         return skip_bar
                 except Exception as exc:
                     self.log(f"⚠️ [待成交委託查詢異常] {self.symbol}: {exc}")
-            _created_raw = str(pend.get("created_at") or "").strip()
+            _created_raw = str(pend.get("original_created_at") or pend.get("created_at") or "").strip()
             _ttl_min = float(pend.get("limit_timeout_minutes") or getattr(self.strategy, "limit_timeout_minutes", 15.0) or 15.0)
             if _created_raw and _ttl_min > 0.0:
                 try:
@@ -2259,7 +2275,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                 _logger.debug("pending order SL preempt ticker check skipped: %s", _tk_exc)
                         if not _sl_preempt:
                             _rep_cnt = int(pend.get("replaces_count") or 0)
-                            if _elapsed_s >= 30.0 and _rep_cnt < 3 and hasattr(adapter, "fetch_ticker") and hasattr(adapter, "cancel_order"):
+                            if _elapsed_s >= 30.0 and hasattr(adapter, "fetch_ticker") and hasattr(adapter, "cancel_order"):
                                 try:
                                     from crypto_trading.maker_execution_engine import (
                                         MakerExecutionConfig,
@@ -2290,6 +2306,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                                 _sp_bps_r,
                                                 _imb_r if str(pend.get("side") or "").upper() == "BUY" else -_imb_r,
                                             )
+                                        if isinstance(getattr(self, "_exec_quality_stats", None), dict):
+                                            self._exec_quality_stats["last_urgency_bps"] = round(float(_eff_urg), 4)
+                                            self._exec_quality_stats["max_urgency_bps"] = round(max(float(self._exec_quality_stats.get("max_urgency_bps", 0.0) or 0.0), float(_eff_urg)), 4)
                                         _rep_dec = _sm_r.evaluate_reprice(
                                             _mos,
                                             _rb,
@@ -2300,6 +2319,25 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                             elapsed_sec=_elapsed_s,
                                             urgency_bps=_eff_urg if _ioc_on else 0.0,
                                         )
+                                        _logger.info(
+                                            "[MAKER_REPRICE] sym=%s action=%s urgency_bps=%.4f adv_bps=%.4f sp_bps=%.4f replaces=%d elapsed=%.1f",
+                                            self.symbol,
+                                            str(_rep_dec.get("action") or "HOLD"),
+                                            float(_eff_urg),
+                                            float(_rep_dec.get("adverse_move_bps") or 0.0),
+                                            float(_sp_bps_r),
+                                            _rep_cnt,
+                                            float(_elapsed_s),
+                                        )
+                                        if _rep_dec.get("action") == "EXPIRE_CANCEL":
+                                            try:
+                                                adapter.cancel_order(ex_oid or cid, self.symbol)
+                                            except Exception as _exp_c_exc:
+                                                _logger.debug("EXPIRE_CANCEL cancel failed for %s: %s", self.symbol, _exp_c_exc)
+                                            if isinstance(getattr(self, "_exec_quality_stats", None), dict):
+                                                self._exec_quality_stats["cancels"] = int(self._exec_quality_stats.get("cancels", 0)) + 1
+                                            self.pending_limit_order = None
+                                            return False
                                         if _rep_dec.get("action") == "CROSS_IOC":
                                             _ioc_qty = float(pend.get("amount") or _mos.remaining_qty or 0.0)
                                             _ioc_side = str(pend.get("side") or "").upper()
@@ -2340,7 +2378,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                                 self._exec_quality_stats["adverse_pauses"] = int(self._exec_quality_stats.get("adverse_pauses", 0)) + 1
                                             return True
                                         if _rep_dec.get("action") == "CANCEL_REPLACE":
-                                            _new_px = float(_rep_dec.get("new_limit_price") or _mos.limit_price)
+                                            _new_px = float(_rep_dec.get("new_price") or _rep_dec.get("new_limit_price") or _mos.limit_price)
                                             _cr_res: Any = None
                                             try:
                                                 import inspect as _insp
@@ -2384,6 +2422,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                                         post_only=True,
                                                         time_in_force="GTX",
                                                         client_tag=_cr_tag,
+                                                        arrival_mid=float(_mos.arrival_mid or 0.0),
                                                     )
                                                     if isinstance(_rep_res, dict) and _rep_res.get("success"):
                                                         _new_oid = _rep_res.get("exchange_order_id") or _rep_res.get("order_id") or _rep_res.get("orderId") or _rep_res.get("id")
@@ -2392,6 +2431,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                                         pend["limit_price"] = _new_px
                                                         pend["replaces_count"] = int(_mos.replaces_count)
                                                         pend["cancels_count"] = int(_mos.cancels_count)
+                                                        pend.setdefault("original_created_at", str(pend.get("created_at") or datetime.now(timezone.utc).isoformat()))
                                                         pend["created_at"] = datetime.now(timezone.utc).isoformat()
                                                         if isinstance(getattr(self, "_exec_quality_stats", None), dict):
                                                             self._exec_quality_stats["replaces"] = int(self._exec_quality_stats.get("replaces", 0)) + 1
@@ -2665,6 +2705,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 reduce_only=True,
                 prefer_maker=True,
                 skip_no_trade_band=True,
+                delta_weight=float(-cur_w),
             )
             if to_flat or getattr(self, "pending_limit_order", None) is not None or self.position_side != "FLAT":
                 _plo2 = getattr(self, "pending_limit_order", None)
@@ -2689,6 +2730,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 reduce_only=is_reduce,
                 prefer_maker=True,
                 skip_no_trade_band=True,
+                delta_weight=float(dw),
             )
             if not _rebal_ok:
                 self._last_rebalance_state["last_rebalance_reason"] = "MAKER_REBALANCE_BLOCKED"

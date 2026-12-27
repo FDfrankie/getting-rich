@@ -315,7 +315,6 @@ class PortfolioRiskAllocator:
 
         current_sym = abs(norm_positions.get(norm_sym, 0.0))
         req = max(0.0, float(requested_notional_usdt))
-        # P320_PORTFOLIO_REGIME_EXEC_HARDENING
 
         if is_reduce_only:
             if current_sym <= 0.0:

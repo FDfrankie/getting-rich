@@ -37,7 +37,7 @@ def test_eth_resolves_continuous_rebalance_maker_and_executes_maker_path():
 
     recorded = []
 
-    def _fake_exec(side, qty, price, reason="", reduce_only=False, prefer_maker=False, skip_no_trade_band=False):
+    def _fake_exec(side, qty, price, reason="", reduce_only=False, prefer_maker=False, skip_no_trade_band=False, **kwargs):
         recorded.append({
             "side": side,
             "qty": qty,
@@ -180,7 +180,7 @@ def test_continuous_rebalance_cross_zero_resting_maker_does_not_double_submit():
 
     recorded = []
 
-    def _resting_close(side, qty, price, reason="", reduce_only=False, prefer_maker=False, skip_no_trade_band=False):
+    def _resting_close(side, qty, price, reason="", reduce_only=False, prefer_maker=False, skip_no_trade_band=False, **kwargs):
         recorded.append({"side": side, "qty": qty, "reduce_only": reduce_only, "reason": reason})
         bot.pending_limit_order = {"exchange_order_id": "close-1", "side": side, "reduce_only": reduce_only}
 

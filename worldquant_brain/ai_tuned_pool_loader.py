@@ -1123,12 +1123,28 @@ def load_ai_tuned_pool_batch(
                 return 1
             return 0
 
+        def _joint_emv_score(job_d: Mapping[str, Any], fresh_val: tuple[Any, ...]) -> float:
+            ev_v = float(job_d.get("ev_score") or 0.0)
+            _js_e = job_d.get("settings") if isinstance(job_d.get("settings"), Mapping) else {}
+            _pp_ok = bool(job_d.get("power_pool_eligible") or str(job_d.get("track") or "").upper() == "POWER_POOL_PURE")
+            if not _pp_ok:
+                _op_n = job_d.get("operator_count")
+                _fl_n = job_d.get("field_count")
+                if _op_n is not None and _fl_n is not None and int(_op_n) <= 8 and int(_fl_n) <= 3:
+                    _pp_ok = True
+            _pp_mult = 1.45 if _pp_ok else 1.0
+            _sc_mult = 1.0
+            _r_e = str(_js_e.get("region") or "").upper()
+            if _r_e in ("ASI", "CHN", "EUR", "IND", "USA"):
+                _sc_mult = 1.15
+            return round(ev_v * _pp_mult * _sc_mult, 4)
+
         pending.sort(
             key=lambda t: (
                 _usa_d0_expert_gap_tier(t[6]),
                 _triage_tier_rank(t[6]),
+                _joint_emv_score(t[6], t[0]),
                 t[0][0],
-                round(float(t[6].get("ev_score") or 0.0), 4),
                 t[1],
                 round(1.0 - float(t[6].get("surrogate_corr_risk") or 0.0), 4),
                 t[2],

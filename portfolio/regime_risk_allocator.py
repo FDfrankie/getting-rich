@@ -8,10 +8,10 @@ import pandas as pd
 
 
 REGIME_PRIOR_BUDGETS: dict[str, dict[str, float]] = {
-    "STRONG_TREND": {"sleeve_a_trend": 0.50, "sleeve_b_squeeze": 0.20, "sleeve_c_neutral": 0.30},
-    "TRANSITION": {"sleeve_a_trend": 0.40, "sleeve_b_squeeze": 0.20, "sleeve_c_neutral": 0.40},
-    "CHOP_RANGE": {"sleeve_a_trend": 0.25, "sleeve_b_squeeze": 0.20, "sleeve_c_neutral": 0.55},
-    "HIGH_VOL_STRESS": {"sleeve_a_trend": 0.30, "sleeve_b_squeeze": 0.15, "sleeve_c_neutral": 0.55},
+    "STRONG_TREND": {"sleeve_a_trend": 0.85, "sleeve_b_squeeze": 0.15, "sleeve_c_neutral": 0.00},
+    "TRANSITION": {"sleeve_a_trend": 0.70, "sleeve_b_squeeze": 0.10, "sleeve_c_neutral": 0.20},
+    "CHOP_RANGE": {"sleeve_a_trend": 0.45, "sleeve_b_squeeze": 0.05, "sleeve_c_neutral": 0.50},
+    "HIGH_VOL_STRESS": {"sleeve_a_trend": 0.75, "sleeve_b_squeeze": 0.10, "sleeve_c_neutral": 0.15},
 }
 
 

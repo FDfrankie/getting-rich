@@ -1024,8 +1024,9 @@ def load_cached_superalpha_sim(
                     gdt = gdt.replace(tzinfo=timezone.utc)
                 if (datetime.now(timezone.utc) - gdt).total_seconds() / 3600.0 > float(max_age_hours):
                     return {}
-            except ValueError:
-                pass
+            except ValueError as _gdt_exc:
+                import logging as _sa_lg
+                _sa_lg.getLogger(__name__).debug("superalpha sim timestamp parse skipped: %s", _gdt_exc)
         parsed = dict(raw)
         _SIM_CACHE[key] = (mt, parsed)
         return dict(parsed)

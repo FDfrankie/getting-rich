@@ -2414,6 +2414,8 @@ def run_headless_miner(
                 and vault.passes_qualification(float(sharpe), float(fitness), float(turnover))
             )
             _is_pure_pp_lane = False
+            _pp_sett_dly = int((r.get("settings") or {}).get("delay", 1) if (r.get("settings") or {}).get("delay") is not None else 1)
+            _pp_lane_min_fit = 0.25 if _pp_sett_dly == 0 else 0.50
             if not qualified and is_consultant_mode():
                 try:
                     _pp_to = normalize_turnover_ratio(turnover)
@@ -2421,7 +2423,7 @@ def run_headless_miner(
                     _pp_sett = r.get("settings") or {}
                     _pp_reg = str(_pp_sett.get("region") or "USA").strip().upper() or "USA"
                     _pp_dly = int(_pp_sett.get("delay", 1) if _pp_sett.get("delay") is not None else 1)
-                    if _pp_expr and float(sharpe) >= 1.0 and float(fitness) >= 0.50 and (0.01 <= _pp_to <= 0.70):
+                    if _pp_expr and float(sharpe) >= 1.0 and float(fitness) >= _pp_lane_min_fit and (0.01 <= _pp_to <= 0.70):
                         from worldquant_brain.consultant_rules import ACTIVE_POWER_POOL_THEMES, tag_special_alpha_programs
                         _pp_theme_ok = (_pp_reg, _pp_dly) in ACTIVE_POWER_POOL_THEMES
                         if _pp_theme_ok:
@@ -2432,11 +2434,14 @@ def run_headless_miner(
                     _logger.debug("Power Pool mining lane check skipped: %s", _pp_lane_exc)
             if not qualified and not _is_pure_pp_lane:
                 continue
-            if float(fitness) < 0.50:
+            if float(fitness) < (_pp_lane_min_fit if _is_pure_pp_lane else 0.50):
                 continue
             _rec_failed_checks = r.get("failed_checks") or []
             from worldquant_brain.throughput_and_prescreen import PreFlightAlphaScreener as _MinerP246Screener
-            _has_fatal_is = _MinerP246Screener.has_fatal_quick_check(_rec_failed_checks)
+            _has_fatal_is = _MinerP246Screener.has_fatal_quick_check(
+                _rec_failed_checks,
+                track=("POWER_POOL_PURE" if _is_pure_pp_lane else "REGULAR"),
+            )
             if _has_fatal_is:
                 print(
                     f"[PRE_SCREEN_FATAL_CHECK] Filtered {alpha_id} (failed_checks={_rec_failed_checks})",
@@ -2474,7 +2479,7 @@ def run_headless_miner(
                 _q_to_raw = float(turnover or 0.0)
                 _q_to = _q_to_raw / 100.0 if 2.0 < _q_to_raw <= 100.0 else _q_to_raw
                 if _is_pure_pp_lane:
-                    if _q_sh < 1.15 or _q_fit < 0.50 or not (0.01 <= _q_to <= 0.70):
+                    if _q_sh < 1.10 or _q_fit < _pp_lane_min_fit or not (0.01 <= _q_to <= 0.70):
                         print(f"[STAGE2_PP_QUICK_FILTERED] Skipped {alpha_id} (Sharpe={_q_sh:.2f}, Fit={_q_fit:.2f}, TO={_q_to:.4f})", flush=True)
                         continue
                 elif _q_sh < float(os.getenv("BRAIN_QUICK_PROMOTE_SHARPE", "1.50") or "1.50") or _q_fit < float(os.getenv("BRAIN_QUICK_PROMOTE_FITNESS", "0.90") or "0.90") or not (0.01 <= _q_to <= (0.40 if str(_q_reg).upper() == "IND" else 0.55)):
@@ -2871,6 +2876,7 @@ def run_headless_miner(
                 if _p315_rsn not in _p315_f_reasons and len(_p315_f_reasons) < 3:
                     _p315_f_reasons.append(_p315_rsn)
         _p318_flush_dbg = getattr(client, "_last_flush_debug", None)
+        _p593_dbg_d = _p318_flush_dbg if isinstance(_p318_flush_dbg, dict) else {}
         stats["last_flush_summary"] = {
             "at_utc": datetime.now(timezone.utc).isoformat(),
             "attempted": len(flushed or []),
@@ -2878,6 +2884,9 @@ def run_headless_miner(
             "rejected": _p315_f_rej,
             "transient": _p315_f_tr,
             "quota_blocked": _p315_f_qb,
+            "power_pool_pure_today": int(_p593_dbg_d.get("power_pool_pure_today") or 0),
+            "superalpha_today": int(_p593_dbg_d.get("superalpha_today") or 0),
+            "total_submitted_today": int(_p593_dbg_d.get("total_submitted_today") or _p593_dbg_d.get("already_today") or 0),
             "top_reasons": _p315_f_reasons,
             "debug": _p318_flush_dbg if isinstance(_p318_flush_dbg, dict) else {},
             "note": (

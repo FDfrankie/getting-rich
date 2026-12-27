@@ -74,6 +74,37 @@
         "squeeze_4h_param_loosening": "REVERT_TO_TIGHT (continuous 4h SQ -12.12% to -19.61%)"
       }
     },
+    "p593_research_conclusions": {
+      "updated_at_utc": "2026-12-27T19:45:00Z",
+      "live_order_entry_approved": false,
+      "fee_stress": "2x (14 bps round-trip / 7 bps per side)",
+      "baseline_3sleeve": {
+        "2000b": {"sharpe": 0.600, "net_pct": 12.5, "max_dd_pct": 30.8, "ann_turn": 268},
+        "3500b": {"sharpe": 1.250, "net_pct": 62.1, "max_dd_pct": 30.8, "ann_turn": 249},
+        "4400b": {"sharpe": 0.902, "net_pct": 51.7, "max_dd_pct": 30.8, "ann_turn": 234}
+      },
+      "keep_on_testnet": {
+        "H1_v2d_STRONG_GATE_C": {
+          "2000b": {"sharpe": 1.932, "net_pct": 65.8, "max_dd_pct": 26.8, "ann_turn": 245, "cscv_pbo": 0.000},
+          "3500b": {"sharpe": 2.005, "net_pct": 140.4, "max_dd_pct": 26.8, "ann_turn": 233, "cscv_pbo": 0.029},
+          "4400b": {"sharpe": 1.645, "net_pct": 143.2, "max_dd_pct": 26.8, "ann_turn": 220, "cscv_pbo": 0.029},
+          "budgets": {
+            "STRONG_TREND": {"sleeve_a_trend": 0.85, "sleeve_b_squeeze": 0.15, "sleeve_c_neutral": 0.00},
+            "TRANSITION": {"sleeve_a_trend": 0.70, "sleeve_b_squeeze": 0.10, "sleeve_c_neutral": 0.20},
+            "CHOP_RANGE": {"sleeve_a_trend": 0.45, "sleeve_b_squeeze": 0.05, "sleeve_c_neutral": 0.50},
+            "HIGH_VOL_STRESS": {"sleeve_a_trend": 0.75, "sleeve_b_squeeze": 0.10, "sleeve_c_neutral": 0.15}
+          }
+        }
+      },
+      "future_opt_in_guard": {
+        "H1v2d_CD3_REG04_10": "12h cooldown (min_cooldown_bars=3) + regime deadband (0.04/0.06/0.10/0.10), Sh 2.228/2.225/1.984, DD 25.0%, 4400b PBO=0.143, turnover -48%"
+      },
+      "reverted": {
+        "H1a_d_naive_chop_cut_a": "REVERT (lower Sharpe 0.491-1.083 across all 3 windows)",
+        "H2_4th_factor_7_candidates": "REVERT (family PBO 0.471/0.086/0.671; H2g_BtcNeutFundMom retained shadow-only)",
+        "H3_CD6_FLAT06_standalone": "REVERT (family PBO 0.357/0.414/0.500)"
+      }
+    },
     "watchlist_held_out_for_corr": [
       {
         "symbol": "SUIUSDT",

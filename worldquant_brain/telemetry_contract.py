@@ -62,8 +62,23 @@ def filter_submit_ready_elites(
             continue
         _sett = raw.get("settings") if isinstance(raw.get("settings"), Mapping) else {}
         _reg = str(raw.get("region") or _sett.get("region") or "USA").strip().upper()
+        _dly_raw = raw.get("delay") if raw.get("delay") is not None else _sett.get("delay")
+        _dly = 1
+        if _dly_raw is not None and not isinstance(_dly_raw, bool):
+            try:
+                _dly = int(_dly_raw)
+            except (TypeError, ValueError):
+                _dly = 1
         _eff_min_sh = max(float(min_sharpe), 2.08) if _reg == "CHN" else float(min_sharpe)
-        if sh >= _eff_min_sh and ft >= float(min_fitness):
+        _eff_min_ft = float(min_fitness)
+        try:
+            from worldquant_brain.consultant_rules import get_delay_submission_thresholds as _get_dly_thr_tc
+            _thr_sh, _thr_ft = _get_dly_thr_tc(_reg, _dly)
+            _eff_min_sh = max(_eff_min_sh, float(_thr_sh))
+            _eff_min_ft = max(_eff_min_ft, float(_thr_ft))
+        except Exception as _tc_exc:
+            _ = _tc_exc
+        if sh >= _eff_min_sh and ft >= _eff_min_ft:
             elites.append(dict(raw))
 
     def _sort_key(row: Mapping[str, Any]) -> tuple[float, float, float]:

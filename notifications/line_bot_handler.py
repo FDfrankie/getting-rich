@@ -1330,16 +1330,20 @@ def _build_service_health_report(proj_root: Path, state_dir: Path) -> str:
         f"• BRAIN Auth：{cool_str}",
         f"• Crypto 槓桿/持倉：{lev_str}｜{pos_cnt} 筆{dust_tag}（名義 {notional:,.0f} USDT）",
         f"• AI 彈藥庫待測：{pool_cnt:,} 支",
-        "• 指令：「重啟服務 <miner|crypto|webhook|webui|all>」",
+        "• 指令：「重啟服務 <miner|crypto|webhook|all>」",
     ])
 
 
 def _trigger_targeted_service_restart(target: str, proj_root: Path, state_dir: Path) -> tuple[bool, str]:
+    from quant_core.io_utils import atomic_replace_with_retry
     t = str(target or "").strip().lower()
     if t in ("all", "全部"):
         try:
             state_dir.mkdir(parents=True, exist_ok=True)
-            (state_dir / "crypto_restart_request.flag").write_text("LINE_RESTART_ALL", encoding="utf-8")
+            _flag_all = state_dir / "crypto_restart_request.flag"
+            _tmp_all = state_dir / f"crypto_restart_request.flag.{os.getpid()}.tmp"
+            _tmp_all.write_bytes(b"LINE_RESTART_ALL\n")
+            atomic_replace_with_retry(_tmp_all, _flag_all)
         except OSError as _fe:
             _logger.debug("crypto_restart_request.flag write failed: %s", _fe)
         ok = bool(schedule_detached_full_restart(proj_root, include_crypto=False))
@@ -1347,7 +1351,10 @@ def _trigger_targeted_service_restart(target: str, proj_root: Path, state_dir: P
     if t in ("crypto", "cryptobot", "幣", "合約"):
         try:
             state_dir.mkdir(parents=True, exist_ok=True)
-            (state_dir / "crypto_restart_request.flag").write_text("LINE_RESTART_CRYPTO", encoding="utf-8")
+            _flag_c = state_dir / "crypto_restart_request.flag"
+            _tmp_c = state_dir / f"crypto_restart_request.flag.{os.getpid()}.tmp"
+            _tmp_c.write_bytes(b"LINE_RESTART_CRYPTO\n")
+            atomic_replace_with_retry(_tmp_c, _flag_c)
             return True, "🔄 已寫入 crypto_restart_request.flag，將由 Watchdog 安全回收重啟 Quant_CryptoBot（不中斷進行中下單）。"
         except OSError as _ce:
             return False, f"⚠️ 寫入 Crypto 重啟旗標失敗：{_ce}"
@@ -1361,7 +1368,7 @@ def _trigger_targeted_service_restart(target: str, proj_root: Path, state_dir: P
     }
     task_name = task_map.get(t)
     if not task_name:
-        return False, "⚠️ 未知服務名稱，可用：miner / crypto / webhook / webui / all。"
+        return False, "⚠️ 未知服務名稱，可用：miner / crypto / webhook / all。"
     if task_name == "Quant_WebUI":
         return False, "ℹ️ Quant_WebUI 已依設定永久停用，平常用不到不再啟動。"
     if os.name != "nt":

@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-27T18:59:49.419212+00:00",
-  "head_applied_patch": "P592",
-  "next_patch_id": 593,
+  "updated_at_utc": "2026-12-27T20:11:12.148169+00:00",
+  "head_applied_patch": "P593",
+  "next_patch_id": 594,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -615,10 +615,15 @@
     "P585",
     "P586",
     "P587",
-    "P588"
+    "P588",
+    "P589",
+    "P590",
+    "P591",
+    "P592",
+    "P593"
   ],
-  "latest_patch_id": "P592",
-  "last_updated": "2026-12-27T10:42:22.858274+00:00",
+  "latest_patch_id": "P593",
+  "last_updated": "2026-12-27T20:11:12.148169+00:00",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "patch_notes": {
@@ -715,9 +720,14 @@
     "P584": "P584 Direction 4 high-leverage bottlenecks + unified cross-process Windows WinError 5/32/33 lock hardening: (1) Fixed 13-hour daily submission blindness (miner_service.py wrote UTC+8 candidate_date='2026-12-27' while submit_api.py queried EST '2026-12-26', hiding POWER_POOL_COMBINED blzV5OxN and leaving 4 Pure PP alphas all hitting BLOCKED_PURE_PP): miner_service backfill now writes America/New_York EST date, and submit_api.flush_daily_candidates self-heals future candidate_date rows when created_at <= now. (2) Added module-level _infer_submission_category() in submit_api.py (dataset_id/expression fallback when category column absent) so USA D0 fundamental LLz6XbW9 (sales/fundamental_core) ranks at Expert-gap tier -1 ahead of EUR D1 Pure PP. (3) Upgraded quant_core/io_utils.py with _is_transient_win_lock_error, atomic_replace_with_retry (WinError 5/32/33 jittered backoff), and atomic_read_bytes; routed auth_session, account_telemetry, post_mortem_repair, srm_maintenance, submit_api export, and miner_service (brain_pending_status + region_fields_cache) through it. (4) Added lint_cache inside ai_tuned_triage_index.py and removed 4 obsolete R581 research scripts from G:\\_staging. Added tests/test_p584_submission_tz_expert_cat_and_io_lock.py (45/45 passed, HYGIENE_BAD=0).",
     "P585": "P585 full-repo red-team fixes + next-gen quant platform upgrades: (1) Stage-1 bugs fixed: SQLite ISO-T vs datetime('now') string comparison wrapped in datetime(...) across submit_api/alpha_factory_v2/miner_service/post_mortem_repair (unblocks blzV5OxN self-heal); SuperAlpha quota day switched UTC+8 -> America/New_York EST; count_verified_quota_free_items excludes MULTI_SIM_TIMEOUT/SUBMIT_ERROR/AUTH_FAILED/SKIPPED/CANCELLED; multi_symbol_runner.py adds cold-start warmup guard blocking premature Cycle-1 un-netted Sleeve C overrides (root cause of 71-128s OPEN->HALF-CLOSE churn #896-#905). (2) Stage-2A BRAIN evolution: ast_genetic_synthesizer.py (726 valid offspring -> 60 Pareto elites: USA|D0=36 pass=0.2551/corr=0.2516/nov=0.3633, IND|D1=14, ASI|D1=10 -> ai_tuned_batch_20261227_usa_d0_genetic_p585.json); marginal_usd_allocator.py (Beta-Binomial TS/UCB excluding locked KOR/TWN/HKG, empirical-Bayes prior, honest counterfactual replay emv_lift=0.106); ai_tuned_triage_index.update_ai_tuned_triage_incremental wired into continuous_feedback_engine.py. (3) Stage-2B Crypto: observability/crypto_tca_engine.py (post-P557 33/0 Maker 100% @ 2.000 bps, $16.05 savings vs 5 bps, 10 rapid-churn events -$14.50 PnL / $8.53 fee drag); 16-coin 4,494x4h 2x-fee (14 bps) ablation REJECTED Meta-Labeling (PBO=0.50, lower Sharpe/Calmar) & BTC Beta-Cap (Sharpe 1.263->-0.771..0.758) -> KEPT 3-Sleeve baseline. (4) Stage-2C CorrModel v5 (1,668 rows): causal XGB_PRIOR_SHIFT crushed BASE_LOGIT & XGB_RAW (OOF AUC 0.4146->0.7249, OOF ECE 0.3009->0.1199, OOF Rec@FP5 4.87%->41.58%, Tail AUC 0.8661, Tail Brier 0.0622, Tail ECE 0.0715, Tail Rec@FP5 81.25%); added production helper apply_causal_prior_shift in local_alpha_prescreener.py. 66/66 pytest pass, HYGIENE_BAD=0.",
     "P587": "P587 Crypto Sleeve-C max_open_positions sync + rebalance rejection observability + USA D0 sales/assets decongestion: (1) multi_symbol_runner.py syncs portfolio_allocator.max_open_positions (12 under Sleeve C) into every child bot.risk_manager.max_open_positions at init and step_all, unblocking flat Sleeve-A entries such as ETH/USDT (target_weight=+0.0817) that were silently rejected by default max_open_positions=3 when 6 positions were open; bot_runner.py captures execute_order bool return in CONTINUOUS_MAKER_REBALANCE and writes MAKER_REBALANCE_BLOCKED when rejected. (2) d0_and_ast_engine.py replaces crowded static USA D0 sales/assets template (O0zmPwP1/LLz6XbW9 prod_corr=0.932-0.935) with 63d ts_delta + vector_neut(..., rank(ts_std_dev(returns, 20))). Added tests/test_p587_sleeve_c_max_pos_sync_and_d0_decongestion.py.",
-    "P588": "P588 full-stack wakeup, closed-loop repair, SuperAlpha portfolio optimization, Crypto Digital Twin ablation & state-machine invariants: (1) Quant_BrainMiner EST 05:05Z standby wakeup + Persona cookie reuse + Watchdog EST reset (auth_session.py, miner_service.py, watchdog_check.ps1); (2) CorrModel v5 weighted train_prior + OOF/Holdout parity + loop guard + refresh_corr_prior_shift_buffer (local_alpha_prescreener.py, continuous_feedback_engine.py); (3) Triage Incremental canon_norm backfill + funnel_reference_db cross-check + Tier-C re-promotion (ai_tuned_triage_index.py); (4) PostMortem multi-tier scan (-72h/-14d/candidate_pool) + negative_hypotheses read + Tier-2 structural tags (post_mortem_repair.py); (5) SuperAlpha 41-alpha correlation matrix + 17/211 Pyramid x Osmosis map + portfolio simulation + LLz6XbW9 targeted USA D0 batch; (6) Crypto Live-vs-Backtest 5-factor Digital Twin + 12-variant 4-Gate ablation (REJECT_ALL_KEEP_BASELINE_3SLEEVE); (7) Cross-process state-machine invariant suite (tests/test_p587_state_machine_invariants.py)."
+    "P588": "P588 full-stack wakeup, closed-loop repair, SuperAlpha portfolio optimization, Crypto Digital Twin ablation & state-machine invariants: (1) Quant_BrainMiner EST 05:05Z standby wakeup + Persona cookie reuse + Watchdog EST reset (auth_session.py, miner_service.py, watchdog_check.ps1); (2) CorrModel v5 weighted train_prior + OOF/Holdout parity + loop guard + refresh_corr_prior_shift_buffer (local_alpha_prescreener.py, continuous_feedback_engine.py); (3) Triage Incremental canon_norm backfill + funnel_reference_db cross-check + Tier-C re-promotion (ai_tuned_triage_index.py); (4) PostMortem multi-tier scan (-72h/-14d/candidate_pool) + negative_hypotheses read + Tier-2 structural tags (post_mortem_repair.py); (5) SuperAlpha 41-alpha correlation matrix + 17/211 Pyramid x Osmosis map + portfolio simulation + LLz6XbW9 targeted USA D0 batch; (6) Crypto Live-vs-Backtest 5-factor Digital Twin + 12-variant 4-Gate ablation (REJECT_ALL_KEEP_BASELINE_3SLEEVE); (7) Cross-process state-machine invariant suite (tests/test_p587_state_machine_invariants.py).",
+    "P589": "P589: BRAIN throughput recovery, CryptoBot bootstrap_approved_profile_env(), idempotent_orders.arrival_mid migration, triage turnover-floor parity & auth_session bio_ts isolation.",
+    "P590": "P590: Position-anchored BTC beta attribution, Urgency-Aware Maker-to-IOC + Digital Twin v2, delay-aware thresholds (USA D0 2.69/1.50), SuperAlpha precheck & 2,268/0 pytest convergence.",
+    "P591": "P591: submit_api delay-aware parking + fnd110_ USA D0 seal (zqG5AKaX 1/1 submitted), SuperAlpha dual-track (4 live OS-only, 1.4871x), Crypto Testnet urgency_ioc + ThreadPoolExecutor prefetch, digital_twin isolated #893, USA D0 40-cand batch.",
+    "P592": "P592: USA D0 pv PP-Pure batch (27 pure, Top 20 EVQ>=190), CorrModel v5 region-delay reliability shrinkage, SuperAlpha live wiring + basket_hash dedup (same-day FAILED retryable), Crypto parallel 12-sym OHLCV + maker_vs_ioc_is_bps split.",
+    "P593": "P593: (1) Anchor#1 submit_api get_daily_submission_breakdown + stage_candidate_for_daily_selection LOW_VF_STANDBY gate + stopped LOW_VF_STANDBY<->PENDING ping-pong + telemetry_contract delay thresholds; (2) Anchor#2 bot_runner delta_weight/urgency_bps/original_created_at TTL + TTL_EXHAUSTED_URGENCY_IOC reachable + new_price + arrival_mid on replace + heartbeat last/max_urgency_bps; (3) Battlefield1 track-aware has_fatal_quick_check(POWER_POOL_PURE) + D0 pp_min_fit=0.25 + 16/16 FULL USA D0 pv PP-Pure rescue batch (EVQ prio=240) + dual-track marginal_usd_allocator (0.104x->1.236x lift, 37 clean hits) + ai_tuned_pool_loader EV-before-date sort + JPN/GLB triage gate; (4) CorrModel v5.1 xgb_lr_smooth_eb saved via live rollback guard (corr_ece 0.0469->0.0305, oof_corr_ece 0.1994->0.1249, within_region_corr_auc 0.7682->0.7822); (5) Battlefield2 regime_risk_allocator H1_v2d_STRONG_GATE_C (2x-fee Sh 1.932/2.005/1.645, DD 30.8->26.8%, PBO 0.000/0.029/0.029) + approved_crypto_profiles.json research record; (6) Battlefield3 deleted 17 stale logs, =, system_state.db* (C:/G:), stale pkl.tmp; CRLF->LF x2; zero # comment & zero silent ValueError:pass; atomic LINE flag writes; synced AGENTS/RUNBOOK/PATCH_REGISTRY. Pytest: 2,282 passed / 0 failed."
   },
-  "updated_at_taipei": "2026-12-28 02:59:49+08:00",
+  "updated_at_taipei": "2026-12-28 04:11:12+08:00",
   "patches": [
     {
       "patch_id": "P471",

@@ -14,7 +14,6 @@ import numpy as np
 
 from crypto_trading.bot_runner import CryptoTradingBot
 from crypto_trading.instruments import get_instrument_spec
-from crypto_trading.maker_execution_engine import compute_ex_ante_urgency_bps, is_urgency_ioc_enabled
 from crypto_trading.strategies.momentum_breakout import BaseStrategy
 from portfolio.risk_allocator import PortfolioAllocationDecision, PortfolioRiskAllocator
 

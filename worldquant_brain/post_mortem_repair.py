@@ -566,8 +566,9 @@ def run_post_mortem_auto_repair(
                         _dj = json.loads(str(d_json))
                         if isinstance(_dj, dict) and _dj.get("alpha_id"):
                             exhausted_alpha_ids.add(str(_dj["alpha_id"]))
-                    except ValueError:
-                        pass
+                    except ValueError as _dj_exc:
+                        import logging as _pm_lg
+                        _pm_lg.getLogger(__name__).debug("negative_hypotheses detail parse skipped: %s", _dj_exc)
         except Exception:
             neg_hyp_ids = set()
         sources.sort(

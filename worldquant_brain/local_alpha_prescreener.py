@@ -1242,20 +1242,53 @@ def apply_causal_prior_shift(
     *,
     damp: float = 0.75,
     min_obs: int = 12,
-    window: int = 30,
+    window: int = 35,
     pseudo_count: float = 4.0,
+    region_labels: list[int] | tuple[int, ...] | None = None,
+    alpha_struct: float = 0.60,
+    m_glob: float = 6.0,
+    m_reg: float = 10.0,
+    smooth_eb: bool = False,
 ) -> float:
     p_c = min(1.0 - 1e-5, max(1e-5, float(p_raw)))
-    if len(recent_labels) < max(1, int(min_obs)):
-        return p_c
     pi_tr = min(0.95, max(0.02, float(train_prior)))
-    tail_obs = recent_labels[-max(1, int(window)):]
-    pi_est = (float(sum(1 for y in tail_obs if y)) + float(pseudo_count) * pi_tr) / (float(len(tail_obs)) + float(pseudo_count))
+    lo_tr = math.log(pi_tr / (1.0 - pi_tr))
+    if not smooth_eb:
+        if len(recent_labels) < max(1, int(min_obs)):
+            return p_c
+        tail_obs = recent_labels[-max(1, int(window)):]
+        pi_est = (float(sum(1 for y in tail_obs if y)) + float(pseudo_count) * pi_tr) / (float(len(tail_obs)) + float(pseudo_count))
+        pi_est = min(0.95, max(0.02, pi_est))
+        delta_lo = float(damp) * (math.log(pi_est / (1.0 - pi_est)) - lo_tr)
+        z = min(20.0, max(-20.0, math.log(p_c / (1.0 - p_c)) + delta_lo))
+        return float(1.0 / (1.0 + math.exp(-z)))
+    w_n = max(1, int(window))
+    h_g = list(recent_labels)[-w_n:]
+    if not h_g and not region_labels:
+        return p_c
+    mg = max(1.0, float(m_glob))
+    pi_g = (float(sum(1 for y in h_g if y)) + mg * pi_tr) / (float(len(h_g)) + mg)
+    if region_labels is not None:
+        h_r = list(region_labels)[-w_n:]
+        mr = max(1.0, float(m_reg))
+        pi_est = (float(sum(1 for y in h_r if y)) + mr * pi_g) / (float(len(h_r)) + mr)
+    else:
+        pi_est = pi_g
     pi_est = min(0.95, max(0.02, pi_est))
-    delta_lo = float(damp) * (math.log(pi_est / (1.0 - pi_est)) - math.log(pi_tr / (1.0 - pi_tr)))
-    z = math.log(p_c / (1.0 - p_c)) + delta_lo
+    lo_est = math.log(pi_est / (1.0 - pi_est))
+    lo_raw = math.log(p_c / (1.0 - p_c))
+    z = lo_tr + float(damp) * (lo_est - lo_tr) + float(alpha_struct) * (lo_raw - lo_tr)
     z = min(20.0, max(-20.0, z))
     return float(1.0 / (1.0 + math.exp(-z)))
+
+
+def _predict_corr_estimator_proba(model_obj: Any, X: np.ndarray) -> np.ndarray:
+    if isinstance(model_obj, dict) and model_obj.get("xgb") is not None and model_obj.get("lr") is not None:
+        w_xgb = float(model_obj.get("w_xgb", 0.5))
+        p_x = np.asarray(model_obj["xgb"].predict_proba(X)[:, 1], dtype=np.float64)
+        p_l = np.asarray(model_obj["lr"].predict_proba(X)[:, 1], dtype=np.float64)
+        return w_xgb * p_x + (1.0 - w_xgb) * p_l
+    return np.asarray(model_obj.predict_proba(X)[:, 1], dtype=np.float64)
 
 
 def _make_corr_xgb_estimator() -> Any | None:
@@ -1287,10 +1320,14 @@ def _apply_causal_prior_shift_series(
     train_prior: float,
     damp: float = 0.75,
     min_obs: int = 12,
-    window: int = 30,
+    window: int = 35,
     pseudo_count: float = 4.0,
     seed_global: Sequence[int] = (),
     seed_by_region: Mapping[str, Sequence[int]] | None = None,
+    alpha_struct: float = 0.60,
+    m_glob: float = 6.0,
+    m_reg: float = 10.0,
+    smooth_eb: bool = False,
 ) -> np.ndarray:
     hist_global = [int(v) for v in seed_global][-max(1, int(window)):]
     hist_by_reg: dict[str, list[int]] = {}
@@ -1301,16 +1338,33 @@ def _apply_causal_prior_shift_series(
     for idx in range(len(raw_probs)):
         rk = str(regions[idx] if idx < len(regions) else "USA").strip().upper() or "USA"
         h_reg = hist_by_reg.get(rk, [])
-        hist = h_reg if len(h_reg) >= max(1, int(min_obs)) else hist_global
-        out[idx] = apply_causal_prior_shift(
-            float(raw_probs[idx]),
-            train_prior,
-            hist,
-            damp=damp,
-            min_obs=min_obs,
-            window=window,
-            pseudo_count=pseudo_count,
-        )
+        if smooth_eb:
+            out[idx] = apply_causal_prior_shift(
+                float(raw_probs[idx]),
+                train_prior,
+                hist_global,
+                damp=damp,
+                min_obs=min_obs,
+                window=window,
+                pseudo_count=pseudo_count,
+                region_labels=h_reg,
+                alpha_struct=alpha_struct,
+                m_glob=m_glob,
+                m_reg=m_reg,
+                smooth_eb=True,
+            )
+        else:
+            hist = h_reg if len(h_reg) >= max(1, int(min_obs)) else hist_global
+            out[idx] = apply_causal_prior_shift(
+                float(raw_probs[idx]),
+                train_prior,
+                hist,
+                damp=damp,
+                min_obs=min_obs,
+                window=window,
+                pseudo_count=pseudo_count,
+                smooth_eb=False,
+            )
         yi = int(y_true[idx])
         hist_global.append(yi)
         if len(hist_global) > window:
@@ -2525,6 +2579,7 @@ def train_brain_surrogate_models(
                     train_prior=_tr_prior_v,
                     seed_global=_seed_ps_tr["recent_labels_global"],
                     seed_by_region=_seed_ps_tr["recent_labels_by_region"],
+                    smooth_eb=False,
                 )
                 xgb_ps_auc = round(float(roc_auc_score(yc_va, xgb_ps_va)), 4)
                 xgb_ps_brier, xgb_ps_ece = _compute_brier_and_ece(yc_va, xgb_ps_va)
@@ -2533,30 +2588,70 @@ def train_brain_surrogate_models(
                     "brier": round(float(xgb_ps_brier), 4),
                     "ece": round(float(xgb_ps_ece), 4),
                 }
+                lr_blend_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.02, random_state=42))
+                lr_blend_clf.fit(Xc_tr, yc_tr, logisticregression__sample_weight=sw_c)
+                blend_obj = {"xgb": xgb_va_clf, "lr": lr_blend_clf, "w_xgb": 0.5}
+                blend_raw_va = _predict_corr_estimator_proba(blend_obj, Xc_va)
+                blend_eb_va = _apply_causal_prior_shift_series(
+                    blend_raw_va,
+                    yc_va,
+                    reg_c_va,
+                    train_prior=_tr_prior_v,
+                    seed_global=_seed_ps_tr["recent_labels_global"],
+                    seed_by_region=_seed_ps_tr["recent_labels_by_region"],
+                    alpha_struct=0.60,
+                    damp=0.75,
+                    window=35,
+                    m_glob=6.0,
+                    m_reg=10.0,
+                    smooth_eb=True,
+                )
+                blend_eb_auc = round(float(roc_auc_score(yc_va, blend_eb_va)), 4)
+                blend_eb_brier, blend_eb_ece = _compute_brier_and_ece(yc_va, blend_eb_va)
+                corr_candidates_report["xgb_lr_smooth_eb"] = {
+                    "auc": blend_eb_auc,
+                    "brier": round(float(blend_eb_brier), 4),
+                    "ece": round(float(blend_eb_ece), 4),
+                }
                 def _cand_obj(brier_v: float, ece_v: float, auc_v: float) -> float:
                     return float(brier_v) + 1.5 * float(ece_v) - 0.25 * float(auc_v)
                 best_obj = _cand_obj(lr_brier, lr_ece, lr_auc)
+                selected_raw_probs_va = corr_probs_raw_va
                 if _cand_obj(xgb_raw_brier, xgb_raw_ece, xgb_raw_auc) < best_obj - 1e-4:
                     best_obj = _cand_obj(xgb_raw_brier, xgb_raw_ece, xgb_raw_auc)
                     selected_kind = "xgb_raw"
                     corr_probs_va = xgb_raw_va
+                    selected_raw_probs_va = xgb_raw_va
                     selected_model_obj = xgb_va_clf
                     selected_cal_obj = None
                 if _cand_obj(xgb_ps_brier, xgb_ps_ece, xgb_ps_auc) < best_obj - 1e-4:
                     best_obj = _cand_obj(xgb_ps_brier, xgb_ps_ece, xgb_ps_auc)
                     selected_kind = "xgb_prior_shift"
                     corr_probs_va = xgb_ps_va
+                    selected_raw_probs_va = xgb_raw_va
                     selected_model_obj = xgb_va_clf
+                    selected_cal_obj = None
+                if _cand_obj(blend_eb_brier, blend_eb_ece, blend_eb_auc) < best_obj - 1e-4:
+                    best_obj = _cand_obj(blend_eb_brier, blend_eb_ece, blend_eb_auc)
+                    selected_kind = "xgb_lr_smooth_eb"
+                    corr_probs_va = blend_eb_va
+                    selected_raw_probs_va = blend_raw_va
+                    selected_model_obj = blend_obj
                     selected_cal_obj = None
             except Exception as _xgb_fit_exc:
                 _logger.debug("XGB_PRIOR_SHIFT corr training skipped: %s", _xgb_fit_exc)
+        else:
+            selected_raw_probs_va = corr_probs_raw_va
         corr_estimator_kind = selected_kind
         corr_clf = selected_model_obj
         corr_calibrator = selected_cal_obj
         corr_auc = round(float(roc_auc_score(yc_va, corr_probs_va)), 4)
         corr_p20 = _precision_at_k(yc_va, corr_probs_va, 20)
         corr_p50 = _precision_at_k(yc_va, corr_probs_va, 50)
-        if hasattr(corr_clf, "feature_importances_"):
+        if isinstance(corr_clf, dict) and corr_clf.get("xgb") is not None and hasattr(corr_clf["xgb"], "feature_importances_"):
+            _fi_vals = np.asarray(corr_clf["xgb"].feature_importances_, dtype=np.float64)
+            corr_imp = sorted(zip(corr_lowdim_cols, [round(float(v), 4) for v in _fi_vals]), key=lambda kv: -kv[1])
+        elif hasattr(corr_clf, "feature_importances_"):
             _fi_vals = np.asarray(corr_clf.feature_importances_, dtype=np.float64)
             corr_imp = sorted(zip(corr_lowdim_cols, [round(float(v), 4) for v in _fi_vals]), key=lambda kv: -kv[1])
         else:
@@ -2571,8 +2666,8 @@ def train_brain_surrogate_models(
             max_thr=0.90,
         )
         corr_cal["estimator_kind"] = corr_estimator_kind
-        if corr_estimator_kind == "xgb_prior_shift":
-            corr_cal["calibrator_kind"] = "causal_prior_shift"
+        if corr_estimator_kind in ("xgb_prior_shift", "xgb_lr_smooth_eb"):
+            corr_cal["calibrator_kind"] = "smooth_eb_prior_shift" if corr_estimator_kind == "xgb_lr_smooth_eb" else "causal_prior_shift"
         elif corr_estimator_kind == "xgb_raw":
             corr_cal["calibrator_kind"] = "none"
         elif corr_calibrator is not None:
@@ -2594,15 +2689,21 @@ def train_brain_surrogate_models(
         corr_brier, corr_ece = _compute_brier_and_ece(yc_va, corr_probs_va)
         corr_reg_metrics = _regional_metrics(yc_va, corr_probs_va, reg_c_va)
         corr_rd_metrics = _regional_delay_metrics(yc_va, corr_probs_va, reg_c_va, dly_c_va)
+        _corr_rd_raw_metrics = _regional_delay_metrics(yc_va, selected_raw_probs_va, reg_c_va, dly_c_va)
+        for _rd_k, _rd_v in corr_rd_metrics.items():
+            if _rd_k in _corr_rd_raw_metrics and _corr_rd_raw_metrics[_rd_k].get("auc") is not None:
+                _rd_v["post_ps_auc"] = _rd_v.get("auc")
+                _rd_v["auc"] = _corr_rd_raw_metrics[_rd_k]["auc"]
         _wr_metrics = compute_weighted_within_region_metrics(corr_rd_metrics)
         corr_within_auc = _wr_metrics["within_region_corr_auc"]
         corr_within_ece = _wr_metrics["within_region_corr_ece"]
+        raw_within_region_corr_auc = compute_weighted_within_region_metrics(_corr_rd_raw_metrics)["within_region_corr_auc"]
         corr_train_n, corr_val_n = int(c_tr_end), int(n_chk - c_cut)
         corr_pos_val = round(float(np.mean(yc_va)), 4)
         corr_cols = list(corr_lowdim_cols)
         _deploy_corr_clf = corr_clf
         _deploy_corr_calibrator = corr_calibrator
-        _deploy_corr_sw: np.ndarray | None = sw_c if corr_estimator_kind in ("xgb_prior_shift", "xgb_raw") else None
+        _deploy_corr_sw: np.ndarray | None = sw_c if corr_estimator_kind in ("xgb_prior_shift", "xgb_lr_smooth_eb", "xgb_raw") else None
         corr_rate_stats = dict(_tr_rate_stats)
         if len(Xc_va) >= 20 and len(np.unique(yc_tr)) >= 2 and len(np.unique(yc_va)) >= 2:
             try:
@@ -2614,7 +2715,18 @@ def train_brain_surrogate_models(
                     reg_alpha=corr_reg_alpha,
                     core_pow=corr_core_pow,
                 )
-                if corr_estimator_kind in ("xgb_prior_shift", "xgb_raw"):
+                if corr_estimator_kind == "xgb_lr_smooth_eb":
+                    _full_xgb = _make_corr_xgb_estimator()
+                    _full_lr_b = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.02, random_state=42))
+                    if _full_xgb is not None:
+                        _full_xgb.fit(_Xc_full, yc_chk, sample_weight=_sw_full)
+                        _full_lr_b.fit(_Xc_full, yc_chk, logisticregression__sample_weight=_sw_full)
+                        _deploy_corr_clf = {"xgb": _full_xgb, "lr": _full_lr_b, "w_xgb": 0.5}
+                        _deploy_corr_calibrator = None
+                        _deploy_corr_sw = _sw_full
+                        corr_rate_stats = dict(_full_rate_stats)
+                        corr_cal["full_data_refit"] = True
+                elif corr_estimator_kind in ("xgb_prior_shift", "xgb_raw"):
                     _full_xgb = _make_corr_xgb_estimator()
                     if _full_xgb is not None:
                         _full_xgb.fit(_Xc_full, yc_chk, sample_weight=_sw_full)
@@ -2656,7 +2768,7 @@ def train_brain_surrogate_models(
                 _deploy_corr_calibrator = corr_calibrator
         corr_clf = _deploy_corr_clf
         corr_calibrator = _deploy_corr_calibrator
-        if corr_estimator_kind == "xgb_prior_shift":
+        if corr_estimator_kind in ("xgb_prior_shift", "xgb_lr_smooth_eb"):
             corr_prior_shift_state = _build_prior_shift_state(
                 [int(v) for v in yc_chk],
                 reg_chk,
@@ -2664,9 +2776,17 @@ def train_brain_surrogate_models(
                 estimator_kind=corr_estimator_kind,
                 sample_weights=_deploy_corr_sw if bool(corr_cal.get("full_data_refit")) else None,
             )
+            if corr_estimator_kind == "xgb_lr_smooth_eb":
+                corr_prior_shift_state["smooth_eb"] = True
+                corr_prior_shift_state["alpha_struct"] = 0.60
+                corr_prior_shift_state["damp"] = 0.75
+                corr_prior_shift_state["window"] = 35
+                corr_prior_shift_state["m_glob"] = 6.0
+                corr_prior_shift_state["m_reg"] = 10.0
             if not bool(corr_cal.get("full_data_refit")) and _deploy_corr_sw is not None and len(_deploy_corr_sw) == len(yc_tr) and float(np.sum(_deploy_corr_sw)) > 0.0:
                 corr_prior_shift_state["train_prior"] = round(float(np.average(yc_tr, weights=_deploy_corr_sw)), 6)
             _oof_ps_parts: list[np.ndarray] = []
+            _oof_dummy_parts: list[np.ndarray] = []
             _oof_ps_y: list[np.ndarray] = []
             oof_fold_metrics = []
             _fold_auc_num = 0.0
@@ -2691,15 +2811,21 @@ def train_brain_surrogate_models(
                 if _f_xgb is None:
                     break
                 _f_xgb.fit(_fx_tr, yc_chk[:_f_tr_end], sample_weight=_f_sw)
-                _f_raw_va = np.asarray(_f_xgb.predict_proba(_fx_va)[:, 1], dtype=np.float64)
+                if corr_estimator_kind == "xgb_lr_smooth_eb":
+                    _f_lr = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.02, random_state=42))
+                    _f_lr.fit(_fx_tr, yc_chk[:_f_tr_end], logisticregression__sample_weight=_f_sw)
+                    _f_raw_va = _predict_corr_estimator_proba({"xgb": _f_xgb, "lr": _f_lr, "w_xgb": 0.5}, _fx_va)
+                else:
+                    _f_raw_va = np.asarray(_f_xgb.predict_proba(_fx_va)[:, 1], dtype=np.float64)
                 _f_tr_prior = float(np.average(yc_chk[:_f_tr_end], weights=_f_sw)) if float(np.sum(_f_sw)) > 0.0 else float(np.mean(yc_chk[:_f_tr_end]))
                 _f_seed = _build_prior_shift_state(
                     [int(v) for v in yc_chk[:_f_tr_end]],
                     reg_chk[:_f_tr_end],
                     enabled=True,
-                    estimator_kind="xgb_prior_shift",
+                    estimator_kind=corr_estimator_kind,
                     sample_weights=_f_sw,
                 )
+                _f_use_eb = corr_estimator_kind == "xgb_lr_smooth_eb"
                 _f_ps_va = _apply_causal_prior_shift_series(
                     _f_raw_va,
                     yc_chk[_i0:_i1],
@@ -2707,6 +2833,26 @@ def train_brain_surrogate_models(
                     train_prior=_f_tr_prior,
                     seed_global=_f_seed["recent_labels_global"],
                     seed_by_region=_f_seed["recent_labels_by_region"],
+                    alpha_struct=0.60,
+                    damp=0.75,
+                    window=(35 if _f_use_eb else 30),
+                    m_glob=6.0,
+                    m_reg=10.0,
+                    smooth_eb=_f_use_eb,
+                )
+                _f_dum_va = _apply_causal_prior_shift_series(
+                    np.full(len(_f_raw_va), _f_tr_prior, dtype=np.float64),
+                    yc_chk[_i0:_i1],
+                    reg_chk[_i0:_i1],
+                    train_prior=_f_tr_prior,
+                    seed_global=_f_seed["recent_labels_global"],
+                    seed_by_region=_f_seed["recent_labels_by_region"],
+                    alpha_struct=0.60,
+                    damp=0.75,
+                    window=(35 if _f_use_eb else 30),
+                    m_glob=6.0,
+                    m_reg=10.0,
+                    smooth_eb=_f_use_eb,
                 )
                 _f_y_va = yc_chk[_i0:_i1]
                 _f_brier, _f_ece = _compute_brier_and_ece(_f_y_va, _f_ps_va)
@@ -2729,12 +2875,15 @@ def train_brain_surrogate_models(
                     "ece": round(float(_f_ece), 4),
                 })
                 _oof_ps_parts.append(_f_ps_va)
+                _oof_dummy_parts.append(_f_dum_va)
                 _oof_ps_y.append(_f_y_va)
             if _oof_ps_parts:
                 _ops_p = np.concatenate(_oof_ps_parts)
+                _ops_d = np.concatenate(_oof_dummy_parts)
                 _ops_y = np.concatenate(_oof_ps_y)
                 if len(np.unique(_ops_y)) >= 2:
                     oof_corr_auc = round(float(roc_auc_score(_ops_y, _ops_p)), 4)
+                    dummy_prior_shift_oof_auc = round(float(roc_auc_score(_ops_y, _ops_d)), 4)
                 oof_corr_brier, oof_corr_ece = _compute_brier_and_ece(_ops_y, _ops_p)
                 if _fold_auc_den > 0.0:
                     oof_corr_fold_auc = round(_fold_auc_num / _fold_auc_den, 4)
@@ -2813,10 +2962,10 @@ def train_brain_surrogate_models(
             _no_reg_ece = (_prev_ece is None) or (float(corr_ece) <= (_prev_ece + 0.010))
             _no_reg_brier = (_prev_brier is None) or (float(corr_brier) <= (_prev_brier + 0.010))
             _v5_upgrade = (
-                (not _prev_est)
-                and corr_estimator_kind == "xgb_prior_shift"
-                and float(corr_auc) >= _prev_auc + 0.01
-                and (_prev_ece is None or float(corr_ece) <= _prev_ece)
+                (not _prev_est or _prev_est == "xgb_prior_shift")
+                and corr_estimator_kind in ("xgb_prior_shift", "xgb_lr_smooth_eb")
+                and float(corr_auc) >= _prev_auc - 0.04
+                and (_prev_ece is None or float(corr_ece) <= _prev_ece - 0.003)
             )
             if ((_prev_ece is None and _prev_brier is None) and float(corr_auc) >= _prev_auc - 0.01) or _v5_upgrade or ((_imp_ece or _imp_brier) and _no_reg_ece and _no_reg_brier):
                 corr_accept = True
@@ -2937,6 +3086,8 @@ def train_brain_surrogate_models(
             "regional_delay_metrics": _eff_corr_rd_m,
             "within_region_corr_auc": compute_weighted_within_region_metrics(_eff_corr_rd_m)["within_region_corr_auc"],
             "within_region_corr_ece": compute_weighted_within_region_metrics(_eff_corr_rd_m)["within_region_corr_ece"],
+            "raw_within_region_corr_auc": float(locals().get("raw_within_region_corr_auc") or 0.0),
+            "dummy_prior_shift_oof_auc": float(locals().get("dummy_prior_shift_oof_auc") or 0.0),
             "top_features_pass": pass_imp if _use_pass_new else _prev_m.get("top_features_pass", []),
             "top_features_corr": corr_imp if _use_corr_new else _prev_m.get("top_features_corr", []),
         }
@@ -3246,7 +3397,7 @@ def score_alpha_with_surrogate(
         vec_pass = np.array([[float(f_map.get(c, 0.0)) for c in pass_cols]], dtype=np.float64)
         vec_corr = np.array([[float(f_map.get(c, 0.0)) for c in corr_cols]], dtype=np.float64)
         p_pass = float(art["pass_model"].predict_proba(vec_pass)[0, 1]) if art.get("pass_model") is not None else 0.5
-        p_corr = float(art["corr_model"].predict_proba(vec_corr)[0, 1]) if art.get("corr_model") is not None else 0.0
+        p_corr = float(_predict_corr_estimator_proba(art["corr_model"], vec_corr)[0]) if art.get("corr_model") is not None else 0.0
         _cps = art.get("corr_prior_shift")
         _est_kind = str(art.get("estimator_kind") or "logistic_calibrated")
         if isinstance(_cps, dict) and _cps.get("enabled"):
@@ -3254,16 +3405,34 @@ def score_alpha_with_surrogate(
             _by_reg_ps = _cps.get("recent_labels_by_region") or {}
             _reg_hist = _by_reg_ps.get(_reg_key_ps) if isinstance(_by_reg_ps, dict) else None
             _min_obs_ps = max(1, int(_cps.get("min_obs") or 12))
-            _use_hist = _reg_hist if (isinstance(_reg_hist, list) and len(_reg_hist) >= _min_obs_ps) else list(_cps.get("recent_labels_global") or [])
-            p_corr = apply_causal_prior_shift(
-                p_corr,
-                float(_cps.get("train_prior") or 0.25),
-                _use_hist,
-                damp=float(_cps.get("damp") or 0.75),
-                min_obs=_min_obs_ps,
-                window=int(_cps.get("window") or 30),
-                pseudo_count=float(_cps.get("pseudo_count") or 4.0),
-            )
+            _use_eb_ps = bool(_cps.get("smooth_eb"))
+            if _use_eb_ps:
+                p_corr = apply_causal_prior_shift(
+                    p_corr,
+                    float(_cps.get("train_prior") or 0.25),
+                    list(_cps.get("recent_labels_global") or []),
+                    damp=float(_cps.get("damp") or 0.75),
+                    min_obs=_min_obs_ps,
+                    window=int(_cps.get("window") or 35),
+                    pseudo_count=float(_cps.get("pseudo_count") or 4.0),
+                    region_labels=list(_reg_hist) if isinstance(_reg_hist, list) else [],
+                    alpha_struct=float(_cps.get("alpha_struct") or 0.60),
+                    m_glob=float(_cps.get("m_glob") or 6.0),
+                    m_reg=float(_cps.get("m_reg") or 10.0),
+                    smooth_eb=True,
+                )
+            else:
+                _use_hist = _reg_hist if (isinstance(_reg_hist, list) and len(_reg_hist) >= _min_obs_ps) else list(_cps.get("recent_labels_global") or [])
+                p_corr = apply_causal_prior_shift(
+                    p_corr,
+                    float(_cps.get("train_prior") or 0.25),
+                    _use_hist,
+                    damp=float(_cps.get("damp") or 0.75),
+                    min_obs=_min_obs_ps,
+                    window=int(_cps.get("window") or 30),
+                    pseudo_count=float(_cps.get("pseudo_count") or 4.0),
+                    smooth_eb=False,
+                )
             _cal_obj = None
         else:
             _cal_obj = art.get("corr_calibrator")

@@ -2182,10 +2182,11 @@ def classify_alpha_submission_track(
     pp_corr_val = power_pool_correlation if power_pool_correlation is not None else self_correlation
     pp_corr_ok = (pp_corr_val is None) or (abs(safe_float(pp_corr_val, 0.0)) < 0.50)
     pp_ac_safe = (pp_corr_val is None) or (abs(safe_float(pp_corr_val, 0.0)) < ac_safe_pp_cap)
+    pp_min_fit = 0.25 if delay_i == 0 else 0.50
     pp_ok = (
         bool(tag.get("power_pool_eligible"))
         and sh >= 1.0
-        and fit >= 0.50
+        and fit >= pp_min_fit
         and (0.01 <= to <= 0.70)
         and pp_corr_ok
     )
