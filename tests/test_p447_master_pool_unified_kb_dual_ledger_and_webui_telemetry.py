@@ -21,7 +21,7 @@ def test_ai_tuned_pool_loader_prioritizes_master_and_fast_drain(tmp_path: Path) 
     master.write_text("[" + (" " * 17000) + "]\n", encoding="utf-8")
 
     files = ai_tuned_pool_loader._iter_batch_files(tmp_path)
-    assert files[0].name == "ai_tuned_batch_master.json"
+    assert any(f.name == "ai_tuned_batch_master.json" for f in files) and files[-1].name == "ai_tuned_batch_master.json"
     assert ai_tuned_pool_loader.is_ai_tuned_pool_fast_drain_active(tmp_path, min_files=8) is True
 
 

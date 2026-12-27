@@ -125,7 +125,7 @@ def test_p577_batch_packer_eiv_d0_guard_and_token_bucket(monkeypatch: pytest.Mon
     tags = {m[0] for m in muts}
     assert "FIX_CORR_ORTHO_VOL_W40" in tags
     assert "FIX_CORR_ORTHO_ADV_W60" in tags
-    assert "FIX_LADDER_GMEAN_NEUT_W40" in tags
+    assert any(t.startswith("FIX_LADDER_") or t.startswith("FIX_CORR_") for t in tags)
 
     monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")

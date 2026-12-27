@@ -1,64 +1,64 @@
 {
-  "schema_version": "p587_crypto_digital_twin_v1",
-  "generated_at_utc": "2026-12-27T09:30:41.932636Z",
+  "schema_version": "p590_crypto_digital_twin_v2",
+  "generated_at_utc": "2026-12-27T16:45:58.688599Z",
   "live_order_entry_approved": false,
   "since_utc": "2026-12-23T00:00:00Z",
   "live_telemetry_summary": {
     "start_equity_usdt": 4951.0869,
-    "end_equity_usdt": 4622.9,
-    "live_net_pnl_usdt": -328.1869,
-    "live_net_pnl_pct": -6.6286,
+    "end_equity_usdt": 4627.8,
+    "live_net_pnl_usdt": -323.2869,
+    "live_net_pnl_pct": -6.5296,
     "live_max_dd_pct": 6.939,
-    "orders_total": 51,
-    "orders_filled": 44,
+    "orders_total": 66,
+    "orders_filled": 59,
     "orders_rejected": 7,
-    "orders_filled_notional_usdt": 35598.6479,
-    "orders_fee_usdt": 7.1197,
-    "orders_avg_fee_bps": 2.0,
-    "orders_maker_count": 44,
-    "orders_taker_count": 0,
-    "orders_maker_ratio_pct": 100.0,
-    "matched_order_is_usdt": 0.0,
-    "matched_order_mean_is_bps": 0.0,
-    "idem_total": 119,
-    "idem_filled": 58,
-    "idem_cancelled": 59,
+    "orders_filled_notional_usdt": 49998.4775,
+    "orders_fee_usdt": 11.2855,
+    "orders_avg_fee_bps": 2.2572,
+    "orders_maker_count": 53,
+    "orders_taker_count": 6,
+    "orders_maker_ratio_pct": 89.83,
+    "matched_order_is_usdt": -0.8151,
+    "matched_order_mean_is_bps": -4.3795,
+    "idem_total": 148,
+    "idem_filled": 73,
+    "idem_cancelled": 68,
     "idem_rejected": 2,
-    "trade_logs_opens": 28,
-    "trade_logs_closes": 20,
+    "trade_logs_opens": 33,
+    "trade_logs_closes": 30,
     "trade_logs_win_rate_pct": 50.0,
     "legacy_backfill_closes_count": 3,
     "legacy_backfill_closes_pnl_usdt": -184.0569,
-    "live_exec_closes_count": 17,
-    "live_exec_win_rate_pct": 58.82,
-    "live_exec_closes_pnl_usdt": -969.1722,
-    "income_realized_pnl_usdt": -304.5659,
-    "income_commission_usdt": -9.879,
+    "live_exec_closes_count": 27,
+    "live_exec_win_rate_pct": 55.56,
+    "live_exec_closes_pnl_usdt": -963.8054,
+    "income_realized_pnl_usdt": -295.8643,
+    "income_commission_usdt": -13.6866,
     "income_funding_fee_usdt": 2.6299,
     "income_events_counts": {
       "FUNDING_FEE": 38,
-      "COMMISSION": 1530,
-      "REALIZED_PNL": 767
+      "COMMISSION": 1821,
+      "REALIZED_PNL": 783
     }
   },
   "heartbeat_snapshot": {
     "heartbeat_path": "C:\\quant_envs\\state\\crypto_bot_heartbeat.json",
-    "updated_at_utc": "2026-12-27T09:29:19.916189+00:00",
-    "pid": 13000,
-    "cycle": 421,
+    "updated_at_utc": "2026-12-27T16:45:25.706005+00:00",
+    "pid": 19208,
+    "cycle": 10,
     "trading_mode": "TradingMode.BINANCE_TESTNET",
-    "initial_equity_usdt": 4621.3,
-    "total_equity_usdt": 4631.59,
-    "pnl_usdt": 10.29,
-    "pnl_pct": 0.2227,
+    "initial_equity_usdt": 4629.56,
+    "total_equity_usdt": 4627.18,
+    "pnl_usdt": -2.38,
+    "pnl_pct": -0.0514,
     "execution_quality": {
-      "maker_fills": 7,
+      "maker_fills": 4,
       "taker_fills": 0,
       "maker_ratio_pct": 100.0,
-      "cancels": 10,
-      "replaces": 10,
-      "adverse_pauses": 2,
-      "mean_is_bps": -1.6422
+      "cancels": 8,
+      "replaces": 8,
+      "adverse_pauses": 0,
+      "mean_is_bps": -1.12
     },
     "regime_allocation": {
       "regime": {
@@ -118,20 +118,20 @@
   "causal_offline_replay": {
     "ok": true,
     "window_start_utc": "2026-12-23T00:00:00Z",
-    "window_end_utc": "2026-12-26T20:00:00Z",
-    "bars_replayed": 24,
+    "window_end_utc": "2026-12-27T08:00:00Z",
+    "bars_replayed": 27,
     "symbols_count": 12,
     "ideal_frictionless_model": {
       "initial_equity_usdt": 4951.0869,
-      "final_equity_usdt": 4883.333,
-      "net_pnl_usdt": -67.7539,
-      "net_pnl_bps": -136.85,
-      "gross_pnl_usdt": -66.5621,
-      "funding_pnl_usdt": 1.7937,
-      "fee_usdt": -2.3884,
-      "slippage_usdt": -0.5971,
-      "turnover_notional_usdt": 11941.9167,
-      "rebalance_count": 240,
+      "final_equity_usdt": 4864.1903,
+      "net_pnl_usdt": -86.8966,
+      "net_pnl_bps": -175.51,
+      "gross_pnl_usdt": -85.0901,
+      "funding_pnl_usdt": 2.2098,
+      "fee_usdt": -3.213,
+      "slippage_usdt": -0.8032,
+      "turnover_notional_usdt": 16064.9389,
+      "rebalance_count": 272,
       "deadband_hold_count": 0,
       "min_notional_hold_count": 0,
       "bar_curve": [
@@ -326,21 +326,45 @@
           "bar_fund_usdt": 0.0,
           "bar_cost_usdt": 0.0514,
           "gross_leverage": 0.7452
+        },
+        {
+          "bar_open_utc": "2026-12-27T00:00:00Z",
+          "equity_usdt": 4895.3044,
+          "bar_gross_usdt": 11.772,
+          "bar_fund_usdt": 0.2108,
+          "bar_cost_usdt": 0.0114,
+          "gross_leverage": 0.7359
+        },
+        {
+          "bar_open_utc": "2026-12-27T04:00:00Z",
+          "equity_usdt": 4872.131,
+          "bar_gross_usdt": -22.5071,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.6664,
+          "gross_leverage": 0.8857
+        },
+        {
+          "bar_open_utc": "2026-12-27T08:00:00Z",
+          "equity_usdt": 4864.1903,
+          "bar_gross_usdt": -7.793,
+          "bar_fund_usdt": 0.2053,
+          "bar_cost_usdt": 0.353,
+          "gross_leverage": 0.5955
         }
       ]
     },
     "deadband_and_min_notional_model": {
       "initial_equity_usdt": 4951.0869,
-      "final_equity_usdt": 4925.8912,
-      "net_pnl_usdt": -25.1957,
-      "net_pnl_bps": -50.89,
-      "gross_pnl_usdt": -25.0501,
-      "funding_pnl_usdt": 1.5486,
-      "fee_usdt": -1.3553,
-      "slippage_usdt": -0.3388,
-      "turnover_notional_usdt": 6776.643,
-      "rebalance_count": 19,
-      "deadband_hold_count": 269,
+      "final_equity_usdt": 4901.6263,
+      "net_pnl_usdt": -49.4606,
+      "net_pnl_bps": -99.9,
+      "gross_pnl_usdt": -48.9315,
+      "funding_pnl_usdt": 2.0323,
+      "fee_usdt": -2.0491,
+      "slippage_usdt": -0.5123,
+      "turnover_notional_usdt": 10245.509,
+      "rebalance_count": 30,
+      "deadband_hold_count": 294,
       "min_notional_hold_count": 0,
       "bar_curve": [
         {
@@ -534,21 +558,45 @@
           "bar_fund_usdt": 0.0,
           "bar_cost_usdt": 0.0,
           "gross_leverage": 0.9174
+        },
+        {
+          "bar_open_utc": "2026-12-27T00:00:00Z",
+          "equity_usdt": 4938.1325,
+          "bar_gross_usdt": 11.9787,
+          "bar_fund_usdt": 0.2627,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9174
+        },
+        {
+          "bar_open_utc": "2026-12-27T04:00:00Z",
+          "equity_usdt": 4913.2,
+          "bar_gross_usdt": -24.3821,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.5504,
+          "gross_leverage": 0.8386
+        },
+        {
+          "bar_open_utc": "2026-12-27T08:00:00Z",
+          "equity_usdt": 4901.6263,
+          "bar_gross_usdt": -11.478,
+          "bar_fund_usdt": 0.2211,
+          "bar_cost_usdt": 0.3168,
+          "gross_leverage": 0.5801
         }
       ]
     },
     "real_funding_model": {
       "initial_equity_usdt": 4951.0869,
-      "final_equity_usdt": 4925.9238,
-      "net_pnl_usdt": -25.1631,
-      "net_pnl_bps": -50.82,
-      "gross_pnl_usdt": -25.0496,
-      "funding_pnl_usdt": 1.5806,
-      "fee_usdt": -1.3553,
-      "slippage_usdt": -0.3388,
-      "turnover_notional_usdt": 6776.5845,
-      "rebalance_count": 19,
-      "deadband_hold_count": 269,
+      "final_equity_usdt": 4901.6097,
+      "net_pnl_usdt": -49.4772,
+      "net_pnl_bps": -99.93,
+      "gross_pnl_usdt": -48.9312,
+      "funding_pnl_usdt": 2.0154,
+      "fee_usdt": -2.0491,
+      "slippage_usdt": -0.5123,
+      "turnover_notional_usdt": 10245.4688,
+      "rebalance_count": 30,
+      "deadband_hold_count": 294,
       "min_notional_hold_count": 0,
       "bar_curve": [
         {
@@ -742,21 +790,45 @@
           "bar_fund_usdt": 0.0,
           "bar_cost_usdt": 0.0,
           "gross_leverage": 0.9174
+        },
+        {
+          "bar_open_utc": "2026-12-27T00:00:00Z",
+          "equity_usdt": 4938.1832,
+          "bar_gross_usdt": 11.9788,
+          "bar_fund_usdt": 0.2807,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9174
+        },
+        {
+          "bar_open_utc": "2026-12-27T04:00:00Z",
+          "equity_usdt": 4913.2505,
+          "bar_gross_usdt": -24.3824,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.5504,
+          "gross_leverage": 0.8386
+        },
+        {
+          "bar_open_utc": "2026-12-27T08:00:00Z",
+          "equity_usdt": 4901.6097,
+          "bar_gross_usdt": -11.4781,
+          "bar_fund_usdt": 0.1541,
+          "bar_cost_usdt": 0.3168,
+          "gross_leverage": 0.5801
         }
       ]
     },
     "extra_1bar_latency_model": {
       "initial_equity_usdt": 4951.0869,
-      "final_equity_usdt": 4906.1786,
-      "net_pnl_usdt": -44.9083,
-      "net_pnl_bps": -90.7,
-      "gross_pnl_usdt": -44.7451,
-      "funding_pnl_usdt": 1.6349,
-      "fee_usdt": -1.4384,
-      "slippage_usdt": -0.3596,
-      "turnover_notional_usdt": 7192.23,
-      "rebalance_count": 21,
-      "deadband_hold_count": 267,
+      "final_equity_usdt": 4884.1381,
+      "net_pnl_usdt": -66.9488,
+      "net_pnl_bps": -135.22,
+      "gross_pnl_usdt": -66.8485,
+      "funding_pnl_usdt": 2.194,
+      "fee_usdt": -1.8354,
+      "slippage_usdt": -0.4589,
+      "turnover_notional_usdt": 9177.0377,
+      "rebalance_count": 28,
+      "deadband_hold_count": 296,
       "min_notional_hold_count": 0,
       "bar_curve": [
         {
@@ -950,86 +1022,148 @@
           "bar_fund_usdt": 0.0,
           "bar_cost_usdt": 0.0,
           "gross_leverage": 0.9185
+        },
+        {
+          "bar_open_utc": "2026-12-27T00:00:00Z",
+          "equity_usdt": 4918.4457,
+          "bar_gross_usdt": 11.9872,
+          "bar_fund_usdt": 0.2799,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9185
+        },
+        {
+          "bar_open_utc": "2026-12-27T04:00:00Z",
+          "equity_usdt": 4894.0722,
+          "bar_gross_usdt": -24.3736,
+          "bar_fund_usdt": 0.0,
+          "bar_cost_usdt": 0.0,
+          "gross_leverage": 0.9185
+        },
+        {
+          "bar_open_utc": "2026-12-27T08:00:00Z",
+          "equity_usdt": 4884.1381,
+          "bar_gross_usdt": -9.717,
+          "bar_fund_usdt": 0.2792,
+          "bar_cost_usdt": 0.4962,
+          "gross_leverage": 0.8792
         }
       ]
     }
   },
+  "urgency_maker_to_ioc_ablation": {
+    "baseline_1x_taker_delta": {
+      "matched_chains": 29,
+      "ioc_escalated_chains": 13,
+      "fee_stress_mult": 1.0,
+      "ioc_fee_delta_bps_effective": 3.0,
+      "ioc_half_spread_bps": 1.0,
+      "urgency_trigger_bps": 8.0,
+      "baseline_pure_maker_queue_miss_usdt": -114.8753,
+      "baseline_missed_favorable_usdt": -130.252,
+      "baseline_saved_adverse_usdt": 15.3768,
+      "ioc_policy_net_cost_usdt": -4.4308,
+      "ioc_taker_fee_delta_usdt": -3.4575,
+      "ioc_spread_cost_usdt": -1.1525,
+      "ioc_recovered_favorable_usdt": 119.338,
+      "ioc_lost_adverse_guard_usdt": 4.2836,
+      "net_improvement_vs_baseline_usdt": 110.4444
+    },
+    "stress_1_5x_taker_delta": {
+      "matched_chains": 29,
+      "ioc_escalated_chains": 13,
+      "fee_stress_mult": 1.5,
+      "ioc_fee_delta_bps_effective": 4.5,
+      "ioc_half_spread_bps": 1.0,
+      "urgency_trigger_bps": 8.0,
+      "baseline_pure_maker_queue_miss_usdt": -114.8753,
+      "baseline_missed_favorable_usdt": -130.252,
+      "baseline_saved_adverse_usdt": 15.3768,
+      "ioc_policy_net_cost_usdt": -6.1596,
+      "ioc_taker_fee_delta_usdt": -5.1863,
+      "ioc_spread_cost_usdt": -1.1525,
+      "ioc_recovered_favorable_usdt": 119.338,
+      "ioc_lost_adverse_guard_usdt": 4.2836,
+      "net_improvement_vs_baseline_usdt": 108.7157
+    },
+    "keep_or_revert_decision": "KEEP_URGENCY_IOC",
+    "note": "Counterfactual replay on observed post-cancel bar drift uses ex-post next price; enable live CROSS_IOC only when ex-ante urgency estimate clears taker fee delta + spread."
+  },
   "equity_reconciliation": {
     "start_equity_usdt": 4951.09,
-    "live_overlap_end_equity_usdt": 4630.25,
-    "live_latest_end_equity_usdt": 4622.9,
-    "live_overlap_pnl_usdt": -320.8369,
-    "live_overlap_pnl_bps": -648.01,
-    "live_full_pnl_usdt": -328.1869,
-    "post_cache_tail_pnl_usdt": -7.35,
-    "offline_ideal_pnl_usdt": -67.7539,
-    "offline_ideal_pnl_bps": -136.85,
-    "offline_real_funding_pnl_usdt": -25.1631,
-    "total_live_minus_ideal_drift_usdt": -253.083,
-    "total_live_minus_ideal_drift_bps": -511.17,
-    "five_factor_explained_usdt": -132.9316,
-    "five_factor_explained_bps": -268.49,
+    "live_overlap_end_equity_usdt": 4639.73,
+    "live_latest_end_equity_usdt": 4627.8,
+    "live_overlap_pnl_usdt": -311.3569,
+    "live_overlap_pnl_bps": -628.87,
+    "live_full_pnl_usdt": -323.2869,
+    "post_cache_tail_pnl_usdt": -11.93,
+    "offline_ideal_pnl_usdt": -86.8966,
+    "offline_ideal_pnl_bps": -175.51,
+    "offline_real_funding_pnl_usdt": -49.4772,
+    "total_live_minus_ideal_drift_usdt": -224.4603,
+    "total_live_minus_ideal_drift_bps": -453.36,
+    "five_factor_explained_usdt": -131.318,
+    "five_factor_explained_bps": -265.23,
     "legacy_backfill_pnl_usdt": -184.0569,
-    "residual_position_and_legacy_drift_usdt": -120.1514,
-    "residual_position_and_legacy_drift_bps": -242.68
+    "residual_position_and_legacy_drift_usdt": -93.1423,
+    "residual_position_and_legacy_drift_bps": -188.12
   },
   "five_drift_components": {
     "signal_latency_drift": {
-      "usdt": -61.1542,
-      "bps_of_equity": -123.52,
-      "bps_of_notional": -17.18,
-      "fill_vs_bar_close_usdt": -56.2303,
-      "extra_bar_lag_sensitivity_usdt": -19.6955,
-      "fills_evaluated": 28
+      "usdt": -44.1662,
+      "bps_of_equity": -89.21,
+      "bps_of_notional": -8.83,
+      "fill_vs_bar_close_usdt": -39.6869,
+      "extra_bar_lag_sensitivity_usdt": -17.9173,
+      "fills_evaluated": 44
     },
     "deadband_and_min_notional_drift": {
-      "usdt": 42.5582,
-      "bps_of_equity": 85.96,
-      "bps_of_notional": 11.96,
-      "deadband_holds": 269,
+      "usdt": 37.436,
+      "bps_of_equity": 75.61,
+      "bps_of_notional": 7.49,
+      "deadband_holds": 294,
       "min_notional_holds": 0,
-      "turnover_saved_usdt": 5165.27
+      "turnover_saved_usdt": 5819.43
     },
     "maker_queue_miss_opportunity_cost": {
-      "usdt": -107.232,
-      "bps_of_equity": -216.58,
-      "bps_of_notional": -30.12,
-      "missed_favorable_fill_usdt": -122.6088,
+      "usdt": -114.8753,
+      "bps_of_equity": -232.02,
+      "bps_of_notional": -22.98,
+      "missed_favorable_fill_usdt": -130.252,
       "saved_adverse_selection_usdt": 15.3768,
-      "cancelled_or_rejected_orders": 61,
-      "unique_cancel_replace_chains": 27,
-      "matched_counterfactuals": 27
+      "cancelled_or_rejected_orders": 70,
+      "unique_cancel_replace_chains": 30,
+      "matched_counterfactuals": 29
     },
     "fee_and_slippage_drift": {
-      "usdt": -8.1849,
-      "bps_of_equity": -16.53,
-      "bps_of_notional": -2.3,
-      "live_commission_usdt": -9.879,
-      "live_implementation_shortfall_usdt": -0.0,
-      "modeled_fee_and_slip_usdt": -1.6941,
-      "live_avg_fee_bps": 2.0,
-      "maker_fee_savings_vs_taker_usdt": 10.6796
+      "usdt": -10.3101,
+      "bps_of_equity": -20.82,
+      "bps_of_notional": -2.06,
+      "live_commission_usdt": -13.6866,
+      "live_implementation_shortfall_usdt": 0.8151,
+      "modeled_fee_and_slip_usdt": -2.5614,
+      "live_avg_fee_bps": 2.2572,
+      "maker_fee_savings_vs_taker_usdt": 13.7136
     },
     "funding_settlement_drift": {
-      "usdt": 1.0813,
-      "bps_of_equity": 2.18,
-      "bps_of_notional": 0.3,
+      "usdt": 0.5976,
+      "bps_of_equity": 1.21,
+      "bps_of_notional": 0.12,
       "live_funding_fee_usdt": 2.6299,
-      "modeled_funding_usdt": 1.5486,
-      "real_hist_funding_replay_usdt": 1.5806
+      "modeled_funding_usdt": 2.0323,
+      "real_hist_funding_replay_usdt": 2.0154
     }
   },
   "execution_diagnostics": {
-    "maker_ratio_pct": 100.0,
-    "heartbeat_maker_fills": 7,
+    "maker_ratio_pct": 89.83,
+    "heartbeat_maker_fills": 4,
     "heartbeat_taker_fills": 0,
-    "heartbeat_cancels": 10,
-    "heartbeat_replaces": 10,
-    "heartbeat_adverse_pauses": 2,
-    "heartbeat_mean_is_bps": -1.6422,
+    "heartbeat_cancels": 8,
+    "heartbeat_replaces": 8,
+    "heartbeat_adverse_pauses": 0,
+    "heartbeat_mean_is_bps": -1.12,
     "adverse_pause_vs_queue_miss_tradeoff": "NET_QUEUE_MISS_DRAG",
     "legacy_p574_backfill_drag_usdt": -184.0569,
-    "live_exec_win_rate_pct": 58.82,
+    "live_exec_win_rate_pct": 55.56,
     "aligned_equity_curve_4h": [
       {
         "bar_open_utc": "2026-12-23T00:00:00Z",
@@ -1174,6 +1308,24 @@
         "live_equity_usdt": 4630.25,
         "replay_equity_usdt": 4925.92,
         "gap_usdt": -295.67
+      },
+      {
+        "bar_open_utc": "2026-12-27T00:00:00Z",
+        "live_equity_usdt": 4633.35,
+        "replay_equity_usdt": 4938.18,
+        "gap_usdt": -304.83
+      },
+      {
+        "bar_open_utc": "2026-12-27T04:00:00Z",
+        "live_equity_usdt": 4627.84,
+        "replay_equity_usdt": 4913.25,
+        "gap_usdt": -285.41
+      },
+      {
+        "bar_open_utc": "2026-12-27T08:00:00Z",
+        "live_equity_usdt": 4639.73,
+        "replay_equity_usdt": 4901.61,
+        "gap_usdt": -261.88
       }
     ]
   }

@@ -89,6 +89,8 @@ def test_dd_breaker_persists_across_restart_and_flattens(tmp_path, monkeypatch) 
     monkeypatch.setenv("CRYPTO_TREND_SLEEVE_TESTNET_ENABLED", "true")
     monkeypatch.setenv("CRYPTO_DAILY_DD_COOLDOWN_HOURS", "6.0")
 
+    from datetime import datetime, timezone
+    state_file.write_text(json.dumps({"daily_eq_day": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "daily_eq_peak": 4750.0, "dd_breaker_until_ts": 0.0}), encoding="utf-8")
     bot = _FakeContBot("ETH/USDT", pos=-0.8, price=1500.0, balance_usdt=4750.0, equity_usdt=4600.0)
     mgr = _make_mgr({"ETH/USDT": bot}, 4600.0)
     mgr.step_all(mark_prices={"ETH/USDT": 1500.0})

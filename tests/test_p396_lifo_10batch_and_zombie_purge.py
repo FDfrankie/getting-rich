@@ -10,7 +10,7 @@ import pytest
 def test_p396_ai_tuned_pool_loader_lifo_early_exit() -> None:
     root = Path(__file__).resolve().parents[1]
     src = (root / "worldquant_brain" / "ai_tuned_pool_loader.py").read_text(encoding="utf-8")
-    assert "if _max_grp >= eff_limit and len(pending) >= max(eff_limit * 3, 30):" in src
+    assert "if _max_grp >= eff_limit and len(pending) >= max(eff_limit * 3, 30)" in src
     assert "fresh_tier = (_eff_date_key, max(0, 10000 - bf_idx))" in src
     assert "group_counts[_gkey] = group_counts.get(_gkey, 0) + 1" in src
 

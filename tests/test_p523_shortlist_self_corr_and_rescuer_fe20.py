@@ -6,10 +6,10 @@ from pathlib import Path
 
 def test_p523_near_miss_rescuer_prevents_fe20_nested_turnover_wrapper() -> None:
     from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper
-    from worldquant_brain.near_miss_rescuer import build_near_miss_rescue_variants
+    from worldquant_brain.near_miss_rescuer import build_near_miss_rescue_mutations
 
     wrapped_expr = "ts_target_tvr_decay(group_neutralize(rank(returns), sector), lambda_min=0, lambda_max=1, target_tvr=0.15)"
-    variants = build_near_miss_rescue_variants(
+    variants = build_near_miss_rescue_mutations(
         wrapped_expr,
         sharpe=1.85,
         fitness=1.25,
@@ -30,7 +30,7 @@ def test_p523_near_miss_rescuer_prevents_fe20_nested_turnover_wrapper() -> None:
     assert "tvr_decay10_trunc04" not in by_strat
 
     plain_expr = "group_rank(-ts_delta(close, 5) / adv20, subindustry)"
-    plain_variants = build_near_miss_rescue_variants(
+    plain_variants = build_near_miss_rescue_mutations(
         plain_expr,
         sharpe=1.85,
         fitness=1.25,
@@ -45,9 +45,9 @@ def test_p523_near_miss_rescuer_prevents_fe20_nested_turnover_wrapper() -> None:
 
 
 def test_p523_near_miss_rescuer_check_fail_rotates_distinct_alt_neut() -> None:
-    from worldquant_brain.near_miss_rescuer import build_near_miss_rescue_variants
+    from worldquant_brain.near_miss_rescuer import build_near_miss_rescue_mutations
 
-    variants = build_near_miss_rescue_variants(
+    variants = build_near_miss_rescue_mutations(
         "group_rank(-ts_std_dev(volume / sharesout, 20), subindustry)",
         sharpe=2.1,
         fitness=1.4,

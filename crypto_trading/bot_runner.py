@@ -1088,8 +1088,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 _arrival_mid = float(current_price)
                 _exec_sm = getattr(self, "_maker_exec_sm", None)
                 if _exec_sm is None:
-                    from crypto_trading.maker_execution_engine import MakerFirstExecutionStateMachine
-                    _exec_sm = MakerFirstExecutionStateMachine()
+                    from crypto_trading.maker_execution_engine import MakerExecutionConfig, MakerFirstExecutionStateMachine
+                    _exec_sm = MakerFirstExecutionStateMachine(MakerExecutionConfig(enable_urgency_ioc=True))
                     self._maker_exec_sm = _exec_sm
                 if not isinstance(getattr(self, "_exec_quality_stats", None), dict):
                     self._exec_quality_stats = {
@@ -2232,12 +2232,12 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             _rep_cnt = int(pend.get("replaces_count") or 0)
                             if _elapsed_s >= 30.0 and _rep_cnt < 3 and hasattr(adapter, "fetch_ticker") and hasattr(adapter, "cancel_order"):
                                 try:
-                                    from crypto_trading.maker_execution_engine import MakerFirstExecutionStateMachine, MakerOrderState
+                                    from crypto_trading.maker_execution_engine import MakerExecutionConfig, MakerFirstExecutionStateMachine, MakerOrderState
                                     _tkr_r = adapter.fetch_ticker(self.symbol) or {}
                                     _rb = float(_tkr_r.get("bid") or 0.0)
                                     _ra = float(_tkr_r.get("ask") or 0.0)
                                     if _rb > 0.0 and _ra > 0.0:
-                                        _sm_r = getattr(self, "_maker_exec_sm", None) or MakerFirstExecutionStateMachine()
+                                        _sm_r = getattr(self, "_maker_exec_sm", None) or MakerFirstExecutionStateMachine(MakerExecutionConfig(enable_urgency_ioc=True))
                                         self._maker_exec_sm = _sm_r
                                         _mos = MakerOrderState.from_dict(pend)
                                         _rep_dec = _sm_r.evaluate_reprice(
@@ -2248,7 +2248,42 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                             float(_tkr_r.get("askVolume") or _tkr_r.get("askSize") or 0.0),
                                             tick_size=float(getattr(getattr(self, "instrument_spec", None), "price_tick", 0.0) or 0.0),
                                             elapsed_sec=_elapsed_s,
+                                            urgency_bps=abs(float(pend.get("urgency_bps") or 0.0)),
                                         )
+                                        if _rep_dec.get("action") == "CROSS_IOC":
+                                            _ioc_qty = float(pend.get("amount") or _mos.remaining_qty or 0.0)
+                                            _ioc_side = str(pend.get("side") or "").upper()
+                                            _ioc_px = float(_rep_dec.get("ioc_price") or (_ra if _ioc_side == "BUY" else _rb))
+                                            if _ioc_qty > 0.0 and _ioc_side in ("BUY", "SELL") and _ioc_px > 0.0:
+                                                try:
+                                                    adapter.cancel_order(ex_oid or cid, self.symbol)
+                                                except Exception as _ioc_c_exc:
+                                                    _logger.debug("CROSS_IOC cancel failed for %s: %s", self.symbol, _ioc_c_exc)
+                                                _ioc_tag = f"p590_ioc_{int(time.time() * 1000)}_{hash(self.symbol) & 0xFFFF}"
+                                                _ioc_res = self.order_manager.execute_with_idempotency(
+                                                    client=adapter,
+                                                    symbol=self.symbol,
+                                                    side=_ioc_side,
+                                                    order_type="limit",
+                                                    amount=_ioc_qty,
+                                                    price=_ioc_px,
+                                                    reduce_only=bool(pend.get("reduce_only")),
+                                                    post_only=False,
+                                                    time_in_force="IOC",
+                                                    client_tag=_ioc_tag,
+                                                    arrival_mid=float(_mos.arrival_mid or 0.0),
+                                                )
+                                                if isinstance(getattr(self, "_exec_quality_stats", None), dict):
+                                                    self._exec_quality_stats["ioc_escalations"] = int(self._exec_quality_stats.get("ioc_escalations", 0)) + 1
+                                                if isinstance(_ioc_res, dict) and _ioc_res.get("success"):
+                                                    pend["status"] = "ESCALATED_IOC"
+                                                    pend["exchange_order_id"] = _ioc_res.get("exchange_order_id") or _ioc_res.get("order_id") or pend.get("exchange_order_id")
+                                                    pend["client_order_id"] = _ioc_res.get("client_order_id") or pend.get("client_order_id")
+                                                    pend["limit_price"] = _ioc_px
+                                                    pend["time_in_force"] = "IOC"
+                                                    return True
+                                            pend["status"] = "PAUSED_ADVERSE_SELECTION"
+                                            return True
                                         if _rep_dec.get("action") == "PAUSE_ADVERSE_SELECTION":
                                             pend["status"] = "PAUSED_ADVERSE_SELECTION"
                                             if isinstance(getattr(self, "_exec_quality_stats", None), dict):
@@ -2527,7 +2562,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             _emg_closed = False
             if abs(cur_qty) >= min_qty:
                 close_side = "SELL" if self.position_side == "LONG" else "BUY"
-                _emg_closed = bool(self.execute_order(
+                _emg_res = self.execute_order(
                     close_side,
                     abs(cur_qty),
                     px,
@@ -2535,7 +2570,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     reduce_only=True,
                     prefer_maker=False,
                     skip_no_trade_band=True,
-                ))
+                )
+                _emg_closed = bool(_emg_res) or abs(float(self.position or 0.0)) < min_qty or str(self.position_side or "").upper() == "FLAT"
             if _emg_closed:
                 self._post_exit_cooldown = max(0, int(cfg.emergency_exit_cooldown_bars))
             return dec

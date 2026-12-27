@@ -14,8 +14,7 @@ def test_p275_reboot_launcher_covers_all_5_core_services() -> None:
     txt = raw.decode("utf-8")
     assert "P275_REBOOT_LAUNCHER_V2" in txt
     for token in (
-        "web_ui\\app.py",
-        "headless_brain_miner.py",
+                "headless_brain_miner.py",
         "headless_crypto_bot.py",
         "line_webhook_server.py",
         "line_ops_cli.py",

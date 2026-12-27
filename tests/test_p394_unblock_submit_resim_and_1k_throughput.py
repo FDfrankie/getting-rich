@@ -13,8 +13,8 @@ def test_p394_submit_api_patches_present_and_valid() -> None:
     assert 'os.getenv("BRAIN_SLOT2_MIN_BUFFER", "0" if os.getenv("PYTEST_CURRENT_TEST") else "2")' in src
     assert "_p394_usa_elite_slot2" in src
     assert "P394_OLD_SIM_AUTO_RESIM" in src
-    assert "if (not _admitted_pp) and _aid_p and (_fit_d < _p221_fallback_fit or _sh_d < 1.58):" in src
-    assert "AND COALESCE(q.archived_at, datetime('now')) >= datetime('now', '-6 days')" in src
+    assert "if (not _admitted_pp) and _aid_p and (_fit_d < _p221_fallback_fit or _sh_d < 1.58" in src
+    assert "AND datetime(COALESCE(q.archived_at, datetime('now'))) >= datetime('now', '-6 days')" in src
 
 
 def test_p394_miner_service_throughput_and_startup_flush() -> None:
@@ -27,7 +27,7 @@ def test_p394_miner_service_throughput_and_startup_flush() -> None:
     assert "target_usable_per_day=1000" in src
     assert 'os.getenv("BRAIN_FLUSH_RETRY_SEC", "60.0")' in src
     assert "elif auto_submit:\n        _trigger_async_flush_if_due()" in src
-    assert "AND COALESCE(archived_at, datetime('now')) >= datetime('now', '-6 days')" in src
+    assert "AND datetime(COALESCE(archived_at, datetime('now'))) >= datetime('now', '-6 days')" in src
 
 
 def test_p394_alpha_factory_usa_d0_and_target_1000() -> None:

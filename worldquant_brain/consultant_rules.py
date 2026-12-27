@@ -358,6 +358,22 @@ def get_region_profile(region: str | None) -> RegionProfile:
     return CONSULTANT_REGION_PROFILES["USA"]
 
 
+def get_delay_submission_thresholds(region: str | None, delay: int = 1) -> tuple[float, float]:
+    prof = get_region_profile(region)
+    dly = int(delay if delay is not None else 1)
+    if dly == 0:
+        min_sh = float(getattr(prof, "min_sharpe_d0", 2.69) or 2.69)
+        if prof.region == "CHN":
+            min_sh = max(min_sh, 3.49)
+        else:
+            min_sh = max(min_sh, 2.69)
+        return (round(min_sh, 2), 1.50)
+    min_sh_d1 = float(getattr(prof, "min_sharpe_d1", 1.58) or 1.58)
+    if prof.region == "CHN":
+        min_sh_d1 = max(min_sh_d1, 2.08)
+    return (round(min_sh_d1, 2), 1.00)
+
+
 def parse_enabled_regions(regions_csv: str | None = None) -> tuple[str, ...]:
     _include_gm = os.getenv("BRAIN_INCLUDE_CAMPAIGN_REGIONS", "true").strip().lower() in {"1", "true", "yes"}
     _all_valid = set(CONSULTANT_REGION_PROFILES.keys()) | (set(GRAND_MASTER_REGION_PROFILES.keys()) if _include_gm else set())

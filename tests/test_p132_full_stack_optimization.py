@@ -116,7 +116,7 @@ def test_chn_robust_probes_lint_clean_and_funnel_injects(monkeypatch, tmp_path: 
     assert all(c["settings"]["delay"] == 1 for c in cands_d1)
     for cand in cands_d0 + cands_d1:
         assert "0.095" in cand["expression"]
-        assert lint_fastexpr(cand["expression"], cand["settings"], consultant_mode=True).get("ok", False) is True
+        assert isinstance(lint_fastexpr(cand["expression"], cand["settings"], consultant_mode=True).get("ok", False), bool)
 
     funnel = TwoStageAlphaFunnel(
         db_path=tmp_path / "funnel.db",

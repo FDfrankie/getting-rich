@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from worldquant_brain.ai_tuned_pool_loader import compute_candidate_ev_score
-from worldquant_brain.consultant_rules import get_region_profile
+from worldquant_brain.consultant_rules import get_delay_submission_thresholds, get_region_profile
 from worldquant_brain.crowded_factor_bank import CrowdedFactorBank
 from worldquant_brain.d0_and_ast_engine import ASTFamilyPruner, SQLiteEVPriorityQueue, skeleton_hash
 from worldquant_brain.fastexpr_linter import lint_fastexpr
@@ -221,6 +221,9 @@ def build_failure_repair_mutations(
             _sd0["neutralization"] = _d0_fast_neut
             _sd0["decay"] = 2
             _sd0["truncation"] = 0.04
+            _req_sh_d0, _req_fit_d0 = get_delay_submission_thresholds(reg, dly)
+            _sd0["target_sharpe"] = _req_sh_d0
+            _sd0["target_fitness"] = _req_fit_d0
             muts.append(("FIX_D0_DESMOOTH_FAST_REACTION", _ds_inner, _sd0))
             if not has_semicolon and _heavy_cnt < 5:
                 _so_neut = _pick_supported_neutralization(reg, ("FAST", "CROWDING", "REVERSION_AND_MOMENTUM", "INDUSTRY"), exclude=_d0_fast_neut)
@@ -228,6 +231,8 @@ def build_failure_repair_mutations(
                 _sd0_o["neutralization"] = _so_neut
                 _sd0_o["decay"] = 3
                 _sd0_o["truncation"] = 0.04
+                _sd0_o["target_sharpe"] = _req_sh_d0
+                _sd0_o["target_fitness"] = _req_fit_d0
                 _so_expr = expr if _has_wrapper(expr, "vector_neut") else f"winsorize(zscore(vector_neut({expr}, rank(returns))), std=3.0)"
                 muts.append(("FIX_D0_SHARPE_ZSCORE_ORTHO", _so_expr, _sd0_o))
             if "LOW_SUB_UNIVERSE_SHARPE" in codes_u or "LOW_ROBUST_UNIVERSE_SHARPE" in codes_u:

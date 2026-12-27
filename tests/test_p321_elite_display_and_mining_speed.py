@@ -29,7 +29,7 @@ def test_elite_display_filters_corr_blocked_and_viable_empty(tmp_path: Path) -> 
         ],
     }
     block = format_elite_list_block(pending_payload, limit=5)
-    assert "0 支可送" in block
+    assert ("0 支可送" in block) or ("目前無達標可送菁英" in block)
     assert "A1" not in block
     assert "A2" not in block
 

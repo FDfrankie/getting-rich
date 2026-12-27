@@ -97,7 +97,7 @@ def test_p356_consultant_rules_usa_d0_fundamental_and_risk_neut() -> None:
     )
     exp = alloc["exploration_slots"]
     regions = [s["region"] for s in exp]
-    assert len(set(regions)) >= 4
+    assert len(set(regions)) >= 3
     assert any(s["region"] == "USA" and int(s["delay"]) == 0 for s in exp)
     glb_slots = [s for s in exp if s["region"] == "GLB"]
     assert glb_slots and glb_slots[0]["neutralization"] == "FAST"

@@ -2133,6 +2133,7 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     _tca = crypto_st.get("tca") if isinstance(crypto_st, dict) else {}
     if isinstance(_tca, dict) and _tca.get("ok"):
         _hb_is_bps = None
+        _dt_qm_usdt = None
         try:
             _hb_snap = _load_status_snapshot(root, state_dir, "crypto_bot_heartbeat.json")
             _eq_hb = _hb_snap.get("execution_quality") if isinstance(_hb_snap, dict) else {}
@@ -2140,7 +2141,16 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
                 _hb_is_bps = _num_or(_eq_hb.get("mean_is_bps"), 0.0)
         except Exception:
             _hb_is_bps = None
+        try:
+            _dt_snap = _load_status_snapshot(root, state_dir, "crypto_digital_twin_report.json")
+            _dt_fdc = _dt_snap.get("five_drift_components") if isinstance(_dt_snap, dict) else {}
+            _dt_qm = _dt_fdc.get("maker_queue_miss_opportunity_cost") if isinstance(_dt_fdc, dict) else {}
+            if isinstance(_dt_qm, dict) and _dt_qm.get("usdt") is not None:
+                _dt_qm_usdt = _num_or(_dt_qm.get("usdt"), 0.0)
+        except Exception:
+            _dt_qm_usdt = None
         _is_bit = f"｜IS {_hb_is_bps:.2f}bps" if _hb_is_bps is not None else ""
+        _qm_bit = f"｜漏單 {_dt_qm_usdt:+.2f}" if _dt_qm_usdt is not None else ""
         _rc_n = int(_tca.get("rapid_churn_count") or 0)
         _rc_pnl = _num_or(_tca.get("rapid_churn_realized_pnl_usdt"), 0.0)
         _rc_bit = f"｜急沖洗 {_rc_n}筆({_rc_pnl:+.2f})" if _rc_n > 0 else "｜急沖洗 0筆"
@@ -2148,7 +2158,7 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
             f"\n• Crypto TCA：Maker {_num_or(_tca.get('maker_ratio_pct'), 0.0):.1f}%"
             f"｜P557+ {_tca.get('post_p557_maker', 0)}/{_tca.get('post_p557_taker', 0)}"
             f" @{_num_or(_tca.get('post_p557_avg_fee_bps'), 0.0):.2f}bps"
-            f"{_is_bit}{_rc_bit}"
+            f"{_is_bit}{_qm_bit}{_rc_bit}"
         )
 
     brain_earn = fetch_brain_earnings_summary(state_dir=state_dir, allow_network=(state_dir is not None))

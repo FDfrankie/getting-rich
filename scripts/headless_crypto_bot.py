@@ -584,6 +584,8 @@ def _should_consume_crypto_restart_flag(proc_start_ts: float, flag_paths: list[P
             if req_ts > proc_start_ts:
                 triggered = True
                 fp.unlink(missing_ok=True)
+            else:
+                fp.unlink(missing_ok=True)
         except Exception as _silent_exc:
             _logger.debug("Suppressed %s at headless_crypto_bot.py:541: %s", type(_silent_exc).__name__, _silent_exc)
     return triggered

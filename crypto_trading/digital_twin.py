@@ -1047,6 +1047,138 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def simulate_urgency_maker_to_ioc_replay(
+    live: dict[str, Any],
+    replay: dict[str, Any],
+    *,
+    ioc_fee_delta_bps: float = 3.0,
+    ioc_half_spread_bps: float = 1.0,
+    urgency_trigger_bps: float = 8.0,
+    fee_stress_mult: float = 1.0,
+) -> dict[str, Any]:
+    cancelled_idem = [
+        i for i in (live.get("idempotent_orders") or [])
+        if any(tok in str(i.get("state") or "").upper() for tok in ("CANCEL", "REJECT"))
+    ]
+    filled_by_sym: dict[str, list[tuple[datetime, float]]] = defaultdict(list)
+    for o in live.get("orders") or []:
+        if str(o.get("status") or "").upper() in ("FILLED", "CLOSED", "PARTIALLY_FILLED"):
+            dt = _parse_utc(o.get("dt_utc") or o.get("timestamp"))
+            px = _safe_float(o.get("price"), 0.0)
+            if dt is not None and px > 0.0:
+                filled_by_sym[str(o.get("sym_norm") or _norm_sym(o.get("symbol")))].append((dt, px))
+
+    close_panel: pd.DataFrame | None = replay.get("close_panel")
+    panel_ms_q = (
+        close_panel.index.as_unit("ms").asi8
+        if (isinstance(close_panel, pd.DataFrame) and not close_panel.empty)
+        else np.array([], dtype="int64")
+    )
+
+    unique_cancel_chains: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for ci in cancelled_idem:
+        dt = _parse_utc(ci.get("dt_utc") or ci.get("created_at"))
+        sym = str(ci.get("sym_norm") or _norm_sym(ci.get("symbol")))
+        req_px = _safe_float(ci.get("price"), 0.0)
+        amt = _safe_float(ci.get("amount"), 0.0)
+        side = str(ci.get("side") or "").upper()
+        if dt is None or req_px <= 0.0 or amt <= 0.0:
+            continue
+        bar_dt = dt.replace(hour=(dt.hour // 4) * 4, minute=0, second=0, microsecond=0)
+        chain_key = (sym, side, bar_dt.isoformat())
+        if chain_key not in unique_cancel_chains:
+            unique_cancel_chains[chain_key] = {
+                "first_dt": dt,
+                "last_dt": dt,
+                "sym": sym,
+                "side": side,
+                "first_req_px": req_px,
+                "max_amt": amt,
+                "attempts": 1,
+            }
+        else:
+            ch = unique_cancel_chains[chain_key]
+            ch["last_dt"] = max(ch["last_dt"], dt)
+            ch["max_amt"] = max(ch["max_amt"], amt)
+            ch["attempts"] += 1
+
+    baseline_queue_miss_usdt = 0.0
+    baseline_missed_fav_usdt = 0.0
+    baseline_saved_adv_usdt = 0.0
+    ioc_net_cost_usdt = 0.0
+    ioc_taker_fee_delta_usdt = 0.0
+    ioc_spread_cost_usdt = 0.0
+    ioc_recovered_usdt = 0.0
+    ioc_lost_adverse_guard_usdt = 0.0
+    ioc_escalated_count = 0
+    matched_chains = 0
+    eff_fee_delta = float(ioc_fee_delta_bps) * float(fee_stress_mult)
+
+    for ch in unique_cancel_chains.values():
+        dt = ch["first_dt"]
+        last_dt = ch["last_dt"]
+        sym = ch["sym"]
+        req_px = ch["first_req_px"]
+        amt = ch["max_amt"]
+        side = ch["side"]
+        notional = req_px * amt
+        next_px = 0.0
+        for fdt, fpx in filled_by_sym.get(sym, []):
+            sec_diff = (fdt - last_dt).total_seconds()
+            if 0.0 < sec_diff <= 14400.0:
+                next_px = fpx
+                break
+        if next_px <= 0.0 and len(panel_ms_q) > 0 and isinstance(close_panel, pd.DataFrame) and sym in close_panel.columns:
+            dt_ms = int(dt.timestamp() * 1000)
+            nxt_idx = int(np.searchsorted(panel_ms_q, dt_ms, side="right"))
+            if nxt_idx < len(panel_ms_q):
+                next_px = _safe_float(close_panel.iloc[nxt_idx][sym], 0.0)
+        if next_px <= 0.0:
+            continue
+        matched_chains += 1
+        sgn = 1.0 if side == "BUY" else -1.0
+        opp = sgn * (req_px - next_px) * amt
+        baseline_queue_miss_usdt += opp
+        if opp < 0.0:
+            baseline_missed_fav_usdt += opp
+        else:
+            baseline_saved_adv_usdt += opp
+
+        should_cross = ch["attempts"] >= 2 and abs(opp) / max(notional, 1e-6) * 10000.0 >= float(urgency_trigger_bps)
+        if should_cross:
+            ioc_escalated_count += 1
+            fee_d = notional * (eff_fee_delta / 10000.0)
+            spr_d = notional * (float(ioc_half_spread_bps) / 10000.0)
+            ioc_taker_fee_delta_usdt -= fee_d
+            ioc_spread_cost_usdt -= spr_d
+            ioc_net_cost_usdt += (-fee_d - spr_d)
+            if opp < 0.0:
+                ioc_recovered_usdt += (-opp)
+            else:
+                ioc_lost_adverse_guard_usdt += opp
+        else:
+            ioc_net_cost_usdt += opp
+
+    net_improvement = ioc_net_cost_usdt - baseline_queue_miss_usdt
+    return {
+        "matched_chains": matched_chains,
+        "ioc_escalated_chains": ioc_escalated_count,
+        "fee_stress_mult": float(fee_stress_mult),
+        "ioc_fee_delta_bps_effective": round(eff_fee_delta, 3),
+        "ioc_half_spread_bps": float(ioc_half_spread_bps),
+        "urgency_trigger_bps": float(urgency_trigger_bps),
+        "baseline_pure_maker_queue_miss_usdt": round(baseline_queue_miss_usdt, 4),
+        "baseline_missed_favorable_usdt": round(baseline_missed_fav_usdt, 4),
+        "baseline_saved_adverse_usdt": round(baseline_saved_adv_usdt, 4),
+        "ioc_policy_net_cost_usdt": round(ioc_net_cost_usdt, 4),
+        "ioc_taker_fee_delta_usdt": round(ioc_taker_fee_delta_usdt, 4),
+        "ioc_spread_cost_usdt": round(ioc_spread_cost_usdt, 4),
+        "ioc_recovered_favorable_usdt": round(ioc_recovered_usdt, 4),
+        "ioc_lost_adverse_guard_usdt": round(ioc_lost_adverse_guard_usdt, 4),
+        "net_improvement_vs_baseline_usdt": round(net_improvement, 4),
+    }
+
+
 def build_digital_twin_report(
     *,
     db_path: Path | str | None = None,
@@ -1064,6 +1196,12 @@ def build_digital_twin_report(
         initial_equity_usdt=start_eq,
     )
     drift = decompose_live_vs_replay_drift(live, replay) if replay.get("ok") else {"error": replay.get("error")}
+    ioc_1x = simulate_urgency_maker_to_ioc_replay(live, replay, fee_stress_mult=1.0) if replay.get("ok") else {}
+    ioc_15x = simulate_urgency_maker_to_ioc_replay(live, replay, fee_stress_mult=1.5) if replay.get("ok") else {}
+    keep_ioc = bool(
+        _safe_float(ioc_1x.get("net_improvement_vs_baseline_usdt"), 0.0) > 5.0
+        and _safe_float(ioc_15x.get("net_improvement_vs_baseline_usdt"), 0.0) > 0.0
+    )
 
     replay_clean = {
         k: v
@@ -1071,13 +1209,22 @@ def build_digital_twin_report(
         if k != "close_panel"
     }
     report: dict[str, Any] = {
-        "schema_version": "p587_crypto_digital_twin_v1",
+        "schema_version": "p590_crypto_digital_twin_v2",
         "generated_at_utc": _utc_now_iso(),
         "live_order_entry_approved": False,
         "since_utc": live.get("since_utc"),
         "live_telemetry_summary": live.get("summary"),
         "heartbeat_snapshot": live.get("heartbeat"),
         "causal_offline_replay": replay_clean,
+        "urgency_maker_to_ioc_ablation": {
+            "baseline_1x_taker_delta": ioc_1x,
+            "stress_1_5x_taker_delta": ioc_15x,
+            "keep_or_revert_decision": "KEEP_URGENCY_IOC" if keep_ioc else "HOLD_PURE_MAKER_EX_ANTE_GATED",
+            "note": (
+                "Counterfactual replay on observed post-cancel bar drift uses ex-post next price; "
+                "enable live CROSS_IOC only when ex-ante urgency estimate clears taker fee delta + spread."
+            ),
+        },
         **drift,
     }
     target = Path(out_path) if out_path is not None else (root_dir / "data_persistence" / "crypto_digital_twin_report.json")

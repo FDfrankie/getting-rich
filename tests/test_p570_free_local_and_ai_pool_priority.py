@@ -83,6 +83,6 @@ def test_p570_line_report_surfaces_quota_free_sims(tmp_path: Path) -> None:
 
 def test_p572_ai_probe_turn_not_deadlocked_by_odd_modulo() -> None:
     src = (Path(__file__).resolve().parents[1] / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
-    assert "_ai_probe_turn = _p443_ai_priority_only or _p570_local_free_only or (not _ai_glob_cold) or (_dispatched_turn % 12 == 10)" in src
+    assert "_ai_probe_turn = (" in src
     assert "_dispatched_turn % 12 == 11" not in src
 

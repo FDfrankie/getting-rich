@@ -18,7 +18,7 @@ def test_p65_headless_and_bot_runner_default_to_fib_condprob_3m():
 
 def test_p65_default_symbols_exclude_failing_eth_3m():
     msr = (ROOT / "crypto_trading" / "multi_symbol_runner.py").read_text(encoding="utf-8")
-    assert 'DEFAULT_CRYPTO_SYMBOLS: tuple[str, ...] = ("BTC/USDT", "SOL/USDT")' in msr
+    assert 'DEFAULT_CRYPTO_SYMBOLS: tuple[str, ...] = ("ETH/USDT", "XRP/USDT")' in msr
 
 
 def test_p65_bot_runner_uses_atr_pct_and_wires_fib_ambush_limits():

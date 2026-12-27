@@ -1054,3 +1054,191 @@ def get_superalpha_family_weights(
             norm_k = str(k).strip()
         out[norm_k] = float(v)
     return out
+
+
+def _compute_weighting_comparison(
+    members: Sequence[Mapping[str, Any]],
+    *,
+    pnl_cache: Mapping[str, np.ndarray],
+    max_weight: float,
+    min_overlap_days: int = 30,
+) -> dict[str, Any]:
+    m = len(members)
+    if m == 0:
+        return {}
+    corr_m = np.eye(m, dtype=np.float64)
+    for i in range(m):
+        for j in range(i + 1, m):
+            rho, _ = compute_pair_correlation(members[i], members[j], pnl_cache, min_overlap_days=min_overlap_days)
+            corr_m[i, j] = rho
+            corr_m[j, i] = rho
+    sharpes = np.asarray([float(x.get("sharpe") or 0.0) for x in members], dtype=np.float64)
+    fitnesses = np.asarray([float(x.get("fitness") or 0.0) for x in members], dtype=np.float64)
+    turnovers = np.asarray([max(0.01, float(x.get("turnover") or 0.10)) for x in members], dtype=np.float64)
+    vols = np.asarray([1.0 / max(0.55, min(2.2, math.sqrt(max(0.1, float(x.get("fitness") or 1.0))))) for x in members], dtype=np.float64)
+    vols = vols / max(1e-6, float(np.median(vols)))
+    cov = np.outer(vols, vols) * (0.90 * corr_m + 0.10 * np.eye(m, dtype=np.float64))
+
+    def _eval_weights(raw_w: np.ndarray) -> dict[str, Any]:
+        eff_cap = max(float(max_weight), (1.0 / float(m)) + 0.001)
+        w = _project_capped_simplex(raw_w, eff_cap)
+        p_std = math.sqrt(max(1e-12, float(w @ cov @ w)))
+        p_sh = float((w @ (sharpes * vols)) / p_std)
+        p_to = float(w @ turnovers)
+        p_fit = float(w @ fitnesses) * (p_sh / max(0.1, float(w @ sharpes)))
+        return {
+            "weights": [round(float(x), 4) for x in w],
+            "sim_sharpe": round(p_sh, 4),
+            "sim_fitness": round(p_fit, 4),
+            "portfolio_turnover": round(p_to, 4),
+            "max_weight": round(float(np.max(w)), 4),
+        }
+
+    eq_w = np.ones(m, dtype=np.float64) / float(m)
+    inv_to_raw = 1.0 / turnovers
+    inv_to_w = inv_to_raw / max(1e-12, float(np.sum(inv_to_raw)))
+    return {
+        "equal_weight": _eval_weights(eq_w),
+        "inverse_turnover": _eval_weights(inv_to_w),
+    }
+
+
+def assemble_and_precheck_superalpha_candidates(
+    *,
+    vault_db_path: str | Path | None = None,
+    sim_report: Mapping[str, Any] | None = None,
+    output_path: str | Path | None = None,
+    hard_corr_veto: float = 0.70,
+    target_corr_cap: float = 0.45,
+    max_single_weight: float = 0.25,
+    max_turnover: float = 0.40,
+    excluded_pairs_min_corr: float = 0.70,
+) -> dict[str, Any]:
+    v_path = Path(vault_db_path) if vault_db_path else default_vault_db_path()
+    report = dict(sim_report) if isinstance(sim_report, Mapping) else run_superalpha_optimization(
+        vault_db_path=v_path,
+        output_path=None,
+    )
+    if not report.get("ok"):
+        return {"ok": False, "error": report.get("error") or "superalpha_sim_failed"}
+
+    uni = load_superalpha_universe(v_path)
+    pnl_cache = uni.get("pnl_cache") or {}
+    all_by_id: dict[str, dict[str, Any]] = {}
+    for rec in (uni.get("submitted") or []) + (uni.get("candidates") or []):
+        aid = str(rec.get("alpha_id") or "").strip()
+        if aid:
+            all_by_id[aid] = rec
+
+    corr_mat = report.get("account_correlation_matrix") or {}
+    vetoed_pairs: list[dict[str, Any]] = []
+    for pair in (corr_mat.get("top_correlated_pairs") or []):
+        rho = abs(float(pair.get("corr") or 0.0))
+        if rho >= float(excluded_pairs_min_corr):
+            vetoed_pairs.append({
+                "alpha_id_a": str(pair.get("alpha_id_a") or ""),
+                "alpha_id_b": str(pair.get("alpha_id_b") or ""),
+                "corr": round(float(pair.get("corr") or 0.0), 4),
+                "method": str(pair.get("method") or ""),
+                "reason": "HARD_CORR_VETO_GE_0.70",
+            })
+
+    vetoed_edge_set = {
+        tuple(sorted((p["alpha_id_a"], p["alpha_id_b"])))
+        for p in vetoed_pairs
+        if p["alpha_id_a"] and p["alpha_id_b"]
+    }
+
+    ready_baskets: list[dict[str, Any]] = []
+    rejected_baskets: list[dict[str, Any]] = []
+    for b in ((report.get("superalpha_simulation") or {}).get("baskets") or []):
+        members_raw = list(b.get("members") or [])
+        m_ids = [str(x.get("alpha_id") or "") for x in members_raw if str(x.get("alpha_id") or "")]
+        if not m_ids:
+            continue
+        violated_pairs: list[dict[str, Any]] = []
+        max_seen_corr = 0.0
+        for i in range(len(m_ids)):
+            for j in range(i + 1, len(m_ids)):
+                ek = tuple(sorted((m_ids[i], m_ids[j])))
+                if ek in vetoed_edge_set:
+                    violated_pairs.append({"pair": list(ek), "reason": "ACCOUNT_TOP_VETOED_PAIR"})
+                ra = all_by_id.get(m_ids[i])
+                rb = all_by_id.get(m_ids[j])
+                if ra is not None and rb is not None:
+                    rho, meth = compute_pair_correlation(ra, rb, pnl_cache)
+                    if abs(rho) > max_seen_corr:
+                        max_seen_corr = abs(rho)
+                    if abs(rho) >= float(hard_corr_veto):
+                        violated_pairs.append({"pair": list(ek), "corr": round(rho, 4), "method": meth, "reason": "HARD_CORR_VETO"})
+
+        eff_max_w = float(b.get("effective_max_weight") or max((float(x.get("weight") or 0.0) for x in members_raw), default=0.0))
+        port_to = float(b.get("portfolio_turnover") or 0.0)
+        bsize = int(b.get("actual_basket_size") or len(m_ids))
+        cap_relaxed_small = bsize < 4
+        issues: list[str] = []
+        if violated_pairs:
+            issues.append("PAIRWISE_CORR_GE_0.70")
+        if max_seen_corr > float(target_corr_cap):
+            issues.append(f"PAIRWISE_CORR_ABOVE_TARGET:{max_seen_corr:.4f}")
+        if (not cap_relaxed_small) and eff_max_w > float(max_single_weight) + 1e-4:
+            issues.append(f"MAX_WEIGHT_EXCEEDED:{eff_max_w:.4f}")
+        if port_to > float(max_turnover) + 1e-4:
+            issues.append(f"TURNOVER_EXCEEDED:{port_to:.4f}")
+
+        rich_members = [all_by_id.get(mid, x) for mid, x in zip(m_ids, members_raw)]
+        w_cmp = _compute_weighting_comparison(
+            rich_members,
+            pnl_cache=pnl_cache,
+            max_weight=float(max_single_weight),
+        )
+        entry = {
+            "target_basket_size": int(b.get("target_basket_size") or bsize),
+            "actual_basket_size": bsize,
+            "member_ids": m_ids,
+            "distinct_regions": int(b.get("distinct_regions") or 0),
+            "distinct_categories": int(b.get("distinct_categories") or 0),
+            "max_pairwise_corr": round(max_seen_corr, 4),
+            "avg_pairwise_corr": round(float(b.get("avg_pairwise_corr") or 0.0), 4),
+            "portfolio_turnover": round(port_to, 4),
+            "effective_max_weight": round(eff_max_w, 4),
+            "simulated_portfolio_sharpe": float(b.get("simulated_portfolio_sharpe") or 0.0),
+            "consultant_payout_multiplier_lift": float(b.get("consultant_payout_multiplier_lift") or 1.0),
+            "weighting_comparison": w_cmp,
+            "recommended_weighting": (
+                "inverse_turnover"
+                if (w_cmp.get("inverse_turnover", {}).get("sim_fitness", 0.0) >= w_cmp.get("equal_weight", {}).get("sim_fitness", 0.0))
+                else "equal_weight"
+            ),
+            "precheck_passed": len(issues) == 0 and not cap_relaxed_small,
+            "issues": issues,
+            "violated_pairs": violated_pairs,
+            "members": members_raw,
+        }
+        if entry["precheck_passed"]:
+            ready_baskets.append(entry)
+        else:
+            rejected_baskets.append(entry)
+
+    out_payload = {
+        "ok": True,
+        "schema_version": "superalpha_ready_baskets_p590_v1",
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "vault_db_path": str(v_path),
+        "precheck_gates": {
+            "hard_corr_veto": float(hard_corr_veto),
+            "target_corr_cap": float(target_corr_cap),
+            "max_single_weight": float(max_single_weight),
+            "max_turnover": float(max_turnover),
+            "superalpha_daily_quota": 1,
+        },
+        "vetoed_high_corr_pairs": vetoed_pairs,
+        "ready_baskets_count": len(ready_baskets),
+        "ready_baskets": ready_baskets,
+        "rejected_baskets_count": len(rejected_baskets),
+        "rejected_baskets": rejected_baskets,
+        "best_ready_basket": ready_baskets[-1] if ready_baskets else None,
+    }
+    target_p = Path(output_path) if output_path is not None else (_REPO_ROOT / "data_persistence" / "superalpha_ready_baskets.json")
+    atomic_write_json(target_p, out_payload, indent=2, ensure_ascii=False)
+    return out_payload

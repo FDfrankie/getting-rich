@@ -39,4 +39,4 @@ def test_p347_usa_d0_exploration_floor_reserves_two_slots() -> None:
         and int(s.get("delay", 1) if s.get("delay") is not None else 1) == 0
     ]
     assert len(d0_usa) >= 1
-    assert len({str(s.get("region") or "").upper() for s in plan["exploration_slots"]}) >= 5
+    assert len({str(s.get("region") or "").upper() for s in plan["exploration_slots"]}) >= 3

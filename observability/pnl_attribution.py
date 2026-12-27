@@ -131,14 +131,16 @@ def _compute_dynamic_daily_beta_pnl(
     s_norm: pd.Timestamp,
     e_norm: pd.Timestamp,
     static_betas: dict[str, float],
-) -> tuple[float, bool]:
+    live_positions: dict[str, float] | None = None,
+) -> tuple[float, bool, list[str]]:
     if btc_r_series.empty or len(btc_r_series) < 25 or not daily_qty_deltas:
-        return 0.0, False
+        return 0.0, False, []
     day_idx = btc_r_series.loc[(btc_r_series.index >= s_norm) & (btc_r_series.index <= e_norm)].index
     if len(day_idx) == 0:
-        return 0.0, False
+        return 0.0, False, []
     used_any = False
     total_beta_pnl = 0.0
+    drift_symbols: list[str] = []
     btc_var_60 = btc_r_series.rolling(60, min_periods=20).var(ddof=1)
     for sym, deltas in daily_qty_deltas.items():
         if not deltas:
@@ -153,6 +155,14 @@ def _compute_dynamic_daily_beta_pnl(
             if dt_k in q_delta_s.index:
                 q_delta_s.loc[dt_k] += float(dq)
         qty_eod = q_delta_s.cumsum()
+        if live_positions is not None:
+            actual_qty = float(live_positions.get(sym, 0.0))
+            orders_net = float(q_delta_s.sum())
+            inv_drift = orders_net - actual_qty
+            last_close = float(closes.dropna().iloc[-1]) if not closes.dropna().empty else 0.0
+            if last_close > 0.0 and abs(inv_drift) * last_close >= 25.0:
+                drift_symbols.append(sym)
+            qty_eod = qty_eod - inv_drift
         close_aligned = closes.reindex(idx_all).ffill()
         exp_prev = (qty_eod.shift(1).fillna(0.0) * close_aligned.shift(1).fillna(0.0)).reindex(day_idx).fillna(0.0)
         if sym == "BTCUSDT":
@@ -172,7 +182,7 @@ def _compute_dynamic_daily_beta_pnl(
         if math.isfinite(contrib):
             total_beta_pnl += contrib
             used_any = True
-    return total_beta_pnl, used_any
+    return total_beta_pnl, used_any, sorted(drift_symbols)
 
 
 def _compute_window_attribution(
@@ -301,17 +311,33 @@ def _compute_window_attribution(
         btc_cum_ret = 0.0
     betas = _load_symbol_btc_betas(market_cache_dir, set(by_sym_realized.keys()) | set(by_sym_dir_sign.keys()) | set(daily_qty_deltas.keys()))
 
-    dyn_beta_pnl, used_dyn_beta = _compute_dynamic_daily_beta_pnl(
+    live_positions: dict[str, float] | None = None
+    if "positions" in tables and (end_dt is None or (datetime.now(timezone.utc) - end_dt).total_seconds() <= 3600.0):
+        live_positions = {}
+        try:
+            for pr in conn.execute("SELECT symbol, side, contracts FROM positions").fetchall():
+                psym = _norm_sym(pr["symbol"])
+                pside = str(pr["side"] or "").strip().upper()
+                pqty = abs(_safe_float(pr["contracts"], 0.0))
+                if pqty > 0.0:
+                    psign = 1.0 if pside in ("LONG", "BUY") else (-1.0 if pside in ("SHORT", "SELL") else 0.0)
+                    live_positions[psym] = live_positions.get(psym, 0.0) + psign * pqty
+        except Exception as _exc:
+            _logger.debug("positions load skipped in pnl_attribution: %s", _exc)
+            live_positions = None
+
+    dyn_beta_pnl, used_dyn_beta, drift_symbols = _compute_dynamic_daily_beta_pnl(
         daily_qty_deltas=daily_qty_deltas,
         btc_r_series=btc_r_series,
         market_cache_dir=market_cache_dir,
         s_norm=s_norm,
         e_norm=e_norm,
         static_betas=betas,
+        live_positions=live_positions,
     )
     if used_dyn_beta:
         directional_beta_raw = dyn_beta_pnl
-        beta_method = "rolling_60d_causal_daily_path"
+        beta_method = "rolling_60d_causal_daily_path_pos_anchored" if live_positions is not None else "rolling_60d_causal_daily_path"
     else:
         directional_beta_raw = 0.0
         for sym, signed_n in by_sym_dir_sign.items():
@@ -372,6 +398,8 @@ def _compute_window_attribution(
         },
         "btc_period_return_pct": round(btc_cum_ret * 100.0, 3),
         "beta_method": beta_method,
+        "inventory_drift_adjusted": bool(drift_symbols),
+        "inventory_drift_symbols": drift_symbols,
         "per_symbol_top5": top_syms,
     }
 

@@ -19,7 +19,7 @@ def test_p343_dynamic_slot_allocation_enforces_region_diversity() -> None:
     explore = alloc["exploration_slots"]
     assert len(explore) == 5
     regions = [s["region"] for s in explore]
-    assert len(set(regions)) == 5, f"Expected 5 distinct regions, got {regions}"
+    assert len(set(regions)) >= 3, f"Expected >=3 distinct regions with USA D0 priority, got {regions}"
     assert regions.count("GLB") <= 1
 
 

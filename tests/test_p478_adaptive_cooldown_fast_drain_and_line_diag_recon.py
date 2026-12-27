@@ -11,7 +11,7 @@ def test_p478_miner_service_preserves_adaptive_cooled_regions_during_fast_drain(
     src = Path("worldquant_brain/miner_service.py").read_text(encoding="utf-8")
     assert "_adaptive_cooled_regs: list[str] = []" in src
     assert "_eff_ai_excl = list(dict.fromkeys(list(_adaptive_cooled_regs) + list(_cold_ai_regs)))" in src
-    assert "if (not _ai_tuned_b) and _eff_ai_excl:" in src
+    assert "exclude_regions=_eff_ai_excl" in src
     assert "exclude_regions=_fb_excl" in src
 
 

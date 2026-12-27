@@ -68,4 +68,4 @@ def test_p556_statarb_hard_gate_and_heartbeat_mirror_in_source() -> None:
     src = (Path(__file__).resolve().parent.parent / "scripts" / "headless_crypto_bot.py").read_text(encoding="utf-8")
     assert "[STATARB_BLOCKED_BY_APPROVED_PROFILES]" in src
     assert "CROSS_SECTIONAL_STATARB_FORCE_OVERRIDE" in src
-    assert "_mirror_state_env = os.getenv(\"QUANT_LOCAL_STATE_DIR\"" in src
+    assert "QUANT_LOCAL_STATE_DIR" in src

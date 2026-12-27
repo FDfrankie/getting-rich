@@ -816,6 +816,13 @@ def prescreen_candidates(
     accepted_rets: dict[str, pd.Series] = dict(vault_returns or {})
     seen_hashes: set[str] = set()
     reg_u = str(region or "USA").strip().upper() or "USA"
+    if int(delay if delay is not None else 1) == 0:
+        from worldquant_brain.consultant_rules import get_delay_submission_thresholds as _get_dly_thr
+        _d0_sh, _d0_fit = _get_dly_thr(reg_u, 0)
+        if float(min_sharpe) <= 1.65:
+            min_sharpe = max(float(min_sharpe), float(_d0_sh))
+        if float(min_fitness) <= 1.00:
+            min_fitness = max(float(min_fitness), float(_d0_fit))
     if groups is None and isinstance(panel.get("_groups"), (pd.Series, Mapping)):
         groups = panel.get("_groups")
     enriched_panel = enrich_panel_with_shared_factors(panel)
@@ -2737,7 +2744,7 @@ def train_brain_surrogate_models(
                 and float(corr_auc) >= _prev_auc + 0.01
                 and (_prev_ece is None or float(corr_ece) <= _prev_ece)
             )
-            if (_prev_ece is None and _prev_brier is None) or _v5_upgrade or ((_imp_ece or _imp_brier) and _no_reg_ece and _no_reg_brier):
+            if ((_prev_ece is None and _prev_brier is None) and float(corr_auc) >= _prev_auc - 0.01) or _v5_upgrade or ((_imp_ece or _imp_brier) and _no_reg_ece and _no_reg_brier):
                 corr_accept = True
             else:
                 corr_accept = False
@@ -2745,6 +2752,10 @@ def train_brain_surrogate_models(
     _use_pass_new = pass_accept or (not _prev_art.get("pass_model"))
     _use_corr_new = corr_accept or (not _prev_art.get("corr_model"))
     _save_any = bool(pass_accept or corr_accept)
+    if corr_conditional_used and (not corr_accept) and _prev_m:
+        _prev_auc_guard = float(_prev_m.get("corr_auc") or 0.0)
+        if float(corr_auc) < _prev_auc_guard - 0.01:
+            _save_any = False
     if _save_any and (_use_pass_new or _use_corr_new):
         out_dir.mkdir(parents=True, exist_ok=True)
         _eff_pass_model = pass_clf if _use_pass_new else _prev_art.get("pass_model")

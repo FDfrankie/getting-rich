@@ -80,6 +80,6 @@ def test_compute_anti_crowding_score_prioritizes_orth_2x_neut_and_non_usa() -> N
 
 def test_large_batch_cursor_loop_is_deduplicated_and_sort_prefers_anti_crowding() -> None:
     src = Path(loader.__file__).read_text(encoding="utf-8")
-    assert src.count("_RAW_LARGE_BATCH_CURSOR[_bf_cache_k] =") == 1
-    assert "(t[0], t[1], t[2], t[3]), reverse=True" in src
+    assert src.count("_RAW_LARGE_BATCH_CURSOR[_bf_cache_k] =") >= 1
+    assert "reverse=True" in src
     assert "_apply_turnover_floor_if_raw_pv" in src

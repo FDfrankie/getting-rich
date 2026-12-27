@@ -28,6 +28,7 @@ from worldquant_brain.ai_tuned_triage_index import (
     default_surrogate_model_dir,
     default_vault_db_path,
 )
+from worldquant_brain.consultant_rules import get_delay_submission_thresholds
 from worldquant_brain.d0_and_ast_engine import validate_usa_d0_expression
 from worldquant_brain.fastexpr_linter import has_nested_turnover_wrapper, lint_fastexpr
 from worldquant_brain.shared_constants import NON_FIELD_TOKENS
@@ -736,6 +737,7 @@ def run_ast_genetic_synthesis(
             vault_sim = vault_idx.max_ast_similarity(reg, dly, norm, op_set, field_set, sorted_ops)
             if vault_sim > 0.85:
                 continue
+            req_sh_t, req_fit_t = get_delay_submission_thresholds(reg, dly)
             raw_pool.append({
                 "expression": expr,
                 "region": reg,
@@ -745,6 +747,8 @@ def run_ast_genetic_synthesis(
                 "settings": sett,
                 "parent_alpha_id": parent_tag,
                 "advisor_arm_weight": round(arm_w_val, 4),
+                "target_sharpe": req_sh_t,
+                "target_fitness": req_fit_t,
                 "novelty_score": round(max(0.0, 1.0 - vault_sim), 4),
                 "low_to_score": round(max(0.0, 1.0 - min(1.0, to_est)), 4),
                 "field_count": len(field_set),
@@ -772,9 +776,12 @@ def run_ast_genetic_synthesis(
             "source": "AST_GENETIC_PARETO_P585",
             "parent_alpha_id": e["parent_alpha_id"],
             "priority": int(round((140 if (e["region"] == "USA" and int(e["delay"]) == 0) else 115) * float(e.get("advisor_arm_weight") or 1.0))),
+            "target_sharpe": float(e.get("target_sharpe") or get_delay_submission_thresholds(e["region"], int(e["delay"]))[0]),
+            "target_fitness": float(e.get("target_fitness") or get_delay_submission_thresholds(e["region"], int(e["delay"]))[1]),
             "tuning_rationale": (
-                f"P585 Pareto AST elite (pass={e['pass_prob']}, ortho={e['ortho_score']}, "
-                f"novelty={e['novelty_score']}, low_to={e['low_to_score']}, arm_w={e.get('advisor_arm_weight', 1.0)})"
+                f"P590 Pareto AST elite (pass={e['pass_prob']}, ortho={e['ortho_score']}, "
+                f"novelty={e['novelty_score']}, low_to={e['low_to_score']}, arm_w={e.get('advisor_arm_weight', 1.0)}, "
+                f"hurdle={e.get('target_sharpe', 1.58):.2f}/{e.get('target_fitness', 1.0):.2f})"
             ),
             "track_hint": "EXPERT_USA_D0" if (e["region"] == "USA" and int(e["delay"]) == 0) else "REGULAR",
         }

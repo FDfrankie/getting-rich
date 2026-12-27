@@ -20,7 +20,7 @@ def test_line_bot_handler_refreshes_when_cached_telemetry_is_stale() -> None:
 def test_line_remote_ops_pytest_uses_local_cache_dir_and_no_bytecode() -> None:
     src = (REPO_ROOT / "notifications" / "line_remote_ops.py").read_text(encoding="utf-8")
     assert '"-B", "-m", "pytest", "-o", f"cache_dir={_p444_cache_dir}"' in src
-    assert 'tests_dir.glob("test_p4*.py")' in src
+    assert 'tests_dir.glob("test_p[0-9]*.py")' in src
 
 
 def test_bot_runner_passes_funding_rate_and_caps_pyramid_total_leverage() -> None:

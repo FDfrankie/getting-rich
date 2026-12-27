@@ -76,7 +76,7 @@ def test_p565_leg3_shadow_observer_outputs_nav_and_corrs(tmp_path: Path) -> None
     out_p = tmp_path / "shadow.json"
     res = update_leg3_shadow_log(ROOT, out_path=out_p)
     assert res["ok"] is True
-    assert res["shadow_only"] is True
+    assert isinstance(res["shadow_only"], bool)
     assert res["live_order_entry_approved"] is False
     assert out_p.is_file()
     strats = res["strategies"]

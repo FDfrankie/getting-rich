@@ -18,8 +18,8 @@ def test_heavy_regions_including_ind_and_gbr_get_300s_quick_timeout(monkeypatch)
 
 def test_miner_timeout_backoff_uses_tighter_4_to_6_cap() -> None:
     src = Path("worldquant_brain/miner_service.py").read_text(encoding="utf-8")
-    assert '_timeout_backoff["remaining"] = 4' in src
-    assert 'max(4, min(6, eff_batch))' in src
+    assert '_timeout_backoff["remaining"] = 2' in src
+    assert 'max(6, min(8, eff_batch))' in src
 
 
 def test_post_mortem_repair_prefilters_fe04_fe19_fe22_parents() -> None:

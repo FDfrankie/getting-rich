@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from worldquant_brain.consultant_rules import get_delay_submission_thresholds
 
 _TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?|[(),=+\-*/<>^]")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -532,11 +533,16 @@ def _select_greedy_basket(
     exclude_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     excl = exclude_ids or set()
+    def _item_passes_floor(it: Dict[str, Any]) -> bool:
+        sett = it.get("settings") if isinstance(it.get("settings"), dict) else {}
+        dly_i = int(it.get("delay") if it.get("delay") is not None else (sett.get("delay") if sett.get("delay") is not None else 1))
+        reg_i = str(it.get("region") or sett.get("region") or "USA").upper()
+        req_sh, req_fit = (get_delay_submission_thresholds(reg_i, dly_i) if dly_i == 0 else (min_sharpe, min_fitness))
+        return float(it.get("sharpe") or 0.0) >= max(min_sharpe, req_sh) and float(it.get("fitness") or 0.0) >= max(min_fitness, req_fit)
     filtered = [
         it for it in pool
         if str(it.get("alpha_id") or "") not in excl
-        and float(it.get("sharpe") or 0.0) >= min_sharpe
-        and float(it.get("fitness") or 0.0) >= min_fitness
+        and _item_passes_floor(it)
         and float(it.get("turnover") or 0.0) <= max_turnover
         and str(it.get("expression") or "").strip()
     ]

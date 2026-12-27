@@ -17,6 +17,10 @@ class MakerExecutionConfig:
     maker_fee_bps: float = 2.0
     taker_fee_bps: float = 5.0
     microprice_lean_threshold: float = 0.25
+    enable_urgency_ioc: bool = False
+    ioc_urgency_bps_threshold: float = 8.0
+    ioc_fee_delta_bps: float = 3.0
+    ioc_max_spread_bps: float = 6.0
 
 
 @dataclass
@@ -180,6 +184,7 @@ class MakerFirstExecutionStateMachine:
         self.replaces: int = 0
         self.is_bps_samples: list[float] = []
         self.adverse_pauses: int = 0
+        self.ioc_escalations: int = 0
 
     def start_order(
         self,
@@ -226,6 +231,19 @@ class MakerFirstExecutionStateMachine:
             metadata={"spread_bps": px_info["spread_bps"], "imbalance": px_info["imbalance"]},
         )
 
+    def _should_escalate_ioc(self, urgency_bps: float, spread_bps: float) -> bool:
+        if not bool(self.cfg.enable_urgency_ioc):
+            return False
+        u = float(urgency_bps or 0.0)
+        sp = max(0.0, float(spread_bps or 0.0))
+        if not math.isfinite(u) or not math.isfinite(sp):
+            return False
+        if u < float(self.cfg.ioc_urgency_bps_threshold):
+            return False
+        if sp > float(self.cfg.ioc_max_spread_bps):
+            return False
+        return u > (float(self.cfg.ioc_fee_delta_bps) + sp)
+
     def evaluate_reprice(
         self,
         state: MakerOrderState,
@@ -235,6 +253,7 @@ class MakerFirstExecutionStateMachine:
         ask_sz: float = 0.0,
         tick_size: float = 0.0,
         elapsed_sec: float = 0.0,
+        urgency_bps: float = 0.0,
     ) -> dict[str, Any]:
         if state.status in ("FILLED", "CANCELLED", "EXPIRED") or state.remaining_qty <= 1e-12:
             return {"action": "NO_OP", "status": state.status, "remaining_qty": state.remaining_qty}
@@ -250,6 +269,7 @@ class MakerFirstExecutionStateMachine:
             lean_threshold=self.cfg.microprice_lean_threshold,
         )
         cur_mid = px_info["mid"]
+        spread_bps = float(px_info.get("spread_bps") or 0.0)
         arr_mid = state.arrival_mid if state.arrival_mid > 0.0 else cur_mid
         if arr_mid > 0.0 and cur_mid > 0.0:
             sign = 1.0 if state.side == "BUY" else -1.0
@@ -257,7 +277,22 @@ class MakerFirstExecutionStateMachine:
         else:
             adverse_move_bps = 0.0
 
+        ioc_price = float(ask if state.side == "BUY" else bid)
         if adverse_move_bps >= float(self.cfg.adverse_selection_bps):
+            if self._should_escalate_ioc(urgency_bps, spread_bps) and ioc_price > 0.0:
+                state.status = "ESCALATED_IOC"
+                self.ioc_escalations += 1
+                return {
+                    "action": "CROSS_IOC",
+                    "reason": "ADVERSE_URGENCY_IOC",
+                    "ioc_price": ioc_price,
+                    "urgency_bps": round(float(urgency_bps), 4),
+                    "spread_bps": round(spread_bps, 4),
+                    "adverse_move_bps": round(float(adverse_move_bps), 4),
+                    "current_mid": cur_mid,
+                    "arrival_mid": arr_mid,
+                    "remaining_qty": state.remaining_qty,
+                }
             state.status = "PAUSED_ADVERSE_SELECTION"
             self.adverse_pauses += 1
             return {
@@ -303,6 +338,19 @@ class MakerFirstExecutionStateMachine:
             }
 
         if ttl_exhausted and state.replaces_count >= int(self.cfg.max_replaces):
+            if self._should_escalate_ioc(urgency_bps, spread_bps) and ioc_price > 0.0:
+                state.status = "ESCALATED_IOC"
+                self.ioc_escalations += 1
+                return {
+                    "action": "CROSS_IOC",
+                    "reason": "TTL_EXHAUSTED_URGENCY_IOC",
+                    "ioc_price": ioc_price,
+                    "urgency_bps": round(float(urgency_bps), 4),
+                    "spread_bps": round(spread_bps, 4),
+                    "remaining_qty": state.remaining_qty,
+                    "replaces_count": state.replaces_count,
+                    "elapsed_sec": round(float(elapsed_sec), 2),
+                }
             state.status = "EXPIRED"
             state.cancels_count += 1
             self.cancels += 1
@@ -378,6 +426,7 @@ class MakerFirstExecutionStateMachine:
             "replaces_count": int(self.replaces),
             "cancel_replace_rate": round(float(cancel_replace_rate), 4),
             "adverse_selection_pauses": int(self.adverse_pauses),
+            "ioc_escalations": int(self.ioc_escalations),
         }
 
     @classmethod

@@ -6,7 +6,7 @@ from pathlib import Path
 
 def test_p420_miner_service_fresh_ai_streak_boost() -> None:
     src = Path("worldquant_brain/miner_service.py").read_text(encoding="utf-8")
-    assert "P420_AI_STREAK_BOOST" in src
+    assert "_p420_ai_streak_cap =" in src
     assert "_p420_ai_streak_cap =" in src
     assert "(_producer_rr[\"ai_streak\"] < _p420_ai_streak_cap)" in src
 

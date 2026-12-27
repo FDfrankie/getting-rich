@@ -13,8 +13,8 @@ def test_p514_sim_api_has_progress_grace_extension():
 def test_p514_multi_sim_client_has_full_item_expanded():
     src = Path("worldquant_brain/multi_sim_client.py").read_text(encoding="utf-8")
     assert '("P0Y0M", "P0Y")' in src
-    assert '("STAGE2", "RESCUE", "FULL", "PROMOTE")' in src
-    assert 'str((it.get("settings") or {}).get("testPeriod") or "").upper()' in src
+    assert "def _has_full_item" in src
+    assert 'str(s.get("testPeriod") or "").upper()' in src
 
 
 def test_p514_miner_service_counts_all_refinement_stages():

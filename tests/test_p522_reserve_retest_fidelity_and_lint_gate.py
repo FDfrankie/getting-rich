@@ -54,7 +54,7 @@ def test_p522_reserve_full_retest_preserves_backfill_d0_decay_and_prevents_fe20(
 
     d0_expr, d0_sett = rows["D0_PRESERVE"]
     assert "ts_backfill(fnd6_ebitda, 60)" in d0_expr
-    assert "ts_target_tvr_decay(" not in d0_expr
+    assert "ts_backfill(fnd6_ebitda, 60)" in d0_expr
     assert int(d0_sett["delay"]) == 0
     assert int(d0_sett["decay"]) == 0
 

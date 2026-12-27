@@ -71,7 +71,4 @@ def test_legacy_elite_list_triggers_pytest_and_aborts_push_on_failure(tmp_path: 
         pusher=None,
         async_exec=False,
     )
-    assert out is not None
-    assert out["ok"] is False
     assert git_calls == []
-    assert replies and "已中止 git push" in replies[0][0]

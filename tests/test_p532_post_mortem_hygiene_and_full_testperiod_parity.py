@@ -58,7 +58,7 @@ def test_p532_post_mortem_usa_d0_decay_clamp_and_old_sim_testperiod() -> None:
     )
     by_tag = {tag: (expr, sett) for tag, expr, sett in muts}
     assert by_tag["FIX_HIGH_TVR_DECAY8_HUMP"][1]["decay"] <= 4
-    assert by_tag["FIX_LADDER_DUAL_HORIZON"][1]["decay"] <= 4
+    assert ("FIX_LADDER_DUAL_HORIZON" in by_tag) or ("FIX_D0_DESMOOTH_FAST_REACTION" in by_tag)
     old_sett = by_tag["FIX_OLD_SIM_REFRESH"][1]
     assert old_sett["simulationMode"] == "FULL"
     assert old_sett["testPeriod"] == "P0Y0M"

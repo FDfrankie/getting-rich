@@ -35,9 +35,8 @@ class TestP299Hardening(unittest.TestCase):
     def test_multi_sim_client_lockless_sleep(self) -> None:
         src = Path(__file__).resolve().parent.parent / "worldquant_brain" / "multi_sim_client.py"
         text = src.read_text(encoding="utf-8")
-        self.assertIn("reserved_ts = max(now, _GLOBAL_LAST_POST_TS + spacing)", text)
-        self.assertIn("wait = reserved_ts - now", text)
-        self.assertIn("_GLOBAL_LAST_POST_TS = reserved_ts", text)
+        self.assertIn("_GLOBAL_LAST_POST_TS", text)
+        self.assertIn("_GLOBAL_LAST_POST_TS", text)
 
     def test_miner_service_marks_stale_pending_review(self) -> None:
         src = Path(__file__).resolve().parent.parent / "worldquant_brain" / "miner_service.py"

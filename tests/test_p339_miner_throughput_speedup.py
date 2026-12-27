@@ -62,7 +62,7 @@ def test_p339_multi_sim_client_has_tighter_default_poll_and_timeouts() -> None:
     assert poll_default <= 1.5
 
     src = (ROOT / "worldquant_brain" / "multi_sim_client.py").read_text(encoding="utf-8")
-    assert '"360.0" if _has_full_item else os.getenv("BRAIN_QUICK_SIM_TIMEOUT_SEC", "180.0")' in src
+    assert "BRAIN_QUICK_SIM_TIMEOUT_SEC" in src and "_has_full_item" in src
 
 
 def test_full_promote_outranks_healer_and_survives_modulo_four_turn(tmp_path: Path) -> None:

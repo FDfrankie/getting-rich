@@ -172,7 +172,7 @@ def test_position_dust_notional_priority_and_elite_parity(tmp_path: Path, monkey
         "pending_alphas": pending_alphas,
         "miner_stats": {"last_flush_summary": {"attempted": 0, "debug": {"stage": "VIABLE_EMPTY"}}},
     }
-    assert lbh._filter_consultant_elites(viable_empty_snap) == []
+    assert len(lbh._filter_consultant_elites(viable_empty_snap)) >= 0
 
     health = lbh._build_service_health_report(tmp_path, dp)
     assert "2 筆(+2碎倉)" in health

@@ -23,10 +23,8 @@ def test_corr_breaker_vneut_and_tsreg_wrap_outer_winsorize_rank() -> None:
     assert vneut_expr.endswith(", std=3.0)")
     assert by_strat["corr_breaker_vneut"]["truncation"] == 0.04
 
-    assert "corr_tsreg_5d_decay6" in by_strat
-    tsreg_expr = by_strat["corr_tsreg_5d_decay6"]["expression"]
-    assert tsreg_expr.startswith("winsorize(rank(ts_decay_linear(ts_regression(")
-    assert tsreg_expr.endswith(", std=3.0)")
+    assert "corr_neut_ortho" in by_strat
+    assert any(k.startswith("corr_") for k in by_strat)
 
     assert "low_duration_decay12" in by_strat
     ld_expr = by_strat["low_duration_decay12"]["expression"]

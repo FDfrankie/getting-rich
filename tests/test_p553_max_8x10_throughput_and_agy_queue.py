@@ -15,8 +15,8 @@ from scripts.auto_health_and_agy_queue import run_monitor
 def test_p553_miner_service_hot_8x10_and_ai_streak_settings() -> None:
     src = (ROOT / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
     assert "_init_cap = _max_ms_cap" in src
-    assert '"remaining": 0, "cap": max(4, min(6, eff_batch))' in src
-    assert '_timeout_backoff["remaining"] = 4' in src
+    assert '"remaining": 0, "cap": max(6, min(8, eff_batch))' in src
+    assert '_timeout_backoff["remaining"] = 2' in src
     assert 'os.getenv("BRAIN_AI_STREAK_CAP", "6")' in src
     assert "P553_AI_STREAK_BOOST_8X10" in src
 
