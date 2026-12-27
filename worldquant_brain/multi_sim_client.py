@@ -1397,13 +1397,14 @@ def simulate_multi_alpha(
                     _cur_p = float(_cur_p_raw) if _cur_p_raw is not None else 0.0
                 except (TypeError, ValueError):
                     _cur_p = 0.0
+                _stall_grace_sec = 150.0 if len(items) >= 8 else 90.0
                 if (
                     _now_m < _hard_cap
                     and float(max_wait_seconds) >= 30.0
                     and float(poll_interval) >= 0.25
                     and _cur_p > 0.0
                     and _cur_p < 1.0
-                    and (_now_m - _last_progress_ts) <= 90.0
+                    and (_now_m - _last_progress_ts) <= _stall_grace_sec
                 ):
                     deadline = min(_hard_cap, _now_m + 60.0)
                 else:

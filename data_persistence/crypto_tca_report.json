@@ -1,27 +1,27 @@
 {
   "ok": true,
-  "generated_at_utc": "2026-12-26T23:45:16.961917+00:00",
+  "generated_at_utc": "2026-12-27T01:11:34.331760+00:00",
   "db_path": "C:\\quant_envs\\state\\system_state.db",
   "lookback_orders": 500,
   "overall": {
-    "maker_fills": 48,
+    "maker_fills": 52,
     "taker_fills": 30,
-    "maker_ratio_pct": 61.54,
-    "rejected_orders": 422,
+    "maker_ratio_pct": 63.41,
+    "rejected_orders": 418,
     "partial_fills": 1,
-    "total_notional_usdt": 97302.93,
-    "total_fees_usdt": 32.5997,
-    "avg_fee_bps": 3.35,
-    "taker_5bps_baseline_fee_usdt": 48.6515,
-    "estimated_fee_savings_usdt": 16.0518
+    "total_notional_usdt": 101224.38,
+    "total_fees_usdt": 33.384,
+    "avg_fee_bps": 3.298,
+    "taker_5bps_baseline_fee_usdt": 50.6122,
+    "estimated_fee_savings_usdt": 17.2282
   },
   "post_p557_cohort": {
     "since_utc": "2026-12-23",
-    "maker_fills": 33,
+    "maker_fills": 37,
     "taker_fills": 0,
     "maker_ratio_pct": 100.0,
-    "notional_usdt": 26341.07,
-    "fees_usdt": 5.2682,
+    "notional_usdt": 30262.52,
+    "fees_usdt": 6.0525,
     "avg_fee_bps": 2.0
   },
   "rapid_churn_audit": {
@@ -168,9 +168,9 @@
       "rapid_churn_count": 0
     },
     "BNB/USDT": {
-      "closes": 4,
-      "win_rate_pct": 25.0,
-      "realized_pnl_usdt": -2.1505,
+      "closes": 5,
+      "win_rate_pct": 40.0,
+      "realized_pnl_usdt": -2.1381,
       "rapid_churn_count": 1
     },
     "BTC/USDT": {
@@ -198,9 +198,9 @@
       "rapid_churn_count": 2
     },
     "LTC/USDT": {
-      "closes": 4,
-      "win_rate_pct": 75.0,
-      "realized_pnl_usdt": 26.6871,
+      "closes": 5,
+      "win_rate_pct": 80.0,
+      "realized_pnl_usdt": 26.7083,
       "rapid_churn_count": 1
     },
     "NEAR/USDT": {
@@ -222,9 +222,9 @@
       "rapid_churn_count": 0
     },
     "UNI/USDT": {
-      "closes": 3,
-      "win_rate_pct": 66.67,
-      "realized_pnl_usdt": 2.6959,
+      "closes": 4,
+      "win_rate_pct": 75.0,
+      "realized_pnl_usdt": 8.371,
       "rapid_churn_count": 1
     },
     "XRP/USDT": {

@@ -2440,6 +2440,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         cur_w = (cur_signed * px) / eq
         _raw_strat_w = float(raw_target_weight or 0.0)
         self._last_raw_strategy_weight = _raw_strat_w
+        self._signal_warmed = True
         _netted_ovr = getattr(self, "_netted_target_weight_override", None)
         _netted_applied = False
         if _netted_ovr is not None:
@@ -2963,6 +2964,10 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 free_balance_usdt=free_balance_usdt,
             )
             return
+        _disc_qty = float(self.position or 0.0)
+        _disc_signed = _disc_qty if self.position_side == "LONG" else (-_disc_qty if self.position_side == "SHORT" else 0.0)
+        self._last_raw_strategy_weight = ((_disc_signed * current_price) / total_equity) if total_equity > 1e-9 else 0.0
+        self._signal_warmed = True
         _pstate = None
         _pyramider = None
         if (

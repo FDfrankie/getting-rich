@@ -1,0 +1,33 @@
+{
+  "generated_at_utc": "2026-12-27T01:11:05.095448+00:00",
+  "vault_db_path": "C:\\quant_envs\\state\\alpha_vault.db",
+  "surrogate_model_loaded": true,
+  "rolling_merge": true,
+  "prior_rolling_count": 0,
+  "new_elites_appended": 40,
+  "total_rolling_count": 40,
+  "seed_counts_by_bucket": {
+    "ASI|D1": 36,
+    "CHN|D1": 36,
+    "EUR|D1": 36,
+    "IND|D1": 36,
+    "JPN|D1": 18,
+    "USA|D0": 25,
+    "USA|D1": 36
+  },
+  "raw_valid_offspring": 638,
+  "selected_elites_total": 40,
+  "selected_by_region_delay": {
+    "CHN|D1": 15,
+    "IND|D1": 1,
+    "USA|D0": 24
+  },
+  "usa_d0_elite_stats": {
+    "count": 24,
+    "avg_pass_prob": 0.3374,
+    "avg_corr_risk": 0.2729,
+    "avg_novelty": 0.3029
+  },
+  "batch_output_path": "C:\\quant\\炒幣\\ai_tuned_alphas\\ai_tuned_batch_genetic_rolling.json",
+  "elapsed_seconds": 22.74
+}

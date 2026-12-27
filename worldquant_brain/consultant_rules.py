@@ -1358,6 +1358,12 @@ def compute_dynamic_slot_allocation(
     explore_cnt = max(1, tot - refine_cnt)
 
     _skip_amr = os.getenv("BRAIN_SKIP_AMR_400", "1").strip().lower() in ("1", "true", "yes")
+    _blended_mults: dict[str, float] = {}
+    try:
+        from worldquant_brain.marginal_usd_allocator import load_cached_blended_marginal_multipliers
+        _blended_mults = load_cached_blended_marginal_multipliers()
+    except Exception:
+        _blended_mults = {}
     ranked_targets: list[dict[str, Any]] = []
     for t in cov.get("missing_targets", []):
         reg = str(t.get("region") or "USA").strip().upper()
@@ -1374,7 +1380,9 @@ def compute_dynamic_slot_allocation(
             matching_ds = list(prof.priority_datasets[:2])
         lo_d, hi_d = prof.recommended_decay_range
         deficit = safe_int(t.get("deficit"), 1)
-        pyr_mult = round(safe_float(prof.pyramid_weight, 0.1) * 10.0 * crowding_mult * (1.0 + 0.1 * deficit), 4)
+        _bm = float(_blended_mults.get(f"{reg}|D{_delay_i}|{cat}", 1.0)) if not (reg == "USA" and _delay_i == 0) else 1.0
+        _bm = max(0.80, min(1.30, _bm))
+        pyr_mult = round(safe_float(prof.pyramid_weight, 0.1) * 10.0 * crowding_mult * (1.0 + 0.1 * deficit) * _bm, 4)
         ranked_targets.append({
             "region": reg,
             "category": cat,

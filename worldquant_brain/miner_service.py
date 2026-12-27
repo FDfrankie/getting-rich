@@ -2563,8 +2563,11 @@ def run_headless_miner(
         _majority_timeout_all = batch_failed > 0 and _timeout_cnt_all >= max(1, (len(results) + 1) // 2)
         if _majority_timeout_all:
             _timeout_backoff["remaining"] = 4
+            _timeout_backoff["cap"] = max(4, min(int(_timeout_backoff.get("cap", 6)), max(4, len(results) - 2)))
         elif batch_completed > 0 and _timeout_backoff["remaining"] > 0:
             _timeout_backoff["remaining"] = max(0, int(_timeout_backoff["remaining"]) - 1)
+            if _timeout_backoff["remaining"] == 0:
+                _timeout_backoff["cap"] = max(6, min(8, eff_batch))
         if batch_completed == 0 and batch_failed > 0:
             if all_rate_limited:
                 _consec_429["count"] += 1
@@ -4758,6 +4761,10 @@ def run_headless_miner(
                             _b0_pad_mode = str(_b0_pad_s.get("simulationMode") or "QUICK").strip().upper()
                             if _b0_pad_mode == "FULL" and _b0_pad_reg in ("ASI", "JPN", "GLB"):
                                 _pad_cap = min(_pad_cap, max(4, min(10, int(os.getenv("BRAIN_FULL_SIM_SAFE_BATCH_SIZE", "10") or "10"))))
+                            _b0_stage_u = str(batch[0].get("stage") or "").upper()
+                            if _b0_pad_reg in ("IND", "ASI", "JPN") and (_b0_pad_mode == "FULL" or "RESERVE" in _b0_stage_u or "STAGE2" in _b0_stage_u):
+                                _heavy_cap = max(4, min(8, int(os.getenv("BRAIN_HEAVY_FULL_BATCH_CAP", "6") or "6")))
+                                _pad_cap = min(_pad_cap, _heavy_cap)
                             if len(batch) < _pad_cap:
                                 try:
                                     _uf_pad_excl = tuple(sorted(set(("KOR", "TWN", "HKG", "DEU", "GBR")) if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() not in ("1", "true", "yes") else {"DEU", "GBR"}))
@@ -4789,8 +4796,16 @@ def run_headless_miner(
                                 break
                             continue
                         _empty_dispatch_streak = 0
-                        if _timeout_backoff["remaining"] > 0 and len(batch) > _timeout_backoff["cap"]:
-                            _cap_n = int(_timeout_backoff["cap"])
+                        _heavy_full_cap = max(4, min(8, int(os.getenv("BRAIN_HEAVY_FULL_BATCH_CAP", "6") or "6")))
+                        _pre_b0_s = dict(batch[0].get("settings") or {})
+                        _pre_b0_reg = str(_pre_b0_s.get("region") or "").strip().upper()
+                        _pre_b0_mode = str(_pre_b0_s.get("simulationMode") or "").strip().upper()
+                        _pre_b0_stg = str(batch[0].get("stage") or "").upper()
+                        _eff_disp_cap = _timeout_backoff["cap"] if _timeout_backoff["remaining"] > 0 else 10
+                        if _pre_b0_reg in ("IND", "ASI", "JPN") and (_pre_b0_mode == "FULL" or "RESERVE" in _pre_b0_stg or "STAGE2" in _pre_b0_stg):
+                            _eff_disp_cap = min(_eff_disp_cap, _heavy_full_cap)
+                        if len(batch) > _eff_disp_cap:
+                            _cap_n = int(_eff_disp_cap)
                             _rem_ov = list(batch[_cap_n:])
                             batch = batch[:_cap_n]
                             if _rem_ov:

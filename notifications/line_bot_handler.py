@@ -2130,6 +2130,26 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
             f" / 手續費 {_num_or(_cf.get('fee_drag_pnl_usdt'), 0.0):+.2f}"
             f" / 滑點 {_num_or(_cf.get('implementation_shortfall_pnl_usdt'), 0.0):+.2f} USDT"
         )
+    _tca = crypto_st.get("tca") if isinstance(crypto_st, dict) else {}
+    if isinstance(_tca, dict) and _tca.get("ok"):
+        _hb_is_bps = None
+        try:
+            _hb_snap = _load_status_snapshot(root, state_dir, "crypto_bot_heartbeat.json")
+            _eq_hb = _hb_snap.get("execution_quality") if isinstance(_hb_snap, dict) else {}
+            if isinstance(_eq_hb, dict) and _eq_hb.get("mean_is_bps") is not None:
+                _hb_is_bps = _num_or(_eq_hb.get("mean_is_bps"), 0.0)
+        except Exception:
+            _hb_is_bps = None
+        _is_bit = f"｜IS {_hb_is_bps:.2f}bps" if _hb_is_bps is not None else ""
+        _rc_n = int(_tca.get("rapid_churn_count") or 0)
+        _rc_pnl = _num_or(_tca.get("rapid_churn_realized_pnl_usdt"), 0.0)
+        _rc_bit = f"｜急沖洗 {_rc_n}筆({_rc_pnl:+.2f})" if _rc_n > 0 else "｜急沖洗 0筆"
+        crypto_pnl_block += (
+            f"\n• Crypto TCA：Maker {_num_or(_tca.get('maker_ratio_pct'), 0.0):.1f}%"
+            f"｜P557+ {_tca.get('post_p557_maker', 0)}/{_tca.get('post_p557_taker', 0)}"
+            f" @{_num_or(_tca.get('post_p557_avg_fee_bps'), 0.0):.2f}bps"
+            f"{_is_bit}{_rc_bit}"
+        )
 
     brain_earn = fetch_brain_earnings_summary(state_dir=state_dir, allow_network=(state_dir is not None))
     earn_block = "\n".join(_format_brain_earnings_lines(brain_earn))

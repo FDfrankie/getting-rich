@@ -1289,6 +1289,42 @@ def export_crypto_pnl_to_drive(
     except Exception as _attr_exc:
         _logger.debug("pnl attribution skipped in export: %s", _attr_exc)
 
+    tca_summary: dict[str, Any] = {}
+    try:
+        from observability.crypto_tca_engine import analyze_crypto_tca
+        _tca_db = Path(
+            db_path
+            or resolve_sqlite_path(
+                "STATE_DB_PATH",
+                "system_state.db",
+                _resolve_data_dir() / "system_state.db",
+            )
+        )
+        if _tca_db.is_file():
+            _tca_full = analyze_crypto_tca(
+                db_path=_tca_db,
+                output_path=_resolve_data_dir() / "crypto_tca_report.json",
+            )
+            if isinstance(_tca_full, dict) and _tca_full.get("ok"):
+                _exec_m = _tca_full.get("overall") or {}
+                _p557_c = _tca_full.get("post_p557_cohort") or {}
+                _rc = _tca_full.get("rapid_churn_audit") or {}
+                tca_summary = {
+                    "ok": True,
+                    "maker_ratio_pct": round(_safe_finite_float(_exec_m.get("maker_ratio_pct"), 0.0), 2),
+                    "avg_fee_bps": round(_safe_finite_float(_exec_m.get("avg_fee_bps"), 0.0), 3),
+                    "est_fee_saved_vs_taker_usdt": round(_safe_finite_float(_exec_m.get("estimated_fee_savings_usdt"), 0.0), 4),
+                    "post_p557_maker": int(_p557_c.get("maker_fills") or 0),
+                    "post_p557_taker": int(_p557_c.get("taker_fills") or 0),
+                    "post_p557_avg_fee_bps": round(_safe_finite_float(_p557_c.get("avg_fee_bps"), 0.0), 3),
+                    "rapid_churn_count": int(_rc.get("rapid_churn_count") or 0),
+                    "rapid_churn_realized_pnl_usdt": round(_safe_finite_float(_rc.get("total_realized_pnl_usdt"), 0.0), 4),
+                    "rapid_churn_est_fee_drag_usdt": round(_safe_finite_float(_rc.get("total_est_maker_fee_drag_usdt"), 0.0), 4),
+                    "updated_at_utc": str(_tca_full.get("generated_at_utc") or ""),
+                }
+    except Exception as _tca_exc:
+        _logger.debug("crypto TCA skipped in export: %s", _tca_exc)
+
     ex_inc = (ex_summary or {}).get("exchange_income") if isinstance(ex_summary, dict) else {}
     if not isinstance(ex_inc, dict):
         ex_inc = {}
@@ -1370,6 +1406,7 @@ def export_crypto_pnl_to_drive(
         "exchange": ex_summary,
         "reconciliation": reconciliation,
         "pnl_attribution": pnl_attribution,
+        "tca": tca_summary,
         "models": models,
     }
     if legacy_testnet_state:

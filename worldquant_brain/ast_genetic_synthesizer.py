@@ -36,6 +36,7 @@ _logger = logging.getLogger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_BATCH_OUT = _REPO_ROOT / "ai_tuned_alphas" / "ai_tuned_batch_20261227_usa_d0_genetic_p585.json"
+_DEFAULT_ROLLING_OUT = _REPO_ROOT / "ai_tuned_alphas" / "ai_tuned_batch_genetic_rolling.json"
 _DEFAULT_REPORT_OUT = _REPO_ROOT / "data_persistence" / "ast_genetic_synthesis_p585.json"
 
 _POISON_RE = re.compile(r"\bfnd110_[a-z0-9_]*\b|\bfundamental110\b|\bts_target_tvr_decay\b", re.IGNORECASE)
@@ -419,13 +420,17 @@ def run_ast_genetic_synthesis(
     report_output_path: str | Path | None = None,
     target_usa_d0: int = 36,
     target_blue_ocean: int = 24,
+    rolling_merge: bool = False,
+    advisor_targets: Sequence[tuple[str, int]] | None = None,
+    max_pairs_usa_d0: int = 90,
+    max_pairs_other: int = 45,
     seed: int = 585,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     rng = random.Random(seed)
     v_path = Path(vault_db_path) if vault_db_path else default_vault_db_path()
     m_dir = Path(surrogate_model_dir) if surrogate_model_dir else default_surrogate_model_dir()
-    out_batch = Path(batch_output_path) if batch_output_path else _DEFAULT_BATCH_OUT
+    out_batch = Path(batch_output_path) if batch_output_path else (_DEFAULT_ROLLING_OUT if rolling_merge else _DEFAULT_BATCH_OUT)
     out_rep = Path(report_output_path) if report_output_path else _DEFAULT_REPORT_OUT
 
     buckets = load_clean_genetic_seeds(v_path)
@@ -433,17 +438,44 @@ def run_ast_genetic_synthesis(
     surrogate_art, _ = _load_surrogate_artifact(m_dir)
 
     seen_norms: set[tuple[str, int, str]] = set()
+    existing_rolling_candidates: list[dict[str, Any]] = []
+    if rolling_merge and out_batch.is_file():
+        try:
+            prev_raw = json.loads(out_batch.read_text(encoding="utf-8-sig"))
+            prev_list = prev_raw.get("candidates") if isinstance(prev_raw, Mapping) else (prev_raw if isinstance(prev_raw, list) else [])
+            if isinstance(prev_list, list):
+                for prev_item in prev_list:
+                    if not isinstance(prev_item, Mapping):
+                        continue
+                    existing_rolling_candidates.append(dict(prev_item))
+                    p_expr = str(prev_item.get("expression") or "")
+                    p_sett = prev_item.get("settings") if isinstance(prev_item.get("settings"), Mapping) else {}
+                    p_reg = str(p_sett.get("region") or "USA").strip().upper()
+                    p_dly = int(p_sett.get("delay") if p_sett.get("delay") is not None else 1)
+                    if p_expr:
+                        seen_norms.add((p_reg, p_dly, re.sub(r"\s+", "", p_expr.lower())))
+        except Exception:
+            existing_rolling_candidates = []
     raw_pool: list[dict[str, Any]] = []
     seed_counts = {f"{r}|D{d}": len(lst) for (r, d), lst in sorted(buckets.items())}
 
-    target_buckets: list[tuple[str, int]] = [("USA", 0), ("GLB", 1), ("ASI", 1), ("JPN", 1), ("EUR", 1), ("IND", 1)]
+    default_buckets: list[tuple[str, int]] = [("USA", 0), ("GLB", 1), ("ASI", 1), ("JPN", 1), ("EUR", 1), ("IND", 1)]
+    if advisor_targets:
+        merged_targets: list[tuple[str, int]] = []
+        for reg_t, dly_t in list(advisor_targets) + default_buckets:
+            tk = (str(reg_t).strip().upper(), int(dly_t))
+            if tk not in merged_targets and tk[0] not in ("KOR", "TWN", "HKG"):
+                merged_targets.append(tk)
+        target_buckets = merged_targets
+    else:
+        target_buckets = default_buckets
     for reg, dly in target_buckets:
         seeds = buckets.get((reg, dly)) or []
         if not seeds:
             continue
         neuts = _D0_NEUTS if (reg == "USA" and dly == 0) else _D1_NEUTS
         offspring_exprs: list[tuple[str, str, str, float]] = []
-        max_pairs = 90 if (reg == "USA" and dly == 0) else 45
+        max_pairs = max(10, int(max_pairs_usa_d0)) if (reg == "USA" and dly == 0) else max(10, int(max_pairs_other))
         for _ in range(max_pairs):
             pa = rng.choice(seeds)
             pb = rng.choice(seeds)
@@ -521,13 +553,19 @@ def run_ast_genetic_synthesis(
     ]
 
     if batch_candidates:
+        merged_candidates = (existing_rolling_candidates + batch_candidates) if rolling_merge else batch_candidates
         atomic_write_json(
             out_batch,
             {
-                "batch_id": f"ast_genetic_p585_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}",
+                "batch_id": (
+                    "ast_genetic_rolling"
+                    if rolling_merge
+                    else f"ast_genetic_p585_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}"
+                ),
                 "generated_at_utc": datetime.now(timezone.utc).isoformat(),
                 "generator": "worldquant_brain.ast_genetic_synthesizer",
-                "candidates": batch_candidates,
+                "rolling_merge": bool(rolling_merge),
+                "candidates": merged_candidates,
             },
             indent=2,
             ensure_ascii=False,
@@ -542,6 +580,10 @@ def run_ast_genetic_synthesis(
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "vault_db_path": str(v_path),
         "surrogate_model_loaded": surrogate_art is not None,
+        "rolling_merge": bool(rolling_merge),
+        "prior_rolling_count": len(existing_rolling_candidates),
+        "new_elites_appended": len(batch_candidates),
+        "total_rolling_count": (len(existing_rolling_candidates) + len(batch_candidates)) if rolling_merge else len(batch_candidates),
         "seed_counts_by_bucket": seed_counts,
         "raw_valid_offspring": len(raw_pool),
         "selected_elites_total": len(elites),

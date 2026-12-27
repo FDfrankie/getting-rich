@@ -18,6 +18,86 @@ from worldquant_brain.consultant_rules import LIVE_Q4_2026_PYRAMID_MULTIPLIERS
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_EVAL_OUT = _REPO_ROOT / "data_persistence" / "marginal_usd_allocator_eval_p585.json"
+_DEFAULT_BLENDED_OUT = _REPO_ROOT / "data_persistence" / "marginal_usd_allocator_eval_p586.json"
+_BLENDED_CACHE: dict[str, tuple[float, dict[str, float]]] = {}
+
+
+def load_cached_blended_marginal_multipliers(root: str | Path | None = None) -> dict[str, float]:
+    base = Path(root) if root else _REPO_ROOT
+    fp = base / "data_persistence" / "marginal_usd_allocator_eval_p586.json"
+    if not fp.is_file():
+        return {}
+    try:
+        mt = fp.stat().st_mtime
+        key = str(fp)
+        hit = _BLENDED_CACHE.get(key)
+        if hit is not None and hit[0] == mt:
+            return dict(hit[1])
+        raw = json.loads(fp.read_text(encoding="utf-8"))
+        mults = raw.get("blended_multipliers") if isinstance(raw, Mapping) else None
+        if isinstance(mults, Mapping):
+            parsed = {str(k).upper(): float(v) for k, v in mults.items() if v is not None}
+            _BLENDED_CACHE[key] = (mt, parsed)
+            return dict(parsed)
+    except Exception:
+        return {}
+    return {}
+
+
+def compute_blended_marginal_prior_multipliers(
+    *,
+    vault_db_path: str | Path | None = None,
+    output_path: str | Path | None = None,
+    blend_alpha: float = 0.25,
+    lo_clamp: float = 0.80,
+    hi_clamp: float = 1.30,
+    expert_gaps: Sequence[tuple[str, int, str]] = (("USA", 0, "pv"), ("USA", 0, "fundamental")),
+) -> dict[str, Any]:
+    eval_res = evaluate_marginal_usd_bandit(vault_db_path=vault_db_path, output_path=output_path or _DEFAULT_BLENDED_OUT)
+    if not eval_res.get("ok"):
+        return eval_res
+    arms = list(eval_res.get("all_arms_ucb") or eval_res.get("top_15_arms_ucb") or eval_res.get("top_arms_ucb") or [])
+    if not arms:
+        return eval_res
+    raw_scores = [max(0.0, float(a.get("expected_marginal_usd_score") or 0.0)) for a in arms]
+    med_s = sorted(raw_scores)[len(raw_scores) // 2] if raw_scores else 0.01
+    denom = max(1e-6, med_s)
+    alpha = max(0.0, min(0.5, float(blend_alpha)))
+    exp_set = {(r.upper(), int(d), c.lower()) for r, d, c in expert_gaps}
+    blended_map: dict[str, float] = {}
+    for arm in arms:
+        reg = str(arm.get("region") or "").upper()
+        if reg in _LOCKED_GOLD_REGIONS:
+            continue
+        dly = int(arm.get("delay") if arm.get("delay") is not None else 1)
+        cat = str(arm.get("category") or "other").lower()
+        sc = max(0.0, float(arm.get("expected_marginal_usd_score") or 0.0))
+        norm_tilt = max(0.25, min(2.25, sc / denom))
+        mult = (1.0 - alpha) * 1.0 + alpha * norm_tilt
+        mult = max(float(lo_clamp), min(float(hi_clamp), mult))
+        if (reg, dly, cat) in exp_set:
+            mult = max(1.15, mult)
+        blended_map[f"{reg}|D{dly}|{cat}"] = round(mult, 4)
+    for rg, dg, cg in exp_set:
+        gk = f"{rg}|D{dg}|{cg}"
+        if gk not in blended_map:
+            blended_map[gk] = 1.25
+
+    v_static = float((eval_res.get("counterfactual_replay") or {}).get("static_mean_emv_per_sim") or (eval_res.get("counterfactual_replay") or {}).get("static_mean_emv") or 0.0)
+    v_bandit = float((eval_res.get("counterfactual_replay") or {}).get("bandit_top_quartile_mean_emv_per_sim") or (eval_res.get("counterfactual_replay") or {}).get("bandit_top_q_mean_emv") or 0.0)
+    blended_emv_est = round((1.0 - alpha) * v_static + alpha * v_bandit, 6)
+    eval_res["blend_alpha"] = round(alpha, 4)
+    eval_res["blended_multipliers"] = dict(sorted(blended_map.items()))
+    eval_res["blended_vs_static_replay"] = {
+        "static_mean_emv": v_static,
+        "raw_bandit_mean_emv": v_bandit,
+        "blended_mean_emv_est": blended_emv_est,
+        "retains_usa_d0_priority": all(blended_map.get(f"{r}|D{d}|{c}", 0.0) >= 1.15 for r, d, c in exp_set),
+    }
+    eval_res["updated_at_utc"] = datetime.now(timezone.utc).isoformat()
+    out_p = Path(output_path) if output_path else _DEFAULT_BLENDED_OUT
+    atomic_write_json(out_p, eval_res, indent=2, ensure_ascii=False)
+    return eval_res
 
 
 def _infer_arm_category(dataset_id: str, expr: str) -> str:
@@ -238,6 +318,7 @@ def evaluate_marginal_usd_bandit(
         },
         "recommended_8slot_allocation": bandit.allocate_slots(total_slots=8, mode="thompson"),
         "top_15_arms_ucb": final_ranking[:15],
+        "all_arms_ucb": final_ranking,
         "elapsed_seconds": round(time.monotonic() - t0, 2),
     }
     atomic_write_json(out_p, report, indent=2, ensure_ascii=False)

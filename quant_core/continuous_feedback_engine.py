@@ -223,6 +223,7 @@ def run_brain_feedback_cycle(
     pass_saved = False
     corr_saved = False
     calibrator_kind = str((prev_meta.get("calibrator_kind") or (prev_meta.get("corr_calibration") or {}).get("calibrator_kind") or ""))
+    estimator_kind = str(prev_meta.get("estimator_kind") or "")
     model_summary = prev_meta
     train_error = ""
     if should_retrain:
@@ -241,6 +242,7 @@ def run_brain_feedback_cycle(
                     else:
                         model_summary = res
                     calibrator_kind = str(model_summary.get("calibrator_kind") or (model_summary.get("corr_calibration") or {}).get("calibrator_kind") or calibrator_kind)
+                    estimator_kind = str(model_summary.get("estimator_kind") or estimator_kind)
                 elif not model_summary:
                     model_summary = res
         except Exception as _tr_exc:
@@ -295,6 +297,8 @@ def run_brain_feedback_cycle(
         "pass_saved": pass_saved,
         "corr_saved": corr_saved,
         "calibrator_kind": calibrator_kind,
+        "estimator_kind": estimator_kind,
+        "corr_candidates": dict(model_summary.get("corr_candidates") or {}) if isinstance(model_summary.get("corr_candidates"), Mapping) else {},
         "train_error": train_error,
         "should_retrain": should_retrain,
         "total_rows": total_rows,
@@ -640,6 +644,92 @@ def run_continuous_feedback_cycle(
                 }
             except Exception as _pm_exc:
                 payload["brain"]["post_mortem_repair"] = {"ok": False, "error": str(_pm_exc)}
+            _adv_targets: list[tuple[str, int]] = []
+            try:
+                from worldquant_brain.portfolio_marginal_advisor import analyze_portfolio_marginal_gaps
+
+                _adv_res = analyze_portfolio_marginal_gaps(
+                    vault_db_path=st_dir / "alpha_vault.db",
+                    telemetry_path=root / "data_persistence" / "brain_account_telemetry.json",
+                    output_path=root / "data_persistence" / "portfolio_marginal_advisor_p586.json",
+                )
+                if isinstance(_adv_res, dict) and _adv_res.get("ok"):
+                    for _pair in (_adv_res.get("recommended_genetic_targets") or []):
+                        if isinstance(_pair, (list, tuple)) and len(_pair) >= 2:
+                            _adv_targets.append((str(_pair[0]), int(_pair[1])))
+                    payload["brain"]["portfolio_marginal_advisor"] = {
+                        "ok": True,
+                        "submitted_count": int(_adv_res.get("submitted_count") or 0),
+                        "recommended_genetic_targets": _adv_res.get("recommended_genetic_targets") or [],
+                        "superalpha_baskets_count": len(_adv_res.get("superalpha_3baskets") or []),
+                        "top_gap": ((_adv_res.get("top_marginal_gaps") or [{}])[0]),
+                    }
+            except Exception as _adv_exc:
+                payload["brain"]["portfolio_marginal_advisor"] = {"ok": False, "error": str(_adv_exc)}
+            try:
+                from worldquant_brain.marginal_usd_allocator import compute_blended_marginal_prior_multipliers
+
+                _musd_res = compute_blended_marginal_prior_multipliers(
+                    vault_db_path=st_dir / "alpha_vault.db",
+                    output_path=root / "data_persistence" / "marginal_usd_allocator_eval_p586.json",
+                )
+                if isinstance(_musd_res, dict) and _musd_res.get("ok"):
+                    payload["brain"]["marginal_usd_allocator"] = {
+                        "ok": True,
+                        "blend_alpha": _musd_res.get("blend_alpha"),
+                        "arms_count": len(_musd_res.get("blended_multipliers") or {}),
+                        "replay": _musd_res.get("blended_vs_static_replay") or {},
+                    }
+            except Exception as _musd_exc:
+                payload["brain"]["marginal_usd_allocator"] = {"ok": False, "error": str(_musd_exc)}
+            try:
+                _prev_brain_st = existing.get("brain") if isinstance(existing.get("brain"), Mapping) else {}
+                _last_gen_utc = str(_prev_brain_st.get("last_genetic_run_utc") or "")
+                _gen_interval_h = max(0.5, _safe_float(os.getenv("BRAIN_AST_GENETIC_INTERVAL_HOURS", "6.0"), 6.0))
+                _run_gen = True
+                if _last_gen_utc:
+                    try:
+                        _lg_dt = datetime.fromisoformat(_last_gen_utc.replace("Z", "+00:00"))
+                        if _lg_dt.tzinfo is None:
+                            _lg_dt = _lg_dt.replace(tzinfo=timezone.utc)
+                        _age_h = (datetime.now(timezone.utc) - _lg_dt).total_seconds() / 3600.0
+                        _run_gen = _age_h >= _gen_interval_h
+                    except ValueError:
+                        _run_gen = True
+                if _run_gen:
+                    from worldquant_brain.ast_genetic_synthesizer import run_ast_genetic_synthesis
+
+                    _gen_res = run_ast_genetic_synthesis(
+                        vault_db_path=st_dir / "alpha_vault.db",
+                        surrogate_model_dir=st_dir / "models",
+                        batch_output_path=root / "ai_tuned_alphas" / "ai_tuned_batch_genetic_rolling.json",
+                        report_output_path=root / "data_persistence" / "ast_genetic_synthesis_rolling.json",
+                        target_usa_d0=24,
+                        target_blue_ocean=16,
+                        rolling_merge=True,
+                        advisor_targets=_adv_targets or None,
+                        max_pairs_usa_d0=60,
+                        max_pairs_other=30,
+                        seed=int(datetime.now(timezone.utc).strftime("%Y%m%d%H")),
+                    )
+                    payload["brain"]["last_genetic_run_utc"] = now_utc
+                    payload["brain"]["ast_genetic_evolution"] = {
+                        "ok": True,
+                        "skipped": False,
+                        "new_elites_appended": int(_gen_res.get("new_elites_appended") or 0),
+                        "total_rolling_count": int(_gen_res.get("total_rolling_count") or 0),
+                        "elapsed_seconds": _gen_res.get("elapsed_seconds"),
+                    }
+                else:
+                    payload["brain"]["last_genetic_run_utc"] = _last_gen_utc
+                    payload["brain"]["ast_genetic_evolution"] = {
+                        "ok": True,
+                        "skipped": True,
+                        "reason": "INTERVAL_THROTTLED",
+                        "last_genetic_run_utc": _last_gen_utc,
+                    }
+            except Exception as _gen_exc:
+                payload["brain"]["ast_genetic_evolution"] = {"ok": False, "error": str(_gen_exc)}
             try:
                 from worldquant_brain.ai_tuned_triage_index import update_ai_tuned_triage_incremental
 
@@ -702,6 +792,32 @@ def run_continuous_feedback_cycle(
                         )
         except Exception as _drift_exc:
             _logger.debug("execution_drift_monitor feedback skipped: %s", _drift_exc)
+        try:
+            from observability.crypto_tca_engine import analyze_crypto_tca
+
+            _sys_db_tca = st_dir / "system_state.db"
+            if _sys_db_tca.is_file():
+                _tca_res = analyze_crypto_tca(
+                    db_path=_sys_db_tca,
+                    output_path=(None if dry_run else (root / "data_persistence" / "crypto_tca_report.json")),
+                )
+                if isinstance(_tca_res, dict) and _tca_res.get("ok"):
+                    _em = _tca_res.get("overall") or {}
+                    _pc = _tca_res.get("post_p557_cohort") or {}
+                    _rc = _tca_res.get("rapid_churn_audit") or {}
+                    payload["crypto"]["tca"] = {
+                        "ok": True,
+                        "maker_ratio_pct": _em.get("maker_ratio_pct"),
+                        "avg_fee_bps": _em.get("avg_fee_bps"),
+                        "est_fee_saved_vs_taker_usdt": _em.get("estimated_fee_savings_usdt"),
+                        "post_p557_maker": _pc.get("maker_fills"),
+                        "post_p557_taker": _pc.get("taker_fills"),
+                        "post_p557_avg_fee_bps": _pc.get("avg_fee_bps"),
+                        "rapid_churn_count": _rc.get("rapid_churn_count"),
+                        "rapid_churn_realized_pnl_usdt": _rc.get("total_realized_pnl_usdt"),
+                    }
+        except Exception as _tca_fb_exc:
+            _logger.debug("crypto_tca_engine feedback skipped: %s", _tca_fb_exc)
         if not dry_run:
             try:
                 from crypto_trading.leg3_shadow_observer import update_leg3_shadow_log

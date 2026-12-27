@@ -703,6 +703,7 @@ class MultiSymbolBotManager:
             bot.strategy = strategy_factory(sym)
 
     def step_all(self, mark_prices: dict[str, float] | None = None) -> dict[str, dict[str, Any]]:
+        self._step_cycle_count = int(getattr(self, "_step_cycle_count", 0) or 0) + 1
         self.sync_external_positions()
         results: dict[str, dict[str, Any]] = {}
         btc_df_cache: dict[str, Any] = {}
@@ -793,13 +794,26 @@ class MultiSymbolBotManager:
         _active_signal_bots_warmed = True
         if _netting_on:
             _sc_syms_chk = getattr(self, "sleeve_c_symbols", None) or set()
-            _non_passive_bots = [
-                b for s_k, b in self.bots.items()
-                if (not isinstance(getattr(b, "strategy", None), PassiveNeutralSleeveStrategy))
-                and _normalize_usdt_symbol(str(getattr(b, "symbol", s_k))) not in _sc_syms_chk
-            ]
-            if _non_passive_bots and any(getattr(b, "_last_raw_strategy_weight", None) is None for b in _non_passive_bots):
-                _active_signal_bots_warmed = False
+            _cycle_n = int(getattr(self, "_step_cycle_count", 1) or 1)
+            for s_k, b in self.bots.items():
+                if isinstance(getattr(b, "strategy", None), PassiveNeutralSleeveStrategy):
+                    continue
+                if _normalize_usdt_symbol(str(getattr(b, "symbol", s_k))) in _sc_syms_chk:
+                    continue
+                _b_exec_m = str(getattr(b, "strategy_execution_mode", "") or "").upper()
+                _b_warmed = bool(getattr(b, "_signal_warmed", False)) or (getattr(b, "_last_raw_strategy_weight", None) is not None)
+                if not _b_warmed:
+                    if _cycle_n >= 2 and _b_exec_m != "CONTINUOUS_REBALANCE_MAKER":
+                        _bq = float(getattr(b, "position", 0.0) or 0.0)
+                        _bps = str(getattr(b, "position_side", "FLAT") or "FLAT").upper()
+                        _bs = _bq if _bps == "LONG" else (-_bq if _bps == "SHORT" else 0.0)
+                        _bpx = float(getattr(b, "last_price", 0.0) or (mark_prices or {}).get(str(getattr(b, "symbol", s_k)), 0.0) or 0.0)
+                        _beq = self._bot_mark_equity(b, mark_prices)
+                        b._last_raw_strategy_weight = ((_bs * _bpx) / _beq) if (_beq > 1e-9 and _bpx > 0.0) else 0.0
+                        b._signal_warmed = True
+                    else:
+                        _active_signal_bots_warmed = False
+                        break
         if _netting_on and _active_signal_bots_warmed:
             try:
                 _panel_df = self._load_cached_daily_close_panel()
@@ -819,6 +833,15 @@ class MultiSymbolBotManager:
                 _is_passive_sc = isinstance(getattr(bot, "strategy", None), PassiveNeutralSleeveStrategy) or (_norm_real in (getattr(self, "sleeve_c_symbols", None) or set()))
                 if _netting_on and (not _active_signal_bots_warmed) and _is_passive_sc:
                     bot._netted_target_weight_override = None
+                    results[sym] = {
+                        "ok": True,
+                        "skipped_by_cold_start_warmup": True,
+                        "symbol": sym,
+                        "position": float(bot.position),
+                        "position_side": bot.position_side,
+                        "balance_usdt": float(bot.balance_usdt),
+                    }
+                    continue
                 elif _netting_on and _netted_weights_map:
                     if _norm_real in _netted_weights_map:
                         bot._netted_target_weight_override = float(_netted_weights_map[_norm_real])

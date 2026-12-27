@@ -338,6 +338,37 @@ _SMOOTHING_OPS: frozenset[str] = frozenset({
 })
 
 
+def _infer_blended_arm_tilt(region: str, delay: int, dataset_id: str, expr: str, blended_map: Mapping[str, float]) -> float:
+    if not blended_map:
+        return 1.0
+    reg_u = str(region or "USA").strip().upper()
+    dly_i = int(delay if delay is not None else 1)
+    if reg_u == "USA" and dly_i == 0:
+        return 1.0
+    ds_l = str(dataset_id or "").lower()
+    if ds_l.startswith("pv") or "_pv" in ds_l:
+        cat = "pv"
+    elif ds_l.startswith(("fnd", "fund")):
+        cat = "fundamental"
+    elif ds_l.startswith(("anl", "analyst")):
+        cat = "analyst"
+    elif ds_l.startswith(("mdl", "model")):
+        cat = "model"
+    elif ds_l.startswith("opt"):
+        cat = "option"
+    elif ds_l.startswith(("nws", "news", "snt")):
+        cat = "news"
+    else:
+        cat = "other"
+    raw = blended_map.get(f"{reg_u}|D{dly_i}|{cat}")
+    if raw is None:
+        return 1.0
+    try:
+        return max(0.85, min(1.25, float(raw)))
+    except (TypeError, ValueError):
+        return 1.0
+
+
 def compute_eiv_priority_score(
     pass_prob: float,
     corr_prob: float,
@@ -1048,6 +1079,25 @@ def load_ai_tuned_pool_batch(
             elif _bf_stat_sig is not None:
                 _FILE_REGIONS_CACHE[_bf_cache_k] = (_bf_stat_sig, frozenset(_file_unseen_regions))
 
+        _blended_arm_mults: dict[str, float] = {}
+        try:
+            from worldquant_brain.marginal_usd_allocator import load_cached_blended_marginal_multipliers
+            _blended_arm_mults = load_cached_blended_marginal_multipliers(pool_dir.parent)
+        except Exception:
+            _blended_arm_mults = {}
+        for _j_idx_b, _p_tup in enumerate(pending):
+            if _blended_arm_mults and isinstance(_p_tup[6], dict):
+                _jb_d = _p_tup[6]
+                _jb_s = _jb_d.get("settings") if isinstance(_jb_d.get("settings"), Mapping) else {}
+                _jb_tilt = _infer_blended_arm_tilt(
+                    str(_jb_s.get("region") or "USA"),
+                    int(_jb_s.get("delay") if _jb_s.get("delay") is not None else 1),
+                    str(_jb_d.get("dataset_id") or ""),
+                    str(_jb_d.get("expression") or ""),
+                    _blended_arm_mults,
+                )
+                if _jb_tilt != 1.0 and "ev_score" in _jb_d:
+                    _jb_d["ev_score"] = round(float(_jb_d["ev_score"]) * _jb_tilt, 6)
         if not pending:
             return []
 

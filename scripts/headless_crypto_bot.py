@@ -1207,16 +1207,26 @@ def _run_headless_crypto_loop(
             _mgr_kwargs.pop("secondary_profiles", None)
             mgr = MultiSymbolBotManager(**_mgr_kwargs)
     def _write_hb_local_first(hb_payload: dict[str, Any], tag: str = "") -> None:
-        _mirror_state_env = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
-        if _mirror_state_env and out_path.name == "crypto_bot_heartbeat.json":
-            _local_hb = Path(_mirror_state_env) / "crypto_bot_heartbeat.json"
+        _local_hb_dir: Path | None = None
+        if out_path.name == "crypto_bot_heartbeat.json" and not os.getenv("PYTEST_CURRENT_TEST"):
+            try:
+                from data_persistence.state_paths import resolve_local_state_dir
+                _local_hb_dir = resolve_local_state_dir()
+            except Exception as _sd_exc:
+                _emit_log(bot_logger, "debug", f"[CRYPTO_LOCAL_STATE_DIR_WARN] {tag} error={_sd_exc}")
+                _env_sd = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
+                if _env_sd:
+                    _local_hb_dir = Path(_env_sd)
+        elif os.getenv("QUANT_LOCAL_STATE_DIR", "").strip() and out_path.name == "crypto_bot_heartbeat.json":
+            _local_hb_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR", "").strip())
+        if _local_hb_dir is not None:
+            _local_hb = _local_hb_dir / "crypto_bot_heartbeat.json"
             try:
                 _atomic_write_json(_local_hb, hb_payload)
             except Exception as _loc_exc:
                 _emit_log(bot_logger, "warning", f"[CRYPTO_LOCAL_HEARTBEAT_WRITE_WARN] {tag} error={_loc_exc}")
         try:
-            _mirror_state_env2 = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
-            if (not _mirror_state_env2) or out_path.name != "crypto_bot_heartbeat.json" or (Path(_mirror_state_env2) / "crypto_bot_heartbeat.json").resolve() != out_path.resolve():
+            if _local_hb_dir is None or (_local_hb_dir / "crypto_bot_heartbeat.json").resolve() != out_path.resolve():
                 _atomic_write_json(out_path, hb_payload)
         except Exception as _drv_exc:
             _emit_log(bot_logger, "warning", f"[CRYPTO_HEARTBEAT_WRITE_WARN] {tag} error={_drv_exc}")
