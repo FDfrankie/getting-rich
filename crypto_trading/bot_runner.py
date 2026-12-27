@@ -361,25 +361,40 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         side: str,
         fill_price: float,
         arrival_mid: float,
+        is_ioc: bool = False,
     ) -> None:
         if not isinstance(getattr(self, "_exec_quality_stats", None), dict):
             self._exec_quality_stats = {
                 "maker_fills": 0,
                 "taker_fills": 0,
+                "ioc_fills": 0,
+                "ioc_escalations": 0,
                 "cancels": 0,
                 "replaces": 0,
                 "adverse_pauses": 0,
                 "is_bps_sum": 0.0,
                 "is_bps_count": 0,
+                "maker_is_bps_sum": 0.0,
+                "maker_is_bps_count": 0,
+                "ioc_is_bps_sum": 0.0,
+                "ioc_is_bps_count": 0,
             }
         key = "maker_fills" if is_maker else "taker_fills"
         self._exec_quality_stats[key] = int(self._exec_quality_stats.get(key, 0)) + 1
+        if (not is_maker) and is_ioc:
+            self._exec_quality_stats["ioc_fills"] = int(self._exec_quality_stats.get("ioc_fills", 0)) + 1
         if arrival_mid > 0.0 and fill_price > 0.0:
             sign = 1.0 if str(side or "").upper() == "BUY" else -1.0
             is_bps = sign * (fill_price - arrival_mid) / arrival_mid * 10000.0
             if math.isfinite(is_bps):
                 self._exec_quality_stats["is_bps_sum"] = float(self._exec_quality_stats.get("is_bps_sum", 0.0)) + is_bps
                 self._exec_quality_stats["is_bps_count"] = int(self._exec_quality_stats.get("is_bps_count", 0)) + 1
+                if is_maker:
+                    self._exec_quality_stats["maker_is_bps_sum"] = float(self._exec_quality_stats.get("maker_is_bps_sum", 0.0)) + is_bps
+                    self._exec_quality_stats["maker_is_bps_count"] = int(self._exec_quality_stats.get("maker_is_bps_count", 0)) + 1
+                elif is_ioc:
+                    self._exec_quality_stats["ioc_is_bps_sum"] = float(self._exec_quality_stats.get("ioc_is_bps_sum", 0.0)) + is_bps
+                    self._exec_quality_stats["ioc_is_bps_count"] = int(self._exec_quality_stats.get("ioc_is_bps_count", 0)) + 1
 
     def get_fee_execution_stats(self) -> dict[str, Any]:
         tot_fills = self._maker_fills_count + self._taker_fills_count
@@ -2709,8 +2724,17 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         )
         _fetch_limit = 100 if _use_inc_cache else _req_limit
         df_high = None
+        _pf_bucket = getattr(self, "_cycle_prefetched_ohlcv", None)
+        self._cycle_prefetched_ohlcv = None
         try:
-            if hasattr(self.loader, "fetch_ohlcv_result"):
+            if isinstance(_pf_bucket, dict) and (_tf_exec, _fetch_limit) in _pf_bucket:
+                _pf_exec = _pf_bucket.get((_tf_exec, _fetch_limit))
+                df_exec = _pf_exec
+                if not _bypass_regime:
+                    df_high = _pf_bucket.get(("1h", 100))
+                if df_exec is None:
+                    raise RuntimeError("prefetched_exec_none")
+            elif hasattr(self.loader, "fetch_ohlcv_result"):
                 res_exec = self.loader.fetch_ohlcv_result(
                     limit=_fetch_limit, timeframe=_tf_exec, allow_synthetic=_allow_syn, allow_cache=_allow_syn
                 )

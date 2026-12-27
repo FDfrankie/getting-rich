@@ -741,6 +741,47 @@ class MultiSymbolBotManager:
                         for _tf_k, _tf_df in _ex.map(_prefetch_btc, sorted(_needed_tfs)):
                             if _tf_df is not None and not getattr(_tf_df, "empty", False):
                                 self._btc_df_ttl_cache[_tf_k] = (_now_pm, _tf_df)
+                _allow_syn_pf = os.getenv("CRYPTO_ALLOW_SYNTHETIC_IN_BOT", "false").strip().lower() == "true"
+                def _prefetch_bot_ohlcv(_item: tuple[str, Any]) -> tuple[Any, dict[tuple[str, int], Any] | None]:
+                    _sk, _bt = _item
+                    _ldr = getattr(_bt, "loader", None)
+                    if _ldr is None:
+                        return (_bt, None)
+                    _tf_e = str(getattr(_bt, "exec_timeframe", "4h") or "4h")
+                    _req_l = max(1000, int(getattr(getattr(_bt, "strategy", None), "min_history_bars", 1000) or 1000))
+                    _cached_e = getattr(_bt, "_cached_exec_df", None)
+                    _use_inc = _req_l > 1000 and _cached_e is not None and len(_cached_e) >= (_req_l - 50)
+                    _f_lim = 100 if _use_inc else _req_l
+                    _byp = bool(getattr(getattr(_bt, "strategy", None), "bypass_external_regime_filter", False))
+                    _out_d: dict[tuple[str, int], Any] = {}
+                    try:
+                        if hasattr(_ldr, "fetch_ohlcv_result"):
+                            _re = _ldr.fetch_ohlcv_result(limit=_f_lim, timeframe=_tf_e, allow_synthetic=_allow_syn_pf, allow_cache=_allow_syn_pf)
+                            _se = getattr(getattr(_re, "source", None), "value", str(getattr(_re, "source", "")))
+                            if _allow_syn_pf or ((not getattr(_re, "is_synthetic", False)) and _se in ("LIVE", "EXCHANGE")):
+                                _out_d[(_tf_e, _f_lim)] = _re.df
+                            else:
+                                return (_bt, None)
+                            if not _byp:
+                                _rh = _ldr.fetch_ohlcv_result(limit=100, timeframe="1h", allow_synthetic=_allow_syn_pf, allow_cache=_allow_syn_pf)
+                                _sh = getattr(getattr(_rh, "source", None), "value", str(getattr(_rh, "source", "")))
+                                if _allow_syn_pf or ((not getattr(_rh, "is_synthetic", False)) and _sh in ("LIVE", "EXCHANGE")):
+                                    _out_d[("1h", 100)] = _rh.df
+                                else:
+                                    return (_bt, None)
+                        elif hasattr(_ldr, "fetch_ohlcv"):
+                            _out_d[(_tf_e, _f_lim)] = _ldr.fetch_ohlcv(limit=_f_lim, timeframe=_tf_e, allow_synthetic=_allow_syn_pf)
+                            if not _byp:
+                                _out_d[("1h", 100)] = _ldr.fetch_ohlcv(limit=100, timeframe="1h", allow_synthetic=_allow_syn_pf)
+                        else:
+                            return (_bt, None)
+                        return (_bt, _out_d if _out_d else None)
+                    except Exception:
+                        return (_bt, None)
+                with ThreadPoolExecutor(max_workers=min(8, max(1, len(self.bots)))) as _bex:
+                    for _bt_obj, _pf_map in _bex.map(_prefetch_bot_ohlcv, list(self.bots.items())):
+                        if _pf_map is not None:
+                            _bt_obj._cycle_prefetched_ohlcv = _pf_map
             except Exception as _pf_exc:
                 _logger.debug("step_all parallel btc prefetch skipped: %s", _pf_exc)
         _fetch_ms += (time.perf_counter() - _t_f0) * 1000.0
@@ -871,6 +912,7 @@ class MultiSymbolBotManager:
                     }
             except Exception as _net_exc:
                 _logger.debug("step_all multi-sleeve netting skipped: %s", _net_exc)
+        _compute_ms = (time.perf_counter() - _t_c0) * 1000.0
         for sym, bot in self.bots.items():
             try:
                 real_sym = str(getattr(bot, "symbol", sym))

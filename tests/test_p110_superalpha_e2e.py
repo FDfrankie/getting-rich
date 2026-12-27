@@ -106,18 +106,42 @@ def test_maybe_run_daily_super_alpha_retries_then_submits_and_locks(tmp_path: Pa
             self.submitted.append((alpha_id, region))
             return {"success": True, "alpha_id": alpha_id, "status": "SUBMITTED"}
 
+    import json
+
+    ready_path = tmp_path / "superalpha_ready_baskets.json"
+    ready_path.write_text(
+        json.dumps(
+            {
+                "ok": True,
+                "live_submitted_baskets": [
+                    {
+                        "member_ids": [f"SUB_{i}" for i in range(10)],
+                        "members": [{"alpha_id": f"SUB_{i}", "region": "USA", "delay": 1} for i in range(10)],
+                        "recommended_weighting": "combo_a_algo2",
+                        "combo_expression": "scale(combo_a(alpha, nlength=255, mode='algo2'))",
+                        "consultant_payout_multiplier_lift": 1.50,
+                        "max_pairwise_corr": 0.25,
+                        "portfolio_turnover": 0.14,
+                        "unlock_requires_regular_alphas": False,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
     client = _FakeClient()
 
-    r1 = maybe_run_daily_super_alpha(client, db_path, day_str="2026-12-06")
+    r1 = maybe_run_daily_super_alpha(client, db_path, day_str="2026-12-06", ready_baskets_path=ready_path)
     assert r1["ran"] is True and r1["success"] is False and r1["attempts"] == 1
 
-    r2 = maybe_run_daily_super_alpha(client, db_path, day_str="2026-12-06")
+    r2 = maybe_run_daily_super_alpha(client, db_path, day_str="2026-12-06", ready_baskets_path=ready_path)
     assert r2["ran"] is True and r2["success"] is True and r2["submitted"] is True
     assert r2["combo_mode"] == "combo_a_algo2"
     assert client.archived == ["SA_WIN_99"]
     assert client.submitted == [("SA_WIN_99", "USA")]
 
-    r3 = maybe_run_daily_super_alpha(client, db_path, day_str="2026-12-06")
+    r3 = maybe_run_daily_super_alpha(client, db_path, day_str="2026-12-06", ready_baskets_path=ready_path)
     assert r3["ran"] is False and r3["reason"] == "ALREADY_SUBMITTED_TODAY"
 
 def test_pre_dispatch_dedup_drops_exact_and_same_region_corr_clones_but_allows_cross_region():

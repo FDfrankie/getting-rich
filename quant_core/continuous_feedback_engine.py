@@ -403,6 +403,8 @@ def run_brain_feedback_cycle(
             else None
         ),
         "corr_region_delay_metrics": dict(model_summary.get("regional_delay_metrics") or model_summary.get("corr_region_delay_metrics") or {}),
+        "within_region_corr_auc": model_summary.get("within_region_corr_auc"),
+        "within_region_corr_ece": model_summary.get("within_region_corr_ece"),
         "corr_model_conditional": bool(model_summary.get("corr_model_conditional", False)),
         "pass_p_at_20": round(_safe_float(model_summary.get("pass_p_at_20"), 0.0), 4),
         "pass_p_at_50": round(_safe_float(model_summary.get("pass_p_at_50"), 0.0), 4),

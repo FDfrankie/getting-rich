@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-27T18:26:17.167149+00:00",
-  "head_applied_patch": "P591",
-  "next_patch_id": 592,
+  "updated_at_utc": "2026-12-27T18:59:49.419212+00:00",
+  "head_applied_patch": "P592",
+  "next_patch_id": 593,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -617,7 +617,7 @@
     "P587",
     "P588"
   ],
-  "latest_patch_id": "P588",
+  "latest_patch_id": "P592",
   "last_updated": "2026-12-27T10:42:22.858274+00:00",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
@@ -717,7 +717,7 @@
     "P587": "P587 Crypto Sleeve-C max_open_positions sync + rebalance rejection observability + USA D0 sales/assets decongestion: (1) multi_symbol_runner.py syncs portfolio_allocator.max_open_positions (12 under Sleeve C) into every child bot.risk_manager.max_open_positions at init and step_all, unblocking flat Sleeve-A entries such as ETH/USDT (target_weight=+0.0817) that were silently rejected by default max_open_positions=3 when 6 positions were open; bot_runner.py captures execute_order bool return in CONTINUOUS_MAKER_REBALANCE and writes MAKER_REBALANCE_BLOCKED when rejected. (2) d0_and_ast_engine.py replaces crowded static USA D0 sales/assets template (O0zmPwP1/LLz6XbW9 prod_corr=0.932-0.935) with 63d ts_delta + vector_neut(..., rank(ts_std_dev(returns, 20))). Added tests/test_p587_sleeve_c_max_pos_sync_and_d0_decongestion.py.",
     "P588": "P588 full-stack wakeup, closed-loop repair, SuperAlpha portfolio optimization, Crypto Digital Twin ablation & state-machine invariants: (1) Quant_BrainMiner EST 05:05Z standby wakeup + Persona cookie reuse + Watchdog EST reset (auth_session.py, miner_service.py, watchdog_check.ps1); (2) CorrModel v5 weighted train_prior + OOF/Holdout parity + loop guard + refresh_corr_prior_shift_buffer (local_alpha_prescreener.py, continuous_feedback_engine.py); (3) Triage Incremental canon_norm backfill + funnel_reference_db cross-check + Tier-C re-promotion (ai_tuned_triage_index.py); (4) PostMortem multi-tier scan (-72h/-14d/candidate_pool) + negative_hypotheses read + Tier-2 structural tags (post_mortem_repair.py); (5) SuperAlpha 41-alpha correlation matrix + 17/211 Pyramid x Osmosis map + portfolio simulation + LLz6XbW9 targeted USA D0 batch; (6) Crypto Live-vs-Backtest 5-factor Digital Twin + 12-variant 4-Gate ablation (REJECT_ALL_KEEP_BASELINE_3SLEEVE); (7) Cross-process state-machine invariant suite (tests/test_p587_state_machine_invariants.py)."
   },
-  "updated_at_taipei": "2026-12-27 18:42:22+08:00",
+  "updated_at_taipei": "2026-12-28 02:59:49+08:00",
   "patches": [
     {
       "patch_id": "P471",

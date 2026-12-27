@@ -1638,6 +1638,73 @@ def _regional_metrics(y_true: np.ndarray, probs: np.ndarray | None, regions: lis
     return out
 
 
+def apply_region_delay_reliability_shrinkage(
+    raw_prob: float,
+    rd_metric: Mapping[str, Any] | None,
+    *,
+    default_prior: float = 0.25,
+) -> tuple[float, float]:
+    rp = max(0.0, min(1.0, float(raw_prob)))
+    if not isinstance(rd_metric, Mapping):
+        return (rp, 1.0)
+    n_val = int(rd_metric.get("n") or 0)
+    auc_raw = rd_metric.get("auc")
+    if auc_raw is None or isinstance(auc_raw, bool):
+        return (float(rd_metric.get("pos_rate", default_prior) or default_prior), 0.0)
+    try:
+        auc_v = float(auc_raw)
+    except (TypeError, ValueError):
+        return (float(rd_metric.get("pos_rate", default_prior) or default_prior), 0.0)
+    if not math.isfinite(auc_v):
+        return (float(rd_metric.get("pos_rate", default_prior) or default_prior), 0.0)
+    n_w = min(1.0, max(0.0, float(n_val) / 40.0))
+    auc_w = 0.0 if auc_v <= 0.50 else min(1.0, (auc_v - 0.50) / 0.08)
+    rel_w = round(n_w * auc_w, 4)
+    base_rate = float(rd_metric.get("pos_rate") if rd_metric.get("pos_rate") is not None else default_prior)
+    base_rate = max(0.01, min(0.99, base_rate))
+    shrunk = (rel_w * rp) + ((1.0 - rel_w) * base_rate)
+    return (max(0.0, min(1.0, shrunk)), rel_w)
+
+
+def compute_weighted_within_region_metrics(
+    rd_metrics: Mapping[str, Mapping[str, Any]] | None,
+) -> dict[str, float | None]:
+    if not isinstance(rd_metrics, Mapping) or not rd_metrics:
+        return {"within_region_corr_auc": None, "within_region_corr_ece": None}
+    auc_num = 0.0
+    auc_den = 0.0
+    ece_num = 0.0
+    ece_den = 0.0
+    for m in rd_metrics.values():
+        if not isinstance(m, Mapping):
+            continue
+        n = int(m.get("n") or 0)
+        if n <= 0:
+            continue
+        auc_v = m.get("auc")
+        if auc_v is not None and not isinstance(auc_v, bool):
+            try:
+                af = float(auc_v)
+                if math.isfinite(af):
+                    auc_num += af * n
+                    auc_den += n
+            except (TypeError, ValueError):
+                auc_den += 0.0
+        ece_v = m.get("ece")
+        if ece_v is not None and not isinstance(ece_v, bool):
+            try:
+                ef = float(ece_v)
+                if math.isfinite(ef):
+                    ece_num += ef * n
+                    ece_den += n
+            except (TypeError, ValueError):
+                ece_den += 0.0
+    return {
+        "within_region_corr_auc": round(auc_num / auc_den, 4) if auc_den > 0.0 else None,
+        "within_region_corr_ece": round(ece_num / ece_den, 4) if ece_den > 0.0 else None,
+    }
+
+
 def _regional_delay_metrics(
     y_true: np.ndarray,
     probs: np.ndarray | None,
@@ -2527,6 +2594,9 @@ def train_brain_surrogate_models(
         corr_brier, corr_ece = _compute_brier_and_ece(yc_va, corr_probs_va)
         corr_reg_metrics = _regional_metrics(yc_va, corr_probs_va, reg_c_va)
         corr_rd_metrics = _regional_delay_metrics(yc_va, corr_probs_va, reg_c_va, dly_c_va)
+        _wr_metrics = compute_weighted_within_region_metrics(corr_rd_metrics)
+        corr_within_auc = _wr_metrics["within_region_corr_auc"]
+        corr_within_ece = _wr_metrics["within_region_corr_ece"]
         corr_train_n, corr_val_n = int(c_tr_end), int(n_chk - c_cut)
         corr_pos_val = round(float(np.mean(yc_va)), 4)
         corr_cols = list(corr_lowdim_cols)
@@ -2687,6 +2757,10 @@ def train_brain_surrogate_models(
         corr_cal = _calibrate_corr_threshold(yp_va, yc_va_f, corr_probs_va)
         corr_brier, corr_ece = _compute_brier_and_ece(yc_va_f, corr_probs_va)
         corr_reg_metrics = _regional_metrics(yc_va_f, corr_probs_va, reg_va)
+        corr_rd_metrics = _regional_delay_metrics(yc_va_f, corr_probs_va, reg_va, dly_va) if 'dly_va' in locals() else {}
+        _wr_m_f = compute_weighted_within_region_metrics(corr_rd_metrics)
+        corr_within_auc = _wr_m_f["within_region_corr_auc"]
+        corr_within_ece = _wr_m_f["within_region_corr_ece"]
         corr_train_n, corr_val_n = int(cut), int(len(X_arr) - cut)
         corr_pos_val = round(float(np.mean(yc_va_f)), 4)
 
@@ -2819,6 +2893,8 @@ def train_brain_surrogate_models(
             "oof_fold_metrics": _eff_oof_fold_metrics,
             "corr_regional_metrics": _eff_corr_reg_m,
             "corr_region_delay_metrics": _eff_corr_rd_m,
+            "within_region_corr_auc": compute_weighted_within_region_metrics(_eff_corr_rd_m)["within_region_corr_auc"],
+            "within_region_corr_ece": compute_weighted_within_region_metrics(_eff_corr_rd_m)["within_region_corr_ece"],
             "chronological_split": {"train": int(cut), "val": int(len(X_arr) - cut)} if _use_pass_new else (_prev_art.get("chronological_split") or {"train": int(_prev_m.get("train_rows") or 0), "val": int(_prev_m.get("val_rows") or 0)}),
             "corr_chronological_split": _eff_corr_split,
         }
@@ -2859,6 +2935,8 @@ def train_brain_surrogate_models(
                 "corr": _eff_corr_reg_m,
             },
             "regional_delay_metrics": _eff_corr_rd_m,
+            "within_region_corr_auc": compute_weighted_within_region_metrics(_eff_corr_rd_m)["within_region_corr_auc"],
+            "within_region_corr_ece": compute_weighted_within_region_metrics(_eff_corr_rd_m)["within_region_corr_ece"],
             "top_features_pass": pass_imp if _use_pass_new else _prev_m.get("top_features_pass", []),
             "top_features_corr": corr_imp if _use_corr_new else _prev_m.get("top_features_corr", []),
         }
@@ -3250,11 +3328,15 @@ def score_alpha_with_surrogate(
             _rd_ece = _rd_m.get("ece")
             if _rd_n >= 25 and ((_rd_auc is None or float(_rd_auc) < 0.55) or (_rd_ece is not None and float(_rd_ece) > 0.15)):
                 _corr_gate_trusted = False
+        _raw_p_corr = float(p_corr)
+        _eff_p_corr, _rel_w = apply_region_delay_reliability_shrinkage(_raw_p_corr, _rd_m)
         return {
             "ok": True,
             "surrogate_active": True,
             "pass_prob": round(max(0.0, min(1.0, p_pass)), 4),
-            "corr_risk_prob": round(max(0.0, min(1.0, p_corr)), 4),
+            "corr_risk_prob": round(max(0.0, min(1.0, _eff_p_corr)), 4),
+            "raw_corr_risk_prob": round(max(0.0, min(1.0, _raw_p_corr)), 4),
+            "reliability_weight": _rel_w,
             "recommended_corr_threshold": rec_thr_val,
             "corr_gate_trusted": _corr_gate_trusted,
             "estimator_kind": _est_kind,

@@ -1,7 +1,7 @@
 {
   "ok": true,
   "schema_version": "superalpha_ready_baskets_p591_v2",
-  "generated_at_utc": "2026-12-27T18:09:27.882277+00:00",
+  "generated_at_utc": "2026-12-27T18:43:36.065271+00:00",
   "vault_db_path": "C:\\quant_envs\\state\\alpha_vault.db",
   "precheck_gates": {
     "hard_corr_veto": 0.7,

@@ -478,6 +478,115 @@ def generate_usa_d0_candidates(limit: int = 18) -> List[Dict[str, Any]]:
     return result
 
 
+def generate_usa_d0_pv_power_pool_batch(limit: int = 40) -> List[Dict[str, Any]]:
+    from worldquant_brain.consultant_rules import count_expression_operators
+    from worldquant_brain.fastexpr_linter import lint_fastexpr
+
+    core_specs: List[Tuple[str, str, int]] = [
+        ("group_neutralize(-rank(ts_delta(close, 1)), subindustry)", "CROWDING", 1),
+        ("group_neutralize(-rank(ts_delta(close, 2)), industry)", "FAST", 1),
+        ("group_neutralize(-rank(ts_delta(close, 3)), subindustry)", "REVERSION_AND_MOMENTUM", 2),
+        ("group_neutralize(-rank(ts_delta(close, 5)), industry)", "SUBINDUSTRY", 2),
+        ("group_neutralize(-rank(ts_zscore(close, 10)), subindustry)", "CROWDING", 1),
+        ("group_neutralize(-rank(ts_zscore(close, 20)), industry)", "FAST", 2),
+        ("group_neutralize(-rank(ts_rank(close, 10)), subindustry)", "REVERSION_AND_MOMENTUM", 1),
+        ("group_neutralize(-rank(ts_rank(close, 20)), industry)", "SUBINDUSTRY", 2),
+        ("group_neutralize(-rank(ts_delta(vwap, 1)), subindustry)", "CROWDING", 1),
+        ("group_neutralize(-rank(ts_delta(vwap, 3)), industry)", "FAST", 2),
+        ("group_neutralize(-rank(ts_zscore(vwap, 15)), subindustry)", "REVERSION_AND_MOMENTUM", 2),
+        ("group_neutralize(-rank(ts_rank(vwap, 15)), industry)", "SUBINDUSTRY", 1),
+        ("group_neutralize(-rank(divide(subtract(close, open), open)), subindustry)", "CROWDING", 0),
+        ("group_neutralize(-rank(divide(subtract(close, open), open)), industry)", "FAST", 1),
+        ("group_neutralize(-rank(divide(subtract(close, vwap), vwap)), subindustry)", "REVERSION_AND_MOMENTUM", 0),
+        ("group_neutralize(-rank(divide(subtract(close, vwap), vwap)), industry)", "SUBINDUSTRY", 1),
+        ("group_neutralize(-rank(divide(subtract(vwap, open), open)), subindustry)", "CROWDING", 1),
+        ("group_neutralize(-rank(divide(subtract(open, ts_delay(close, 1)), close)), industry)", "FAST", 0),
+        ("group_neutralize(-rank(divide(subtract(open, ts_delay(close, 1)), close)), subindustry)", "REVERSION_AND_MOMENTUM", 1),
+        ("group_neutralize(-rank(divide(subtract(close, low), subtract(high, low) + 0.0001)), subindustry)", "CROWDING", 1),
+        ("group_neutralize(-rank(divide(subtract(high, close), subtract(high, low) + 0.0001)), industry)", "FAST", 1),
+        ("group_neutralize(-rank(divide(subtract(vwap, low), subtract(high, low) + 0.0001)), subindustry)", "REVERSION_AND_MOMENTUM", 2),
+        ("group_neutralize(-rank(ts_corr(close, volume, 10)), subindustry)", "CROWDING", 2),
+        ("group_neutralize(-rank(ts_corr(close, volume, 20)), industry)", "FAST", 2),
+        ("group_neutralize(-rank(ts_corr(open, volume, 15)), subindustry)", "REVERSION_AND_MOMENTUM", 2),
+        ("group_neutralize(-rank(ts_corr(vwap, volume, 12)), industry)", "SUBINDUSTRY", 2),
+        ("group_neutralize(-rank(ts_corr(returns, volume, 10)), subindustry)", "CROWDING", 1),
+        ("group_neutralize(-rank(ts_corr(returns, volume, 20)), industry)", "FAST", 2),
+        ("group_neutralize(-rank(ts_decay_linear(returns, 3)), subindustry)", "CROWDING", 0),
+        ("group_neutralize(-rank(ts_decay_linear(returns, 5)), industry)", "FAST", 1),
+        ("group_neutralize(-rank(ts_decay_linear(returns, 8)), subindustry)", "REVERSION_AND_MOMENTUM", 1),
+        ("group_neutralize(rank(ts_decay_linear(returns, 20)), industry)", "SUBINDUSTRY", 2),
+        ("group_neutralize(-rank(multiply(returns, ts_rank(volume, 10))), subindustry)", "CROWDING", 1),
+        ("group_neutralize(-rank(multiply(returns, ts_rank(volume, 20))), industry)", "FAST", 2),
+        ("group_neutralize(-rank(multiply(ts_delta(close, 1), divide(volume, adv20 + 1.0))), subindustry)", "REVERSION_AND_MOMENTUM", 1),
+        ("group_neutralize(-rank(multiply(ts_delta(vwap, 2), divide(volume, adv20 + 1.0))), industry)", "SUBINDUSTRY", 2),
+        ("group_neutralize(-rank(ts_av_diff(close, 10)), subindustry)", "CROWDING", 1),
+        ("group_neutralize(-rank(ts_av_diff(vwap, 10)), industry)", "FAST", 2),
+        ("group_neutralize(-rank(ts_zscore(divide(volume, adv20 + 1.0), 15)), subindustry)", "REVERSION_AND_MOMENTUM", 2),
+        ("group_neutralize(rank(ts_rank(divide(adv20, cap + 1.0), 20)), industry)", "SUBINDUSTRY", 3),
+        ("group_neutralize(winsorize(-ts_zscore(returns, 5), std=3.0), subindustry)", "CROWDING", 1),
+        ("group_neutralize(winsorize(-ts_zscore(returns, 10), std=3.0), industry)", "FAST", 2),
+        ("group_neutralize(winsorize(-ts_corr(ts_delta(close, 1), ts_delta(volume, 1), 15), std=3.0), subindustry)", "REVERSION_AND_MOMENTUM", 2),
+        ("group_neutralize(winsorize(ts_mean(returns, 21) - ts_mean(returns, 5), std=3.0), industry)", "SUBINDUSTRY", 2),
+        ("group_rank(-ts_delta(close, 1) * ts_rank(volume, 15), subindustry)", "CROWDING", 2),
+        ("group_rank(-ts_delta(vwap, 2) * ts_rank(adv20, 20), industry)", "FAST", 2),
+        ("group_rank(-divide(subtract(close, open), open + 0.0001), subindustry)", "REVERSION_AND_MOMENTUM", 1),
+        ("group_rank(-divide(subtract(close, vwap), vwap + 0.0001), industry)", "SUBINDUSTRY", 1),
+    ]
+    out: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    for idx, (expr, neut, decay) in enumerate(core_specs):
+        if len(out) >= limit:
+            break
+        norm = re.sub(r"\s+", "", expr.lower())
+        if norm in seen:
+            continue
+        sett = {
+            "instrumentType": "EQUITY",
+            "region": "USA",
+            "universe": "TOP3000",
+            "delay": 0,
+            "decay": int(decay),
+            "neutralization": neut,
+            "truncation": 0.04,
+            "pasteurization": "ON",
+            "unitHandling": "VERIFY",
+            "nanHandling": "ON",
+            "language": "FASTEXPR",
+            "maxTrade": "OFF",
+            "simulationMode": "QUICK",
+            "testPeriod": "P2Y0M",
+            "visualization": False,
+        }
+        ops_cnt = count_expression_operators(expr)
+        _, flds = _extract_ops_and_fields(expr)
+        fld_set = {f.lower() for f in flds}
+        if ops_cnt > 8 or len(fld_set) > 3 or not fld_set:
+            continue
+        v = validate_usa_d0_expression(expr, sett)
+        if not v.get("ok"):
+            continue
+        lres = lint_fastexpr(expr, sett, consultant_mode=True)
+        if not lres.get("ok"):
+            continue
+        seen.add(norm)
+        out.append({
+            "id": f"usa_d0_pv_pp_{idx}",
+            "parent_alpha_id": f"usa_d0_pv_pp_{idx}",
+            "theme": "pv",
+            "dataset_id": "pv_d0_pp",
+            "region": "USA",
+            "delay": 0,
+            "expression": expr,
+            "settings": sett,
+            "operator_count": ops_cnt,
+            "field_count": len(fld_set),
+            "track_hint": "POWER_POOL_PURE",
+            "source": "P592_USA_D0_PV_POWER_POOL_PURE",
+            "priority": 190,
+        })
+    return out
+
+
 def _estimate_basket_metrics(items: Sequence[Dict[str, Any]], weights: Sequence[float]) -> Dict[str, Any]:
     if not items or not weights or len(items) != len(weights):
         return {

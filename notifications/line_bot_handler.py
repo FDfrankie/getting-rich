@@ -2150,6 +2150,12 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
         except Exception:
             _dt_qm_usdt = None
         _is_bit = f"｜IS {_hb_is_bps:.2f}bps" if _hb_is_bps is not None else ""
+        try:
+            _mv_ioc = _eq_hb.get("maker_vs_ioc_is_bps") if isinstance(_eq_hb, dict) else None
+            if isinstance(_mv_ioc, dict) and (float(_mv_ioc.get("maker_mean_is_bps") or 0.0) != 0.0 or float(_mv_ioc.get("ioc_mean_is_bps") or 0.0) != 0.0):
+                _is_bit += f"(M:{_num_or(_mv_ioc.get('maker_mean_is_bps'), 0.0):.1f}/I:{_num_or(_mv_ioc.get('ioc_mean_is_bps'), 0.0):.1f})"
+        except Exception:
+            _is_bit = _is_bit
         _qm_bit = f"｜漏單 {_dt_qm_usdt:+.2f}" if _dt_qm_usdt is not None else ""
         _rc_n = int(_tca.get("rapid_churn_count") or 0)
         _rc_pnl = _num_or(_tca.get("rapid_churn_realized_pnl_usdt"), 0.0)

@@ -16,6 +16,8 @@ Closed-loop workflow:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import logging
 import math
 import os
@@ -705,6 +707,7 @@ def maybe_run_daily_super_alpha(
     *,
     day_str: str | None = None,
     max_daily_attempts: int = 3,
+    ready_baskets_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Generate, validate, archive, and auto-submit up to 1 SuperAlpha per day in Consultant mode."""
     if not is_consultant_mode():
@@ -751,29 +754,88 @@ def maybe_run_daily_super_alpha(
         _logger.debug("maybe_run_daily_super_alpha DB check failed: %s", _db_exc)
         return {"ran": False, "reason": f"DB_ERROR:{type(_db_exc).__name__}"}
 
-    from worldquant_brain.consultant_rules import build_superalpha_selection_plan
-    from worldquant_brain.osmosis_and_superalpha_optimizer import build_superalpha_basket
-    from worldquant_brain.reserve_retest_engine import ReserveRetestEngine
+    from worldquant_brain.superalpha_optimizer import assemble_and_precheck_superalpha_candidates
 
-    pool = ReserveRetestEngine(db_s).load_reserve_pool()
-    basket = build_superalpha_basket(pool)
-    if (not basket.ok) and len(pool) < 10 and submitted_pool_count < 10:
-        return {"ran": False, "reason": "INSUFFICIENT_RESERVE_POOL", "pool_size": len(pool), "submitted_count": submitted_pool_count}
+    ready_path = Path(ready_baskets_path) if ready_baskets_path is not None else (Path(__file__).resolve().parents[1] / "data_persistence" / "superalpha_ready_baskets.json")
+    ready_payload: dict[str, Any] = {}
+    if ready_path.is_file():
+        try:
+            loaded_rp = json.loads(ready_path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded_rp, dict) and loaded_rp.get("ok"):
+                ready_payload = loaded_rp
+        except Exception as _rp_exc:
+            _logger.debug("superalpha_ready_baskets load skipped: %s", _rp_exc)
+    if not ready_payload:
+        try:
+            ready_payload = assemble_and_precheck_superalpha_candidates(vault_db_path=db_s, output_path=None)
+        except Exception as _sa_exc:
+            _logger.debug("assemble_and_precheck_superalpha_candidates failed: %s", _sa_exc)
+            ready_payload = {}
 
-    combo_ladder = ("combo_a", "combo_a_algo2", "low_turnover_fitness")
-    chosen_mode = combo_ladder[prior_attempts % len(combo_ladder)]
-    plan = build_superalpha_selection_plan(pool, combo_mode=chosen_mode, region="AUTO")
-    sel_expr = str(
-        plan.get("selection_expression")
-        or "own && (self_correlation < 0.30) && (prod_correlation < 0.70) && (turnover >= 0.02) && (turnover <= 0.40) && (operator_count <= 200) ? (sharpe * fitness) : 0"
+    live_baskets = list(ready_payload.get("live_submitted_baskets") or [])
+    if not live_baskets:
+        return {"ran": False, "reason": "NO_LIVE_SUBMITTED_BASKETS", "submitted_count": submitted_pool_count}
+
+    tried_hashes: set[str] = set()
+    try:
+        with managed_connection(db_s, immediate_write=True) as conn:
+            cols_sa = {r[1] for r in conn.execute("PRAGMA table_info(superalpha_daily_runs)").fetchall()}
+            if "basket_hash" not in cols_sa:
+                conn.execute("ALTER TABLE superalpha_daily_runs ADD COLUMN basket_hash TEXT")
+            for hr in conn.execute(
+                "SELECT basket_hash FROM superalpha_daily_runs WHERE basket_hash IS NOT NULL AND (status IN ('SUBMITTED', 'NOT_PERMISSIONED', 'RESERVE_ARCHIVED') OR run_date != ?)",
+                (day,),
+            ).fetchall():
+                if hr[0]:
+                    tried_hashes.add(str(hr[0]))
+    except Exception as _bh_exc:
+        _logger.debug("superalpha basket_hash check skipped: %s", _bh_exc)
+
+    chosen_basket = None
+    chosen_hash = ""
+    for b_cand in sorted(live_baskets, key=lambda x: float(x.get("consultant_payout_multiplier_lift") or 0.0), reverse=True):
+        m_ids_c = sorted(str(m) for m in (b_cand.get("member_ids") or []) if m)
+        if not m_ids_c or b_cand.get("unlock_requires_regular_alphas"):
+            continue
+        if float(b_cand.get("max_pairwise_corr") or 0.0) >= 0.70 or float(b_cand.get("portfolio_turnover") or 0.0) > 0.40:
+            continue
+        bh = hashlib.sha256(f"{'|'.join(m_ids_c)}:{b_cand.get('combo_expression') or ''}".encode("utf-8")).hexdigest()[:16]
+        if bh in tried_hashes:
+            continue
+        chosen_basket = b_cand
+        chosen_hash = bh
+        break
+    if chosen_basket is None:
+        return {"ran": False, "reason": "ALL_LIVE_BASKETS_ALREADY_TRIED", "live_baskets_count": len(live_baskets)}
+
+    chosen_mode = str(chosen_basket.get("recommended_weighting") or "risk_parity")
+    combo_expr = str(chosen_basket.get("combo_expression") or "scale(combo_a(alpha, nlength=255, mode='algo2'))")
+    member_filter = " || ".join(f"(id == '{mid}')" for mid in (chosen_basket.get("member_ids") or []))
+    sel_expr = (
+        f"own && ({member_filter}) && (self_correlation < 0.70) && (turnover <= 0.40) ? (sharpe * fitness) : 0"
+        if member_filter
+        else "own && (self_correlation < 0.30) && (prod_correlation < 0.70) && (turnover >= 0.02) && (turnover <= 0.40) ? (sharpe * fitness) : 0"
     )
-    combo_expr = str(plan.get("combo_expression") or "combo_a(alpha, nlength=255, mode='algo1')")
-    plan_region = str(plan.get("region") or "USA").strip().upper() or "USA"
-
+    first_reg = str(((chosen_basket.get("members") or [{}])[0]).get("region") or "USA").strip().upper() or "USA"
+    plan_region = first_reg
+    sa_settings = {
+        "instrumentType": "EQUITY",
+        "region": plan_region,
+        "universe": "TOP3000" if plan_region == "USA" else "TOP2500",
+        "delay": 1,
+        "decay": 0,
+        "neutralization": "SUBINDUSTRY",
+        "truncation": 0.08,
+        "pasteurization": "ON",
+        "unitHandling": "VERIFY",
+        "nanHandling": "ON",
+        "language": "FASTEXPR",
+        "visualization": False,
+    }
     res = client.simulate_super_alpha(
         combo=combo_expr,
         selection=sel_expr,
-        settings=plan.get("settings"),
+        settings=sa_settings,
     )
     aid = str(res.get("alpha_id") or "")
     ok = bool(res.get("success")) and bool(aid)
@@ -792,7 +854,7 @@ def maybe_run_daily_super_alpha(
                 float(res.get("fitness") or 0.0),
                 float(res.get("turnover") or 0.15),
                 float(res.get("margin") or 0.0),
-                settings=plan.get("settings") if isinstance(plan.get("settings"), dict) else None,
+                settings=sa_settings,
                 submit_status="CONSULTANT_RESERVE",
                 source="DAILY_SUPERALPHA",
             )
@@ -801,7 +863,7 @@ def maybe_run_daily_super_alpha(
                 submit_res = client.submit_daily_superalpha(aid, region=plan_region, day_str=day)
                 if isinstance(submit_res, dict) and (submit_res.get("success") or str(submit_res.get("status") or "").upper() == "SUPERALPHA_DAILY_QUOTA_REACHED"):
                     final_status = "SUBMITTED"
-                    print(f"[DAILY_SUPERALPHA] SuperAlpha {aid} finalized ({submit_res.get('status')}, region={plan_region}, combo={chosen_mode})", flush=True)
+                    print(f"[DAILY_SUPERALPHA] SuperAlpha {aid} finalized ({submit_res.get('status')}, region={plan_region}, combo={chosen_mode}, basket={chosen_hash})", flush=True)
                 else:
                     print(f"[DAILY_SUPERALPHA] Simulated {aid} (region={plan_region}, combo={chosen_mode}) but submit skipped/failed: {submit_res}", flush=True)
             except Exception as _sub_exc:
@@ -812,8 +874,8 @@ def maybe_run_daily_super_alpha(
     try:
         with managed_connection(db_s, immediate_write=True) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO superalpha_daily_runs (run_date, alpha_id, status, created_at, attempts) VALUES (?, ?, ?, ?, ?)",
-                (day, aid, final_status, now_iso, new_attempts),
+                "INSERT OR REPLACE INTO superalpha_daily_runs (run_date, alpha_id, status, created_at, attempts, basket_hash) VALUES (?, ?, ?, ?, ?, ?)",
+                (day, aid, final_status, now_iso, new_attempts, chosen_hash),
             )
     except Exception as _ins_exc:
         _logger.debug("superalpha_daily_runs write failed: %s", _ins_exc)
@@ -824,6 +886,7 @@ def maybe_run_daily_super_alpha(
         "alpha_id": aid,
         "region": plan_region,
         "combo_mode": chosen_mode,
+        "basket_hash": chosen_hash,
         "attempts": new_attempts,
         "result": res,
         "submit_result": submit_res,

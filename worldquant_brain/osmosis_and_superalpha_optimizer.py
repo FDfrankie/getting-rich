@@ -1,4 +1,4 @@
-"""P98 Consultant Profit-Max: SuperAlpha <=8,000 Ops Guard & Weekly 100,000-pt Osmosis Optimizer."""
+"""Legacy compatibility wrapper (superseded in production by superalpha_optimizer.py as of P592)."""
 from __future__ import annotations
 
 import math
