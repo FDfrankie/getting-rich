@@ -58,7 +58,12 @@ def filter_submit_ready_elites(
             ft = float(raw.get("fitness") or 0.0)
         except (TypeError, ValueError):
             continue
-        if math.isfinite(sh) and math.isfinite(ft) and sh >= float(min_sharpe) and ft >= float(min_fitness):
+        if not (math.isfinite(sh) and math.isfinite(ft)):
+            continue
+        _sett = raw.get("settings") if isinstance(raw.get("settings"), Mapping) else {}
+        _reg = str(raw.get("region") or _sett.get("region") or "USA").strip().upper()
+        _eff_min_sh = max(float(min_sharpe), 2.08) if _reg == "CHN" else float(min_sharpe)
+        if sh >= _eff_min_sh and ft >= float(min_fitness):
             elites.append(dict(raw))
 
     def _sort_key(row: Mapping[str, Any]) -> tuple[float, float, float]:

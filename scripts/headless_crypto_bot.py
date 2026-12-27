@@ -589,6 +589,96 @@ def _should_consume_crypto_restart_flag(proc_start_ts: float, flag_paths: list[P
     return triggered
 
 
+def bootstrap_approved_profile_env(
+    base_dir: Path | None = None,
+    *,
+    force: bool = False,
+) -> dict[str, str]:
+    root = Path(base_dir) if base_dir is not None else BASE_DIR
+    applied: dict[str, str] = {}
+    chosen_profile = "vol_target_tsmom_4h"
+    chosen_symbols = "ETH/USDT,XRP/USDT,LINK/USDT,SUI/USDT"
+    chosen_tfs = "ETH/USDT:4h,XRP/USDT:4h,LINK/USDT:4h,SUI/USDT:4h"
+    chosen_sym_profiles = ""
+    chosen_sec_profiles = ""
+    is_live_approved = False
+    ap_path = root / "data_persistence" / "approved_crypto_profiles.json"
+    if ap_path.is_file():
+        try:
+            ap_obj = json.loads(ap_path.read_text(encoding="utf-8-sig"))
+            if isinstance(ap_obj, dict):
+                is_live_approved = ap_obj.get("live_order_entry_approved") is True
+                eligible = [
+                    r
+                    for r in (ap_obj.get("profiles") or [])
+                    if isinstance(r, dict) and str(r.get("verdict") or "").upper() in ("PROMOTE", "PAPER_ONLY")
+                ]
+                if eligible:
+                    ranked = sorted(
+                        eligible,
+                        key=lambda r: (
+                            1 if str(r.get("verdict") or "").upper() == "PROMOTE" else 0,
+                            float(r.get("full_net_return_pct") or 0.0),
+                            float(r.get("crypto_fitness") or 0.0),
+                        ),
+                        reverse=True,
+                    )
+                    chosen_profile = str(ranked[0].get("strategy_name") or chosen_profile).strip().lower()
+                    sym_list: list[str] = []
+                    tf_list: list[str] = []
+                    prof_list: list[str] = []
+                    sec_list: list[str] = []
+                    for row in ranked:
+                        s_raw = str(row.get("symbol") or "").upper().strip()
+                        if s_raw and "/" not in s_raw and s_raw.endswith("USDT") and len(s_raw) > 4:
+                            s_norm = f"{s_raw[:-4]}/USDT"
+                        else:
+                            s_norm = s_raw
+                        tf_norm = str(row.get("timeframe") or "").lower().strip()
+                        p_name = str(row.get("strategy_name") or "").lower().strip()
+                        if s_norm and tf_norm and p_name:
+                            if s_norm not in sym_list:
+                                sym_list.append(s_norm)
+                                tf_list.append(f"{s_norm}:{tf_norm}")
+                                prof_list.append(f"{s_norm}:{p_name}:{tf_norm}")
+                            else:
+                                sec_entry = f"{p_name}:{s_norm}:{tf_norm}"
+                                if sec_entry not in sec_list:
+                                    sec_list.append(sec_entry)
+                    if sym_list:
+                        chosen_symbols = ",".join(sym_list)
+                        chosen_tfs = ",".join(tf_list)
+                        chosen_sym_profiles = ",".join(prof_list)
+                    chosen_sec_profiles = ",".join(sec_list)
+        except Exception as _bp_exc:
+            _logger.debug("bootstrap_approved_profile_env read skipped: %s", _bp_exc)
+
+    env_defaults = {
+        "CRYPTO_STRATEGY_PROFILE": chosen_profile,
+        "CRYPTO_BOT_SYMBOLS": chosen_symbols,
+        "CRYPTO_SYMBOL_TIMEFRAMES": chosen_tfs,
+        "CRYPTO_SYMBOL_PROFILES": chosen_sym_profiles,
+        "CRYPTO_MULTI_FAMILY_ENABLED": "true",
+        "CRYPTO_SECONDARY_PROFILES": chosen_sec_profiles,
+    }
+    if not is_live_approved:
+        env_defaults.update(
+            {
+                "CRYPTO_TREND_SLEEVE_TESTNET_ENABLED": "true",
+                "CRYPTO_TREND_SLEEVE_BUDGET_RATIO": "0.75",
+                "CRYPTO_VT_VOL_ESTIMATOR": "yz",
+                "CRYPTO_DPEG_PASSIVE_REPRICE_ENABLED": "true",
+                "CRYPTO_MULTI_SLEEVE_NETTING_ENABLED": "true",
+                "CRYPTO_SLEEVE_C_FULL_UNIVERSE": "true",
+            }
+        )
+    for k, v in env_defaults.items():
+        if force or (not os.environ.get(k, "").strip()):
+            os.environ[k] = v
+            applied[k] = v
+    return applied
+
+
 def run_headless_crypto(
     *,
     symbols: list[str] | None = None,
@@ -599,6 +689,8 @@ def run_headless_crypto(
     log_path: str | Path | None = None,
     lock_path: str | Path | None = None,
 ) -> dict[str, Any]:
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        bootstrap_approved_profile_env(BASE_DIR)
     os.environ.setdefault("CRYPTO_STRATEGY_PROFILE", "cta_trend_4h")
     effective_interval = (
         max(1.0, float(interval_sec))

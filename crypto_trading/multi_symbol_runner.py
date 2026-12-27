@@ -498,11 +498,8 @@ class MultiSymbolBotManager:
                 prev = out.get(real_sym)
                 if prev is None:
                     out[real_sym] = sign * notional
-                elif (prev >= 0.0 and sign >= 0.0) or (prev < 0.0 and sign < 0.0):
-                    out[real_sym] = prev + sign * notional
                 else:
-                    dom_sign = 1.0 if abs(prev) >= notional else sign
-                    out[real_sym] = dom_sign * (abs(prev) + notional)
+                    out[real_sym] = prev + sign * notional
         for ext_sym, ext_notional in (getattr(self, "external_positions_notional", None) or {}).items():
             if abs(float(ext_notional or 0.0)) >= DEFAULT_DUST_NOTIONAL_USDT and ext_sym not in out:
                 out[str(ext_sym)] = float(ext_notional)
@@ -772,9 +769,9 @@ class MultiSymbolBotManager:
                 self._dd_breaker_until_ts = max(_mem_cd_until, _p_cd_until)
                 if getattr(self, "_daily_eq_day", None) != _now_day or float(getattr(self, "_daily_eq_peak", 0.0) or 0.0) <= 0.0:
                     self._daily_eq_day = _now_day
-                    self._daily_eq_peak = max(_cur_eq, _bal_seed, _p_peak)
+                    self._daily_eq_peak = max(_cur_eq, _p_peak)
                 else:
-                    self._daily_eq_peak = max(float(self._daily_eq_peak), _cur_eq, _bal_seed, _p_peak)
+                    self._daily_eq_peak = max(float(self._daily_eq_peak), _cur_eq, _p_peak)
                 _pk = float(getattr(self, "_daily_eq_peak", 0.0) or 0.0)
                 if _pk > 0.0 and _cur_eq >= 0.0:
                     _daily_dd_pct = max(0.0, (_pk - _cur_eq) / _pk)
@@ -826,8 +823,13 @@ class MultiSymbolBotManager:
                 _panel_df = self._load_cached_daily_close_panel()
                 _net_res = self.compute_multi_sleeve_netted_targets(close_panel_df=_panel_df)
                 if _net_res.get("sleeve_c_enabled"):
+                    _cooled_syms = {
+                        _normalize_usdt_symbol(str(getattr(b, "symbol", sk)))
+                        for sk, b in self.bots.items()
+                        if int(getattr(b, "_post_exit_cooldown", 0) or 0) > 0
+                    }
                     _netted_weights_map = {
-                        _normalize_usdt_symbol(k): float(v)
+                        _normalize_usdt_symbol(k): (0.0 if _normalize_usdt_symbol(k) in _cooled_syms else float(v))
                         for k, v in (_net_res.get("net_weights") or {}).items()
                         if v is not None
                     }
@@ -874,7 +876,7 @@ class MultiSymbolBotManager:
                     _init_cap = float(getattr(_rm, "initial_capital", 0.0) or 0.0) if _rm is not None else 0.0
                     _above_prin = bool(_init_cap > 0.0 and _bot_bal >= _init_cap)
                     _last_sig_dir = getattr(bot, "_last_signal_dir", 0)
-                    _prop_side = pos_side if pos_side in ("LONG", "SHORT") else ("SHORT" if _last_sig_dir == -1 else "NEUTRAL")
+                    _prop_side = "LONG" if _last_sig_dir > 0 else ("SHORT" if _last_sig_dir < 0 else "NEUTRAL")
                     _cur_sym_notional = abs(float(self.active_positions_notional(mark_prices).get(real_sym) or 0.0)) if _is_cont_rebal else 0.0
                     est_notional = (
                         max(10.0, _bot_bal * 3.5)

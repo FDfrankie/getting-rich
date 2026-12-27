@@ -869,7 +869,7 @@ class SQLiteEVPriorityQueue:
                 payload_json = excluded.payload_json,
                 created_at_utc = excluded.created_at_utc
             WHERE ev_priority_queue.status = 'POPPED'
-              AND ev_priority_queue.created_at_utc <= ?
+              AND COALESCE(ev_priority_queue.popped_at_utc, ev_priority_queue.created_at_utc) <= ?
             """,
             [(*r, requeue_cutoff) for r in rows],
         )

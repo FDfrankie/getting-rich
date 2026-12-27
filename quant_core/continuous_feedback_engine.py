@@ -247,7 +247,7 @@ def run_brain_feedback_cycle(
             or model_missing
             or (
                 (not already_attempted_at_rows)
-                and ((corr_degraded and new_rows > 0) or new_rows >= max(1, int(min_new_rows)))
+                and ((corr_degraded and new_rows >= max(1, min(20, int(min_new_rows)))) or new_rows >= max(1, int(min_new_rows)))
             )
         )
     )

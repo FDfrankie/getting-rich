@@ -1949,7 +1949,9 @@ class BrainSubmitAPIMixin:
                         "corr_ge_70": 0,
                         "corr_68_70": 0,
                         "low_sharpe": 0,
+                        "chn_low_sharpe": 0,
                         "low_fitness": 0,
+                        "low_metric_floor": 0,
                     }
                     for _d in _enriched_dicts:
                         _aid_p = str(_d.get("alpha_id") or "")
@@ -1999,10 +2001,14 @@ class BrainSubmitAPIMixin:
                             if _aid_p:
                                 _p221_park_corr.append(_aid_p)
                             continue
-                        if _sh_d < 1.58:
+                        if _reg_d == "CHN" and _sh_d < 2.08:
+                            _p320_drop_counts["chn_low_sharpe"] += 1
+                        elif _sh_d < 1.58:
                             _p320_drop_counts["low_sharpe"] += 1
                         elif _fit_d < _p221_fallback_fit:
                             _p320_drop_counts["low_fitness"] += 1
+                        else:
+                            _p320_drop_counts["low_metric_floor"] += 1
                         _admitted_pp = False
                         if (
                             (_reg_d, _dly_d) in _p210_themes
@@ -2028,7 +2034,7 @@ class BrainSubmitAPIMixin:
                                 _d["_p221_tier"] = 0
                                 _viable_dicts.append(_d)
                                 _admitted_pp = True
-                        if (not _admitted_pp) and _aid_p and (_fit_d < _p221_fallback_fit or _sh_d < 1.58):
+                        if (not _admitted_pp) and _aid_p and (_fit_d < _p221_fallback_fit or _sh_d < 1.58 or (_reg_d == "CHN" and _sh_d < 2.08)):
                             _p221_park_reserve.append(_aid_p)
                     if _p221_park_corr or _p221_park_reserve:
                         try:
@@ -2159,6 +2165,48 @@ class BrainSubmitAPIMixin:
                         return (1, _tier_prio, _xbase)
                     return (0, _tier_prio, _xbase)
 
+                if _viable_dicts == [] and remaining > 0 and is_consultant_mode_enabled():
+                    try:
+                        _c_bf = open_managed_connection(db_p, timeout=5.0)
+                        try:
+                            _bf_rows = _c_bf.execute(
+                                """
+                                SELECT p.alpha_id, p.sharpe, p.fitness, p.turnover,
+                                       COALESCE(q.settings_json, '') AS settings_json
+                                FROM brain_candidate_pool p
+                                LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id
+                                WHERE p.status IN ('CONSULTANT_RESERVE', 'THEME_STANDBY')
+                                  AND COALESCE(p.sharpe, 0.0) >= 1.58
+                                  AND COALESCE(p.fitness, 0.0) >= 1.0
+                                  AND COALESCE(p.turnover, 0.0) BETWEEN 0.01 AND 0.70
+                                  AND p.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
+                                ORDER BY p.sharpe DESC, p.fitness DESC
+                                LIMIT 25
+                                """
+                            ).fetchall()
+                            _bf_promoted = 0
+                            for _br in _bf_rows:
+                                _b_aid = str(_br["alpha_id"] or "")
+                                _b_sh = safe_float(_br["sharpe"], 0.0)
+                                _b_sett = parse_settings_json(_br["settings_json"])
+                                _b_reg = str(_b_sett.get("region") or "USA").strip().upper()
+                                if _b_reg == "CHN" and _b_sh < 2.08:
+                                    continue
+                                if _b_aid:
+                                    _c_bf.execute(
+                                        "UPDATE brain_candidate_pool SET status = 'PENDING', candidate_date = ? WHERE alpha_id = ? AND status IN ('CONSULTANT_RESERVE', 'THEME_STANDBY')",
+                                        (day, _b_aid),
+                                    )
+                                    _bf_promoted += 1
+                                    if _bf_promoted >= 2:
+                                        break
+                            if _bf_promoted > 0:
+                                _c_bf.commit()
+                                logger.info("[P589_RESERVE_BACKFILL] Promoted %d standby elite(s) -> PENDING for EST day %s", _bf_promoted, day)
+                        finally:
+                            _c_bf.close()
+                    except Exception as _bf_exc:
+                        logger.debug("P589 reserve backfill skipped: %s", _bf_exc)
                 _viable_dicts.sort(key=_pre_shortlist_key, reverse=True)
                 _shortlist_cap = max(4, min(8, int(max_daily_submissions or 2) * 3))
                 if hasattr(self, "check_local_active_self_correlation"):

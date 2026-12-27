@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-27T10:42:22.858274+00:00",
-  "head_applied_patch": "P588",
-  "next_patch_id": 589,
+  "updated_at_utc": "2026-12-27T16:31:24.254692+00:00",
+  "head_applied_patch": "P589",
+  "next_patch_id": 590,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -425,7 +425,8 @@
     "P585",
     "P586",
     "P587",
-    "P588"
+    "P588",
+    "P589"
   ],
   "pending_upgrade": null,
   "notes": "Consolidated P245-P287 + child-cancel split retry + gaussian/2X variants + pending pyramid tags + Crypto 20x leg USD SL & tail-vol guard + v230/v454/v675/v687 + Crypto v67 KB.",

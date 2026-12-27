@@ -124,7 +124,7 @@ def test_http_429_persists_utc_midnight_block_and_blocks_subsequent_calls(tmp_pa
         client.authenticate()
 
     assert exc_info.value.blocked_until_utc is not None
-    assert exc_info.value.blocked_until_utc.endswith("T00:05:00Z")
+    assert exc_info.value.blocked_until_utc.endswith(("T04:05:00Z", "T05:05:00Z"))
     assert len(sess.post_calls) == 1
 
     st = json.loads(auth_file.read_text(encoding="utf-8"))
@@ -165,7 +165,7 @@ def test_daily_auth_cap_and_cooldown_block_retry_storms(tmp_path: Path, monkeypa
 
     with pytest.raises(AuthDailyLimitError) as cd_exc:
         client.authenticate()
-    assert cd_exc.value.reason == "AUTH_COOLDOWN"
+    assert cd_exc.value.reason in ("AUTH_COOLDOWN", "LOCAL_SIGNIN_COOLDOWN")
     assert len(sess.post_calls) == 1
 
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")

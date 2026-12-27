@@ -230,10 +230,12 @@ def _compute_window_attribution(
         ).fetchall()
         idem_map: dict[str, float] = {}
         if "idempotent_orders" in tables:
+            _i_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(idempotent_orders)").fetchall() if len(r) > 1}
+            _ref_expr = "COALESCE(NULLIF(arrival_mid, 0), price)" if "arrival_mid" in _i_cols else "price"
             for ir in conn.execute(
-                "SELECT exchange_order_id, price FROM idempotent_orders WHERE exchange_order_id IS NOT NULL AND price > 0"
+                f"SELECT exchange_order_id, {_ref_expr} FROM idempotent_orders WHERE exchange_order_id IS NOT NULL AND {_ref_expr} > 0"
             ).fetchall():
-                idem_map[str(ir["exchange_order_id"])] = _safe_float(ir["price"], 0.0)
+                idem_map[str(ir[0])] = _safe_float(ir[1], 0.0)
         for o in ord_rows:
             odt = _parse_utc(o["timestamp"])
             if odt is None or (end_dt is not None and odt > end_dt):

@@ -120,10 +120,12 @@ def compute_implementation_shortfall(
                 _ph_s = ",".join("?" for _ in _norm_syms)
                 _ord_wheres.append(f"UPPER(REPLACE(COALESCE(symbol, ''), '/', '')) IN ({_ph_s})")
                 _sql_params.extend(_norm_syms)
+        _idem_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(idempotent_orders)").fetchall() if len(r) > 1}
+        _req_px_expr = "COALESCE(NULLIF(i.arrival_mid, 0), i.price)" if "arrival_mid" in _idem_cols else "i.price"
         rows = conn.execute(
             f"""
             SELECT i.exchange_order_id, i.symbol, i.side, i.order_type,
-                   i.price AS req_price, o.price AS fill_price,
+                   {_req_px_expr} AS req_price, o.price AS fill_price,
                    o.amount, o.cost, o.fee, o.status, o.timestamp
             FROM idempotent_orders i
             INNER JOIN (
@@ -140,7 +142,7 @@ def compute_implementation_shortfall(
             ) o ON i.exchange_order_id = o.exchange_order_id
             WHERE i.exchange_order_id IS NOT NULL
               AND TRIM(i.exchange_order_id) != ''
-              AND i.price IS NOT NULL AND i.price > 0
+              AND {_req_px_expr} IS NOT NULL AND {_req_px_expr} > 0
             """,
             _sql_params,
         ).fetchall()

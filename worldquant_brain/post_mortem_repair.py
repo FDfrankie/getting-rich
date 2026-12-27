@@ -245,15 +245,16 @@ def build_failure_repair_mutations(
                     _vn_inner = expr if _has_wrapper(expr, "vector_neut") else f"vector_neut({expr}, rank(cap))"
                     _vn_expr = _vn_inner if _has_wrapper(expr, "group_neutralize") else f"winsorize(group_neutralize({_vn_inner}, industry), std=2.5)"
                     muts.append(("FIX_D0_SUBUNIV_VECTOR_NEUT", _vn_expr, _sd0_vn))
-        if not has_semicolon and not slow_has_tvr and _heavy_op_count(slow_expr) < 5:
+        if dly != 0 and not has_semicolon and not slow_has_tvr and _heavy_op_count(slow_expr) < 5:
             slow_expr = f"winsorize(zscore(ts_decay_linear({slow_expr}, 10)), std=3.0)"
             s5_hump = dict(s5)
             s5_hump["decay"] = _clamp_repair_decay(reg, dly, 4, s5_hump.get("decay"))
             s5_hump["truncation"] = min(0.04, float(s5_hump.get("truncation") or 0.04))
             _hump_expr = f"hump(winsorize(zscore(ts_decay_linear({_replace_short_window(expr, min_win=30)}, 12)), std=3.0), hump=0.002)"
             muts.append(("FIX_LADDER_SLOW_DECAY12_HUMP", _hump_expr, s5_hump))
-        muts.append(("FIX_LADDER_DUAL_HORIZON", slow_expr, s5))
-        if not has_semicolon and _heavy_cnt < 5 and not has_tvr_wrap and not _has_wrapper(expr, "vector_neut") and not _has_wrapper(expr, "group_neutralize"):
+        if dly != 0 or slow_expr != expr:
+            muts.append(("FIX_LADDER_DUAL_HORIZON", slow_expr, s5))
+        if dly != 0 and not has_semicolon and _heavy_cnt < 5 and not has_tvr_wrap and not _has_wrapper(expr, "vector_neut") and not _has_wrapper(expr, "group_neutralize"):
             _gm_expr = f"group_neutralize(winsorize(vector_neut(ts_decay_linear({_replace_short_window(expr, min_win=40)}, 8), group_mean(returns, 1, subindustry)), std=3.0), subindustry)"
             s5b = dict(s5)
             s5b["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "STATISTICAL"), exclude=orig_neut)

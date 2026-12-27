@@ -1082,7 +1082,7 @@ def load_ai_tuned_pool_batch(
         _blended_arm_mults: dict[str, float] = {}
         try:
             from worldquant_brain.marginal_usd_allocator import load_cached_blended_marginal_multipliers
-            _blended_arm_mults = load_cached_blended_marginal_multipliers(pool_dir.parent)
+            _blended_arm_mults = load_cached_blended_marginal_multipliers(target_dir.parent)
         except Exception:
             _blended_arm_mults = {}
         for _j_idx_b, _p_tup in enumerate(pending):

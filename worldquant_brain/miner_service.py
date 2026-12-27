@@ -412,7 +412,7 @@ def _backfill_archived_elites_into_pending(
 
 def _is_rate_or_auth_cooldown(text: str) -> bool:
     low = (text or "").lower()
-    return "429" in low or "rate" in low or "rate_limited" in low or "too many requests" in low or "captcha" in low or "authentication" in low
+    return "429" in low or "rate limit" in low or "rate_limit" in low or "rate_limited" in low or "too many requests" in low or "captcha" in low or "authentication" in low
 
 
 def _extract_daily_sim_remaining(text: str) -> int | None:
@@ -2646,6 +2646,7 @@ def run_headless_miner(
                 str(r.get("status") or "").upper() == "RATE_LIMITED"
                 or "429" in str(r.get("error") or "").lower()
                 or "too many requests" in str(r.get("error") or "").lower()
+                or "concurrent_simulation" in str(r.get("error") or "").lower()
                 for r in results
                 if not r.get("success")
             )
@@ -2658,10 +2659,12 @@ def run_headless_miner(
         )
         _majority_timeout_all = batch_failed > 0 and _timeout_cnt_all >= max(1, (len(results) + 1) // 2)
         if _majority_timeout_all:
-            _timeout_backoff["remaining"] = 4
+            _timeout_backoff["remaining"] = 2
             _timeout_backoff["cap"] = max(4, min(int(_timeout_backoff.get("cap", 6)), max(4, len(results) - 2)))
         elif batch_completed > 0 and _timeout_backoff["remaining"] > 0:
             _timeout_backoff["remaining"] = max(0, int(_timeout_backoff["remaining"]) - 1)
+            if batch_completed >= 4:
+                _timeout_backoff["cap"] = min(8, int(_timeout_backoff.get("cap", 6)) + 2)
             if _timeout_backoff["remaining"] == 0:
                 _timeout_backoff["cap"] = max(6, min(8, eff_batch))
         if batch_completed == 0 and batch_failed > 0:
@@ -3490,8 +3493,8 @@ def run_headless_miner(
                                             raise
                                         time.sleep(0.4 * (_hb_try + 1))
                                 if _had_429_res:
-                                    _rl_cnt = sum(1 for r in (batch_res or []) if str(r.get("status") or "").upper() == "RATE_LIMITED" or "429" in str(r.get("error") or ""))
-                                    _whole_batch_429 = bool(batch_res) and (_rl_cnt >= len(batch_res) or all(not bool(r.get("success")) for r in batch_res))
+                                    _rl_cnt = sum(1 for r in (batch_res or []) if str(r.get("status") or "").upper() == "RATE_LIMITED" or "429" in str(r.get("error") or "") or "concurrent_simulation" in str(r.get("error") or "").lower())
+                                    _whole_batch_429 = bool(batch_res) and _rl_cnt >= len(batch_res)
                                     _is_conc = any("CONCURRENT_SIMULATION" in str(r.get("error") or "").upper() for r in (batch_res or []))
                                     if _is_conc and _whole_batch_429:
                                         _daily_sim_guard["conc_429_streak"] = int(_daily_sim_guard.get("conc_429_streak", 0)) + 1
@@ -4137,10 +4140,16 @@ def run_headless_miner(
                                     _adaptive_cooled_rd = [x for x in _adaptive_cooled_rd if x != "USA|D0"]
                                 _eff_ai_excl_rd = list(dict.fromkeys(list(_adaptive_cooled_rd) + list(_cold_ai_reg_delays)))
                                 if _ai_glob_cold and (not _p443_ai_priority_only):
-                                    _p420_ai_streak_cap = 1
+                                    _p420_ai_streak_cap = 2 if _p434_fast_drain else 1
                                 _ai_safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
                                 _ai_batch_cap = min(eff_batch, _ai_safe_cap)
-                                _ai_probe_turn = _p443_ai_priority_only or _p570_local_free_only or (not _ai_glob_cold) or (_dispatched_turn % 12 == 10)
+                                _ai_probe_turn = (
+                                    _p443_ai_priority_only
+                                    or _p570_local_free_only
+                                    or (not _ai_glob_cold)
+                                    or (_p434_fast_drain and (_dispatched_turn % 3 == 0))
+                                    or (_dispatched_turn % 12 == 10)
+                                )
                                 if _ai_probe_turn:
                                     if _p443_ai_priority_only:
                                         _eff_ai_excl: list[str] = []

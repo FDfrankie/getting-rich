@@ -377,11 +377,7 @@ class BrainAuthSessionMixin:
             st = self._read_auth_state(spath)
         latest_est_reset = _latest_est_reset_utc(cur)
         cur_est_day = _est_reset_day_key(cur)
-        bio_ts = (
-            _parse_utc_iso(st.get("biometrics_set_at_utc"))
-            or _parse_utc_iso(st.get("updated_at_utc"))
-            or _parse_utc_iso(st.get("last_auth_attempt_utc"))
-        )
+        bio_ts = _parse_utc_iso(st.get("biometrics_set_at_utc"))
         blocked_str = st.get("auth_429_blocked_until_utc")
         blocked_dt = _parse_utc_iso(blocked_str)
         if blocked_dt is not None and blocked_dt > cur:
@@ -416,11 +412,7 @@ class BrainAuthSessionMixin:
         with _cross_process_file_lock(lock_p):
             st = self._read_auth_state(spath)
             blocked_dt = _parse_utc_iso(st.get("auth_429_blocked_until_utc"))
-            bio_ts = (
-                _parse_utc_iso(st.get("biometrics_set_at_utc"))
-                or _parse_utc_iso(st.get("updated_at_utc"))
-                or _parse_utc_iso(st.get("last_auth_attempt_utc"))
-            )
+            bio_ts = _parse_utc_iso(st.get("biometrics_set_at_utc"))
             st_date_chk = str(st.get("utc_date") or "")
             if bool(st.get("biometrics_required")):
                 if bio_ts is not None:

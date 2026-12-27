@@ -703,6 +703,14 @@ def build_ai_tuned_triage_index(
                             code_txt = str(first_e).split(":", 1)[0].strip()
                     code_clean = re.sub(r"[^A-Za-z0-9_]+", "_", code_txt)[:24] or "FAIL"
                     x_reason = f"X:LINT_{code_clean.upper()}"
+            try:
+                from worldquant_brain.ai_tuned_pool_loader import _apply_turnover_floor_if_raw_pv as _tf_floor_fn
+            except Exception:
+                _tf_floor_fn = None
+            if _tf_floor_fn is not None:
+                _toks_tf = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
+                _tf_floor_fn(expr, sett, _toks_tf)
+                chash = _candidate_hash(reg_u, expr, int(sett["decay"]), str(sett["neutralization"]), float(sett["truncation"]))
             if not x_reason and reg_u == "USA" and dly == 0:
                 d0_chk = validate_usa_d0_expression(expr, sett)
                 if not d0_chk.get("ok", False):
@@ -1009,6 +1017,8 @@ def update_ai_tuned_triage_incremental(
             conn.execute("ALTER TABLE ai_tuned_triage ADD COLUMN canon_norm TEXT")
         if "expression" not in tcols:
             conn.execute("ALTER TABLE ai_tuned_triage ADD COLUMN expression TEXT")
+        if "last_eval_at_utc" not in tcols:
+            conn.execute("ALTER TABLE ai_tuned_triage ADD COLUMN last_eval_at_utc TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_triage_reg_dly_norm ON ai_tuned_triage (region, delay, canon_norm)")
         conn.execute(
             """
@@ -1293,6 +1303,8 @@ def update_ai_tuned_triage_incremental(
                     )
                 )
             for ch_s, _rsn, reg_u, dly, ds_id, ev_s, corr_r, pass_p, _bf, _its, _aged in c_no_expr:
+                if surrogate_art is None and str(_rsn or "").upper() == "C:CORR_MODEL_HIGH":
+                    continue
                 if reg_u == "USA" and dly == 0 and ds_id in _USA_D0_DEAD_DATASETS:
                     continue
                 if corr_r < fallback_thr:
@@ -1303,7 +1315,7 @@ def update_ai_tuned_triage_incremental(
     with closing(sqlite3.connect(str(target_index), timeout=10.0)) as conn:
         if sim_x_targets:
             cur = conn.executemany(
-                "UPDATE ai_tuned_triage SET tier = 'X', reason = 'X:ALREADY_SIMULATED', indexed_at_utc = ? WHERE candidate_hash = ? AND tier != 'X'",
+                "UPDATE ai_tuned_triage SET tier = 'X', reason = 'X:ALREADY_SIMULATED', last_eval_at_utc = ? WHERE candidate_hash = ? AND tier != 'X'",
                 sim_x_targets,
             )
             marked_simulated = int(cur.rowcount or 0)
@@ -1311,7 +1323,7 @@ def update_ai_tuned_triage_incremental(
             cur_c = conn.executemany(
                 """
                 UPDATE ai_tuned_triage
-                SET tier = ?, reason = ?, ev_score = ?, corr_risk = ?, pass_prob = ?, indexed_at_utc = ?,
+                SET tier = ?, reason = ?, ev_score = ?, corr_risk = ?, pass_prob = ?, last_eval_at_utc = ?,
                     canon_norm = COALESCE(NULLIF(?, ''), canon_norm),
                     expression = COALESCE(NULLIF(?, ''), expression)
                 WHERE candidate_hash = ?
@@ -1321,7 +1333,7 @@ def update_ai_tuned_triage_incremental(
             promoted_from_c = int(cur_c.rowcount or 0)
         if c_score_updates:
             conn.executemany(
-                "UPDATE ai_tuned_triage SET ev_score = ?, corr_risk = ?, pass_prob = ?, indexed_at_utc = ? WHERE candidate_hash = ?",
+                "UPDATE ai_tuned_triage SET ev_score = ?, corr_risk = ?, pass_prob = ?, last_eval_at_utc = ? WHERE candidate_hash = ?",
                 c_score_updates,
             )
         if new_rows_added:

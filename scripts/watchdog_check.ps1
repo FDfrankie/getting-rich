@@ -161,10 +161,10 @@ function Test-BrainAuthCooldownActive {
         }
         if ($bioReq -and (-not $hotCookieFresh)) {
             $bioActive = $false
-            if (-not [string]::IsNullOrWhiteSpace([string]$authObj.est_reset_date)) {
-                $bioActive = ([string]$authObj.est_reset_date -eq $estResetDayStr)
-            } elseif ($null -ne $bioExactDt) {
+            if ($null -ne $bioExactDt) {
                 $bioActive = ($bioExactDt -ge $latestEstReset)
+            } elseif (-not [string]::IsNullOrWhiteSpace([string]$authObj.est_reset_date)) {
+                $bioActive = ([string]$authObj.est_reset_date -eq $estResetDayStr)
             } elseif ($bioUtcDate -ne "") {
                 $bioActive = ($bioUtcDate -eq $todayUtcDate) -and ($null -eq $blockedDt -or $blockedDt -gt $latestEstReset)
             } else {

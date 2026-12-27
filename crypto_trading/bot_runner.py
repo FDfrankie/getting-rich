@@ -1130,6 +1130,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     post_only=bool(prefer_maker),
                     time_in_force=_tif,
                     client_tag=_reason_tag or None,
+                    arrival_mid=_arrival_mid,
                 )
                 if (not res.get("success", False)) and prefer_maker:
                     _err_lo = str(res.get("error") or res.get("message") or "").lower()

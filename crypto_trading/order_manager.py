@@ -99,6 +99,7 @@ class OrderManager:
                 order_type TEXT NOT NULL,
                 amount REAL NOT NULL,
                 price REAL,
+                arrival_mid REAL,
                 state TEXT NOT NULL,
                 error_message TEXT,
                 created_at TEXT NOT NULL,
@@ -110,6 +111,9 @@ class OrderManager:
             try:
                 conn.execute(ddl)
                 ensure_schema_from_ddl(conn, ddl)
+                cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(idempotent_orders)").fetchall() if len(r) > 1}
+                if "arrival_mid" not in cols:
+                    conn.execute("ALTER TABLE idempotent_orders ADD COLUMN arrival_mid REAL")
                 conn.commit()
             finally:
                 self._close_conn(conn)
@@ -126,6 +130,7 @@ class OrderManager:
         reduce_only: bool = False,
         post_only: bool = False,
         time_in_force: str | None = None,
+        arrival_mid: float | None = None,
     ) -> dict[str, Any]:
         """
         在 DB 登記並宣稱該筆訂單 (claim -> SUBMITTING)
@@ -155,8 +160,8 @@ class OrderManager:
                 cur.execute(
                     """
                     INSERT INTO idempotent_orders
-                    (client_order_id, idempotency_key, exchange_order_id, symbol, side, order_type, amount, price, state, error_message, created_at, updated_at)
-                    VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                    (client_order_id, idempotency_key, exchange_order_id, symbol, side, order_type, amount, price, arrival_mid, state, error_message, created_at, updated_at)
+                    VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
                     """,
                     (
                         cid,
@@ -166,6 +171,7 @@ class OrderManager:
                         order_type.upper(),
                         amount,
                         price or 0.0,
+                        float(arrival_mid) if (arrival_mid is not None and float(arrival_mid) > 0.0) else None,
                         OrderState.SUBMITTING.value,
                         now,
                         now,
@@ -250,7 +256,7 @@ class OrderManager:
             try:
                 cur = conn.cursor()
                 cur.execute(
-                    "SELECT client_order_id, idempotency_key, exchange_order_id, symbol, side, order_type, amount, price, state, error_message, created_at, updated_at FROM idempotent_orders WHERE client_order_id = ?",
+                    "SELECT client_order_id, idempotency_key, exchange_order_id, symbol, side, order_type, amount, price, arrival_mid, state, error_message, created_at, updated_at FROM idempotent_orders WHERE client_order_id = ?",
                     (client_order_id,),
                 )
                 row = cur.fetchone()
@@ -267,10 +273,11 @@ class OrderManager:
                 "order_type": row[5],
                 "amount": row[6],
                 "price": row[7],
-                "state": row[8],
-                "error_message": row[9],
-                "created_at": row[10],
-                "updated_at": row[11],
+                "arrival_mid": row[8],
+                "state": row[9],
+                "error_message": row[10],
+                "created_at": row[11],
+                "updated_at": row[12],
             }
 
     def execute_with_idempotency(
@@ -285,6 +292,7 @@ class OrderManager:
         reduce_only: bool = False,
         post_only: bool = False,
         time_in_force: str | None = None,
+        arrival_mid: float | None = None,
     ) -> dict[str, Any]:
         """
         執行安全冪等下單流程：
@@ -334,6 +342,7 @@ class OrderManager:
             reduce_only=reduce_only,
             post_only=post_only,
             time_in_force=time_in_force,
+            arrival_mid=arrival_mid,
         )
         if not claim_res["claimed"]:
             return {"success": False, **claim_res}
