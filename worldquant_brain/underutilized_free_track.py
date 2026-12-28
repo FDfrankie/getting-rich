@@ -46,8 +46,8 @@ _DEFAULT_NEUT_BY_REGION: dict[str, str] = {
 
 _ONE_SLOT_PRIORITY_REGIONS: tuple[str, ...] = ("USA", "EUR", "ASI", "CHN", "IND", "JPN", "USA", "EUR", "ASI", "GLB")
 _ONE_SLOT_PRIORITY_TARGETS: tuple[tuple[str, int], ...] = (
-    ("USA", 0), ("USA", 1), ("EUR", 1), ("USA", 0), ("ASI", 1), ("CHN", 1),
-    ("USA", 0), ("IND", 1), ("JPN", 1), ("USA", 0), ("EUR", 1), ("GLB", 1),
+    ("EUR", 1), ("IND", 1), ("ASI", 1), ("EUR", 1), ("CHN", 1), ("IND", 1),
+    ("USA", 0), ("EUR", 1), ("ASI", 1), ("CHN", 1), ("IND", 1), ("USA", 1),
 )
 _BANNED_FREE_REGION_DATASETS: frozenset[tuple[str, str]] = frozenset({
     ("IND", "pv70"),
@@ -64,6 +64,11 @@ _BANNED_FREE_USA_D0_DATASETS: frozenset[str] = frozenset({
     "model267",
     "news_sentiment_nlp",
     "news_sentiment_transfer",
+    "finnews_nlp_scores",
+    "other596",
+    "quant_factor_lib",
+    "model237",
+    "filing_sentiment",
 })
 _USA_D0_NEUT_ROTATION: tuple[str, ...] = ("CROWDING", "FAST", "INDUSTRY", "REVERSION_AND_MOMENTUM")
 _BANNED_FREE_FIELD_SUBSTRINGS: tuple[str, ...] = (
@@ -111,6 +116,64 @@ _TEMPLATES_PAIR: tuple[tuple[str, int], ...] = (
 )
 
 _TOKEN_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_DEAD_DS_CACHE: dict[str, tuple[float, set[tuple[str, int, str]]]] = {}
+
+
+def _load_empirical_dead_datasets(
+    vault_db_path: str | Path | None,
+    *,
+    min_sims: int = 80,
+    max_nm_rate: float = 0.02,
+    ttl_sec: float = 600.0,
+) -> set[tuple[str, int, str]]:
+    import time as _t_dd
+    if vault_db_path is None:
+        return set()
+    p = Path(vault_db_path)
+    if not p.is_file():
+        return set()
+    key = str(p.resolve())
+    now_m = _t_dd.monotonic()
+    hit = _DEAD_DS_CACHE.get(key)
+    if hit is not None and (now_m - hit[0]) < ttl_sec:
+        return set(hit[1])
+    dead: set[tuple[str, int, str]] = set()
+    try:
+        stats: dict[tuple[str, int, str], list[int]] = {}
+        with closing(sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True, timeout=2.0)) as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='funnel_reference_db'").fetchone():
+                return set()
+            for sj_r, ds_r, out_r in conn.execute(
+                "SELECT settings_json, dataset_id, outcome FROM funnel_reference_db "
+                "WHERE updated_at >= datetime('now', '-7 days')"
+            ).fetchall():
+                ds_s = str(ds_r or "").strip().lower()
+                if not ds_s:
+                    continue
+                try:
+                    s = json.loads(sj_r or "{}") if sj_r else {}
+                except Exception:
+                    s = {}
+                rk = str(s.get("region") or "").strip().upper()
+                try:
+                    dv = int(s.get("delay") if s.get("delay") is not None else 1)
+                except (TypeError, ValueError):
+                    dv = 1
+                k = (rk, dv, ds_s)
+                rec = stats.setdefault(k, [0, 0, 0])
+                rec[0] += 1
+                ou = str(out_r or "").upper()
+                if ou == "PASSED":
+                    rec[1] += 1
+                elif ou == "NEAR_MISS":
+                    rec[2] += 1
+        for k, (tot, passed, nm) in stats.items():
+            if tot >= int(min_sims) and passed == 0 and (nm / float(tot)) < float(max_nm_rate):
+                dead.add(k)
+        _DEAD_DS_CACHE[key] = (now_m, set(dead))
+    except Exception as exc:
+        _logger.debug("empirical dead dataset scan skipped: %s", exc)
+    return dead
 
 
 def _load_catalog_cached(catalog_path: str | Path | None = None) -> dict[str, Any]:
@@ -372,11 +435,13 @@ class UnderutilizedFreeTrackProducer:
             cached_fields = load_cached_underutilized_fields(reg, dly, catalog_path=str(self.catalog_path))
             if not cached_fields:
                 continue
+            dead_ds = _load_empirical_dead_datasets(self.vault_db_path)
             ds_ids = sorted(
                 (
                     did for did in ds_map.keys()
                     if (reg, str(did).strip().lower()) not in _BANNED_FREE_REGION_DATASETS
                     and not (reg == "USA" and int(dly) == 0 and str(did).strip().lower() in _BANNED_FREE_USA_D0_DATASETS)
+                    and (reg, int(dly), str(did).strip().lower()) not in dead_ds
                 ),
                 key=lambda did: (
                     0 if any(isinstance(x, Mapping) and bool(x.get("recommended_jan27")) for x in (ds_map.get(did) or [])) else 1,
@@ -451,7 +516,7 @@ class UnderutilizedFreeTrackProducer:
                         "delay": int(dly),
                         "decay": int(eff_decay),
                         "neutralization": eff_neut,
-                        "truncation": 0.04 if (reg == "USA" and int(dly) == 0) else 0.05,
+                        "truncation": 0.03 if int(dly) == 0 else 0.05,
                         "pasteurization": "ON",
                         "unitHandling": "VERIFY",
                         "nanHandling": "ON",
@@ -527,11 +592,13 @@ class UnderutilizedFreeTrackProducer:
         cached_fields = load_cached_underutilized_fields(reg_u, dly, catalog_path=str(self.catalog_path))
         if not cached_fields:
             return []
+        dead_ds_pad = _load_empirical_dead_datasets(self.vault_db_path)
         ds_ids = sorted(
             (
                 did for did in ds_map.keys()
                 if (reg_u, str(did).strip().lower()) not in _BANNED_FREE_REGION_DATASETS
                 and not (reg_u == "USA" and dly == 0 and str(did).strip().lower() in _BANNED_FREE_USA_D0_DATASETS)
+                and (reg_u, dly, str(did).strip().lower()) not in dead_ds_pad
             ),
             key=lambda did: (
                 0 if any(isinstance(x, Mapping) and bool(x.get("recommended_jan27")) for x in (ds_map.get(did) or [])) else 1,
@@ -606,7 +673,7 @@ class UnderutilizedFreeTrackProducer:
                     "delay": dly,
                     "decay": int(eff_decay),
                     "neutralization": eff_neut,
-                    "truncation": 0.04 if (reg_u == "USA" and dly == 0) else 0.05,
+                    "truncation": 0.03 if dly == 0 else 0.05,
                     "pasteurization": "ON",
                     "unitHandling": "VERIFY",
                     "nanHandling": "ON",

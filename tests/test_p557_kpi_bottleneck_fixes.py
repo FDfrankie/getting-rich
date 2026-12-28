@@ -49,8 +49,12 @@ def test_p557_crypto_defaults_threading_and_whitelist_guard(tmp_path: Path, monk
     bot.sync = MagicMock()
     assert bot.execute_order("BUY", 1.0, 100.0, "test_entry", reduce_only=False) is False
     assert bot._is_symbol_whitelisted_for_entry("ETH/USDT") is True
-    assert bot._is_symbol_whitelisted_for_entry("XRP/USDT") is True
-    assert bot._is_symbol_whitelisted_for_entry("BTC/USDT") is False
+    assert bot._is_symbol_whitelisted_for_entry("BTC/USDT") is True
+    assert bot._is_symbol_whitelisted_for_entry("BNB/USDT") is True
+    assert bot._is_symbol_whitelisted_for_entry("LINK/USDT") is True
+    assert bot._is_symbol_whitelisted_for_entry("SUI/USDT") is True
+    assert bot._is_symbol_whitelisted_for_entry("XRP/USDT") is False
+    assert bot._is_symbol_whitelisted_for_entry("SOL/USDT") is False
 
 
 def test_p557_vt_tsmom_max_leverage_scale() -> None:

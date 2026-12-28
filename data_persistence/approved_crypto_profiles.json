@@ -302,7 +302,7 @@
       "symbol": "XRPUSDT",
       "timeframe": "4h",
       "execution_mode": "MAKER_ENTRY_TAKER_SL",
-      "verdict": "PROMOTE",
+      "verdict": "SHADOW_RETIRED",
       "crypto_fitness": 2.835,
       "full_net_return_pct": 21.556,
       "full_profit_factor": 1.533,
@@ -311,7 +311,8 @@
       "full_trades": 198,
       "folds_positive": 3,
       "folds_total": 3,
-      "fee_stress_2x_net_pct": 14.254
+      "fee_stress_2x_net_pct": 14.254,
+      "p598_note": "Demoted from PROMOTE due to 2x-fee VolSqueezeFunding negative Sharpe (-0.10 full / -0.14 1000b / -2.78 400b)"
     },
     {
       "strategy_name": "vol_target_tsmom_4h",
@@ -319,8 +320,8 @@
       "timeframe": "4h",
       "execution_mode": "CONTINUOUS_REBALANCE_MAKER",
       "verdict": "PROMOTE",
-      "crypto_fitness": 2.45,
-      "full_net_return_pct": 143.2,
+      "crypto_fitness": 1.75,
+      "full_net_return_pct": 123.3,
       "full_profit_factor": 1.48,
       "full_sharpe": 1.75,
       "full_max_drawdown_pct": 15.0,
@@ -342,28 +343,82 @@
       "symbol": "SUIUSDT",
       "timeframe": "4h",
       "execution_mode": "CONTINUOUS_REBALANCE_MAKER",
-      "verdict": "PAPER_ONLY",
+      "verdict": "PROMOTE",
       "target_ann_vol": 0.25,
       "max_leverage_scale": 1.0,
       "lookback_bars": 240,
       "vol_window_bars": 90,
       "emergency_atr_mult": 4.5,
       "deadband": 0.05,
-      "note": "P557: 4c_top4 EW tv=0.25 verified M4 +109.6%/Sh1.89/PBO(lb*vw)=0.0143; PAPER_ONLY validation on Testnet."
+      "note": "P557: 4c_top4 EW tv=0.25 verified M4 +109.6%/Sh1.89/PBO(lb*vw)=0.0143; PAPER_ONLY validation on Testnet.",
+      "full_net_return_pct": 57.4,
+      "crypto_fitness": 1.08
     },
     {
       "strategy_name": "vol_target_tsmom_4h",
       "symbol": "LINKUSDT",
       "timeframe": "4h",
       "execution_mode": "CONTINUOUS_REBALANCE_MAKER",
-      "verdict": "PAPER_ONLY",
+      "verdict": "PROMOTE",
       "target_ann_vol": 0.25,
       "max_leverage_scale": 1.0,
       "lookback_bars": 240,
       "vol_window_bars": 90,
       "emergency_atr_mult": 4.5,
       "deadband": 0.05,
-      "note": "P557: 4c_top4 EW tv=0.25 verified M4 +109.6%/Sh1.89/PBO(lb*vw)=0.0143; PAPER_ONLY validation on Testnet."
+      "note": "P557: 4c_top4 EW tv=0.25 verified M4 +109.6%/Sh1.89/PBO(lb*vw)=0.0143; PAPER_ONLY validation on Testnet.",
+      "full_net_return_pct": 83.5,
+      "crypto_fitness": 1.4
+    },
+    {
+      "symbol": "BNBUSDT",
+      "strategy_name": "vol_target_tsmom_4h",
+      "timeframe": "4h",
+      "verdict": "PROMOTE",
+      "full_net_return_pct": 85.7,
+      "crypto_fitness": 1.4,
+      "source": "P598_CORE5_2X_FEE_UPGRADE",
+      "p598_metrics_2x_fee": {
+        "full_4400b": {
+          "sharpe": 1.4,
+          "net_pct": 85.7,
+          "max_dd_pct": 15.9,
+          "folds_pos": "3/4"
+        },
+        "rec_1000b": {
+          "sharpe": 3.16,
+          "net_pct": 42.5
+        },
+        "rec_400b": {
+          "sharpe": 3.48,
+          "net_pct": 15.4
+        }
+      }
+    },
+    {
+      "symbol": "BTCUSDT",
+      "strategy_name": "vol_target_tsmom_4h",
+      "timeframe": "4h",
+      "verdict": "PROMOTE",
+      "full_net_return_pct": 44.0,
+      "crypto_fitness": 0.9,
+      "source": "P598_CORE5_2X_FEE_UPGRADE",
+      "p598_metrics_2x_fee": {
+        "full_4400b": {
+          "sharpe": 0.9,
+          "net_pct": 44.0,
+          "max_dd_pct": 15.5,
+          "folds_pos": "4/4"
+        },
+        "rec_1000b": {
+          "sharpe": 2.27,
+          "net_pct": 24.2
+        },
+        "rec_400b": {
+          "sharpe": 1.72,
+          "net_pct": 5.5
+        }
+      }
     }
   ],
   "p595_research_conclusions": {
@@ -548,5 +603,71 @@
     "decision": "REVERT_KEEP_1.0X_BASELINE",
     "reason": "CSCV PBO 0.4571..0.8286 >> 0.25; net return reduced on every window and 2000b Sharpe degraded",
     "live_order_entry_approved": false
+  },
+  "p598_ground_up_overhaul": {
+    "updated_at_utc": "2026-12-28T22:30:00Z",
+    "live_order_entry_approved": false,
+    "fee_stress_rt_bps": 14.0,
+    "common_daily_bars": 719,
+    "sleeve_a_only_comparison": {
+      "CUR_ETH_LINK_SUI_XRPVSF": {
+        "full_sh": 1.78,
+        "full_net_pct": 65.1,
+        "full_dd_pct": -9.5,
+        "d180_sh": 2.52,
+        "d180_net_pct": 19.4,
+        "d60_sh": 3.18,
+        "d60_net_pct": 8.3
+      },
+      "CORE4_ETH_BNB_LINK_SUI_VT": {
+        "full_sh": 1.91,
+        "full_net_pct": 94.1,
+        "full_dd_pct": -13.0,
+        "d180_sh": 2.81,
+        "d180_net_pct": 30.3,
+        "d60_sh": 3.69,
+        "d60_net_pct": 14.3
+      },
+      "CORE5_BTC_ETH_BNB_LINK_SUI_VT": {
+        "full_sh": 1.81,
+        "full_net_pct": 84.7,
+        "full_dd_pct": -12.2,
+        "d180_sh": 2.82,
+        "d180_net_pct": 30.4,
+        "d60_sh": 3.98,
+        "d60_net_pct": 15.8
+      }
+    },
+    "blended_060A_040C_comparison": {
+      "CUR_0.60A_0.40C": {
+        "full_sh": 1.27,
+        "full_net_pct": 34.8,
+        "full_dd_pct": -11.4,
+        "d180_sh": 1.76,
+        "d180_net_pct": 11.9,
+        "d60_sh": -2.72,
+        "d60_net_pct": -4.2
+      },
+      "CORE4_0.60A_0.40C": {
+        "full_sh": 1.48,
+        "full_net_pct": 48.9,
+        "full_dd_pct": -12.2,
+        "d180_sh": 2.23,
+        "d180_net_pct": 18.1,
+        "d60_sh": -0.38,
+        "d60_net_pct": -0.9
+      },
+      "CORE5_0.60A_0.40C": {
+        "full_sh": 1.41,
+        "full_net_pct": 44.5,
+        "full_dd_pct": -13.1,
+        "d180_sh": 2.25,
+        "d180_net_pct": 18.1,
+        "d60_sh": -0.02,
+        "d60_net_pct": -0.2
+      }
+    },
+    "decision": "PROMOTE_CORE5_RETIRE_XRP_VSF_TO_SHADOW_RETIRED",
+    "reason": "Eliminates negative-Sharpe XRP VolSqueezeFunding (-0.10/-0.14/-2.78), cuts 60d blended drawdown from -4.2% to -0.2%, lifts 180d blended Sharpe 1.76->2.25 and Net 11.9%->18.1%"
   }
 }

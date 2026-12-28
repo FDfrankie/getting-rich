@@ -180,8 +180,8 @@ def test_p583_adaptive_free_track_cadence_regimes() -> None:
         ms.resolve_p583_free_track_cadence(t, conserve_mode=False, effective_sims_done=2000, daily_quota_soft_cap=25000, local_free_only=True)
         for t in range(10)
     ]
-    assert all(r["regime"] == "ABUNDANT" and r["cadence_mod"] == 5 for r in abundant_turns)
-    assert sum(1 for r in abundant_turns if r["full_free_turn"]) == 2
+    assert all(r["regime"] == "ABUNDANT" and r["cadence_mod"] == 10 for r in abundant_turns)
+    assert sum(1 for r in abundant_turns if r["full_free_turn"]) == 1
 
     tight_turns = [
         ms.resolve_p583_free_track_cadence(t, conserve_mode=False, effective_sims_done=16000, daily_quota_soft_cap=25000, local_free_only=True)

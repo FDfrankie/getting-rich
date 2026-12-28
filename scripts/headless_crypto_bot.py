@@ -638,8 +638,8 @@ def bootstrap_approved_profile_env(
     root = Path(base_dir) if base_dir is not None else BASE_DIR
     applied: dict[str, str] = {}
     chosen_profile = "vol_target_tsmom_4h"
-    chosen_symbols = "ETH/USDT,XRP/USDT,LINK/USDT,SUI/USDT"
-    chosen_tfs = "ETH/USDT:4h,XRP/USDT:4h,LINK/USDT:4h,SUI/USDT:4h"
+    chosen_symbols = "BTC/USDT,ETH/USDT,BNB/USDT,LINK/USDT,SUI/USDT"
+    chosen_tfs = "BTC/USDT:4h,ETH/USDT:4h,BNB/USDT:4h,LINK/USDT:4h,SUI/USDT:4h"
     chosen_sym_profiles = ""
     chosen_sec_profiles = ""
     is_live_approved = False

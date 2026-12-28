@@ -1912,9 +1912,9 @@ def resolve_p583_free_track_cadence(
             "tail_padding_enabled": True,
         }
     try:
-        raw_abundant = int(str(src.get("BRAIN_P583_ABUNDANT_FREE_MOD", "5") or "5").strip())
+        raw_abundant = int(str(src.get("BRAIN_P583_ABUNDANT_FREE_MOD", "10") or "10").strip())
     except ValueError:
-        raw_abundant = 5
+        raw_abundant = 10
     cadence_mod = max(3, raw_abundant)
     return {
         "full_free_turn": (int(dispatched_turn) % cadence_mod) == (cadence_mod - 1),

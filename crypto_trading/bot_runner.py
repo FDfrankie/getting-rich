@@ -2789,6 +2789,13 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
 
         cross_zero = (cur_w * tgt_w) < 0.0
         to_flat = abs(tgt_w) < 1e-6 and abs(cur_w) >= 1e-6
+        _cur_sig_bar_ts = getattr(self, "_last_bar_ts", None)
+        _same_bar_rebal = (_cur_sig_bar_ts is not None) and (_cur_sig_bar_ts == getattr(self, "_last_rebalance_bar_ts", None))
+        _rebal_elapsed = time.time() - float(getattr(self, "_last_rebalance_wall_ts", 0.0) or 0.0)
+        if _same_bar_rebal and (abs(tgt_w - cur_w) < max(cfg.deadband * 2.5, 0.15) or _rebal_elapsed < 900.0):
+            self._last_rebalance_state["last_rebalance_action"] = "HOLD"
+            self._last_rebalance_state["last_rebalance_reason"] = "SAME_BAR_REBALANCE_GUARD"
+            return dec
         if (cross_zero or to_flat) and abs(cur_qty) >= min_qty:
             close_side = "SELL" if self.position_side == "LONG" else "BUY"
             self.execute_order(
@@ -2801,6 +2808,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 skip_no_trade_band=True,
                 delta_weight=float(-cur_w),
             )
+            self._last_rebalance_bar_ts = _cur_sig_bar_ts
+            self._last_rebalance_wall_ts = time.time()
             if to_flat or getattr(self, "pending_limit_order", None) is not None or self.position_side != "FLAT":
                 _plo2 = getattr(self, "pending_limit_order", None)
                 if isinstance(_plo2, dict):
@@ -2826,6 +2835,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 skip_no_trade_band=True,
                 delta_weight=float(dw),
             )
+            self._last_rebalance_bar_ts = _cur_sig_bar_ts
+            self._last_rebalance_wall_ts = time.time()
             if not _rebal_ok:
                 self._last_rebalance_state["last_rebalance_reason"] = "MAKER_REBALANCE_BLOCKED"
             if self.position_side in ("LONG", "SHORT") and float(self.entry_price or 0.0) > 0.0:
@@ -3025,12 +3036,31 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 df_strat = self.strategy.generate_signals(df_exec)
         else:
             df_strat = self.strategy.generate_signals(df_exec)
-        curr = df_strat.iloc[-1]
-        _closed_bar_px = float(curr["Close"])
+        _tf_sec_sig_map = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600, "12h": 43200, "1d": 86400}
+        _tf_sec_sig = int(_tf_sec_sig_map.get(str(_tf_exec).strip().lower(), 0))
+        _live_bar_raw = df_strat.iloc[-1]
+        _sig_idx_pos = -1
+        if _tf_sec_sig >= 3600 and len(df_strat) >= 2:
+            try:
+                _lb_ts_raw = df_strat.index[-1]
+                _lb_dt = _lb_ts_raw.to_pydatetime() if hasattr(_lb_ts_raw, "to_pydatetime") else (
+                    _lb_ts_raw if isinstance(_lb_ts_raw, datetime) else datetime.fromisoformat(str(_lb_ts_raw).replace("Z", "+00:00"))
+                )
+                if _lb_dt.tzinfo is None:
+                    _lb_dt = _lb_dt.replace(tzinfo=timezone.utc)
+                else:
+                    _lb_dt = _lb_dt.astimezone(timezone.utc)
+                _bar_age_sec = (datetime.now(timezone.utc) - _lb_dt).total_seconds()
+                if 0.0 <= _bar_age_sec < float(_tf_sec_sig):
+                    _sig_idx_pos = -2
+            except Exception as _cb_exc:
+                _logger.debug("closed-bar detection skipped for %s: %s", self.symbol, _cb_exc)
+        curr = df_strat.iloc[_sig_idx_pos]
+        _closed_bar_px = float(_live_bar_raw["Close"])
         current_price = self._fetch_live_mark_price(_closed_bar_px)
-        bar_open = float(curr.get("Open", _closed_bar_px))
-        bar_high = max(float(curr.get("High", _closed_bar_px)), current_price)
-        bar_low = min(float(curr.get("Low", _closed_bar_px)), current_price)
+        bar_open = float(_live_bar_raw.get("Open", _closed_bar_px))
+        bar_high = max(float(_live_bar_raw.get("High", _closed_bar_px)), current_price)
+        bar_low = min(float(_live_bar_raw.get("Low", _closed_bar_px)), current_price)
         _prev_px = float(getattr(self, "last_price", 0.0) or 0.0)
         _tf_jump_caps = {"1m": 0.08, "3m": 0.08, "5m": 0.10, "15m": 0.12, "1h": 0.15, "4h": 0.25, "1d": 0.35}
         _jump_cap = float(getattr(self.strategy, "max_bar_jump_pct", 0.0) or _tf_jump_caps.get(str(_tf_exec).lower(), 0.08))
@@ -3066,7 +3096,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         else:
             self._jump_guard_streak = 0
             self._jump_guard_last_px = 0.0
-        curr_bar_ts = df_strat.index[-1]
+        curr_bar_ts = df_strat.index[_sig_idx_pos]
         is_new_bar = (self._last_bar_ts is None) or (curr_bar_ts != self._last_bar_ts)
         if is_new_bar:
             if self._last_bar_ts is not None:

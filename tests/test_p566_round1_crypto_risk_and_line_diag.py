@@ -79,9 +79,11 @@ def test_p566_whitelist_blocks_paper_only_in_bitunix_live_mode() -> None:
     from crypto_trading.bot_runner import CryptoTradingBot, TradingMode
 
     with patch("crypto_trading.bot_runner.get_settings", return_value=SimpleNamespace(trading_mode=TradingMode.BITUNIX_LIVE)):
-        assert CryptoTradingBot._is_symbol_whitelisted_for_entry("SUI/USDT") is False
-        assert CryptoTradingBot._is_symbol_whitelisted_for_entry("LINK/USDT") is False
+        assert CryptoTradingBot._is_symbol_whitelisted_for_entry("XRP/USDT") is False
+        assert CryptoTradingBot._is_symbol_whitelisted_for_entry("SOL/USDT") is False
         assert CryptoTradingBot._is_symbol_whitelisted_for_entry("ETH/USDT") is True
+        assert CryptoTradingBot._is_symbol_whitelisted_for_entry("SUI/USDT") is True
+        assert CryptoTradingBot._is_symbol_whitelisted_for_entry("LINK/USDT") is True
     with patch("crypto_trading.bot_runner.get_settings", return_value=SimpleNamespace(trading_mode=TradingMode.BINANCE_TESTNET)):
         assert CryptoTradingBot._is_symbol_whitelisted_for_entry("SUI/USDT") is True
 

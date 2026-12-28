@@ -43,7 +43,7 @@ def test_p530_step_wires_live_mark_price_after_closed_bar_signals():
     from pathlib import Path
 
     src = Path("crypto_trading/bot_runner.py").read_text(encoding="utf-8")
-    assert "_closed_bar_px = float(curr[\"Close\"])" in src
+    assert "_closed_bar_px = float(_live_bar_raw[\"Close\"])" in src
     assert "current_price = self._fetch_live_mark_price(_closed_bar_px)" in src
-    assert "bar_high = max(float(curr.get(\"High\", _closed_bar_px)), current_price)" in src
-    assert "bar_low = min(float(curr.get(\"Low\", _closed_bar_px)), current_price)" in src
+    assert "bar_high = max(float(_live_bar_raw.get(\"High\", _closed_bar_px)), current_price)" in src
+    assert "bar_low = min(float(_live_bar_raw.get(\"Low\", _closed_bar_px)), current_price)" in src

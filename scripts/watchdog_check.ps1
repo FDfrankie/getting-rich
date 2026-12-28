@@ -421,9 +421,9 @@ try {
         $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
     }
     if ($cryptoProcs.Count -eq 0) {
-        $chosenProfile = "cta_trend_4h"
-        $chosenSymbols = "ETH/USDT,XRP/USDT"
-        $chosenTfs = "ETH/USDT:4h,XRP/USDT:4h"
+        $chosenProfile = "vol_target_tsmom_4h"
+        $chosenSymbols = "BTC/USDT,ETH/USDT,BNB/USDT,LINK/USDT,SUI/USDT"
+        $chosenTfs = "BTC/USDT:4h,ETH/USDT:4h,BNB/USDT:4h,LINK/USDT:4h,SUI/USDT:4h"
         $chosenSymProfiles = ""
         $chosenSecProfiles = ""
         $apObj = $null

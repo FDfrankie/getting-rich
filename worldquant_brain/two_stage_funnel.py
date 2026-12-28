@@ -964,6 +964,51 @@ def classify_verdict(
     if not reasons:
         return "PASSED", "QUALIFIED"
 
+    if (
+        is_cons
+        and str(result.get("expression") or "").strip()
+        and sh >= 1.25
+        and fit >= 0.50
+        and (0.01 <= to <= 0.70)
+    ):
+        try:
+            from worldquant_brain.consultant_rules import classify_alpha_submission_track
+            _pp_trk = classify_alpha_submission_track(
+                str(result.get("expression") or ""),
+                sharpe=sh,
+                fitness=fit,
+                turnover=to,
+                margin=norm_margin,
+                region=reg,
+                delay=delay,
+            )
+        except Exception:
+            _pp_trk = {}
+        if str(_pp_trk.get("track") or "") == "POWER_POOL_PURE":
+            _pp_fatal = (
+                "SELF_CORRELATION",
+                "PROD_CORRELATION",
+                "POWER_POOL_CORRELATION",
+                "CONCENTRATED_WEIGHT",
+                "LOW_SUB_UNIVERSE_SHARPE",
+                "LOW_ROBUST_UNIVERSE_SHARPE",
+                "HIGH_TURNOVER",
+                "LOW_TURNOVER",
+                "LOW_RETURNS",
+                "LOW_MARGIN",
+                "CLUSTER_TEST",
+            )
+            _pp_blockers = [c for c in failed_checks if any(b in c for b in _pp_fatal)]
+            if not _pp_blockers:
+                return "PASSED", "QUALIFIED_POWER_POOL_PURE"
+            _pp_corr_blks = ("SELF_CORRELATION", "PROD_CORRELATION", "POWER_POOL_CORRELATION", "CLUSTER_TEST")
+            if (
+                len(_pp_blockers) <= 2
+                and not any(any(cb in c for cb in _pp_corr_blks) for c in _pp_blockers)
+                and not any(bad in chk for chk in failed_checks for bad in NON_RESCUABLE_CHECKS)
+            ):
+                return "NEAR_MISS", "PP_PURE_RESCUABLE;" + ";".join(reasons)
+
     max_fc = int(
         os.getenv("BRAIN_NEAR_MISS_MAX_FAILED_CHECKS", "2") or "2"
         if near_miss_max_failed_checks is None
