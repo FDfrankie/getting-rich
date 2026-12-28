@@ -593,8 +593,10 @@ class BrainSubmitAPIMixin:
                     ).fetchone()[0],
                     0,
                 )
-                if pp_day >= 1:
-                    return False, f"POWER_POOL_{eff_scope}_DAILY_QUOTA_REACHED ({pp_day}/1)"
+                from worldquant_brain.pre_submission_gate import resolve_effective_power_pool_daily_quota as _res_pp_cap_q
+                _pp_daily_cap_q = _res_pp_cap_q()
+                if pp_day >= _pp_daily_cap_q:
+                    return False, f"POWER_POOL_{eff_scope}_DAILY_QUOTA_REACHED ({pp_day}/{_pp_daily_cap_q})"
                 pp_month = safe_int(
                     conn.execute(
                         f"SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date LIKE ? AND UPPER(submission_type) IN ({placeholders})",
@@ -1671,20 +1673,31 @@ class BrainSubmitAPIMixin:
         from datetime import datetime, timezone
         day = day_str or self._today_taipei()
         self._last_flush_debug = {"day": day, "stage": "INIT"}
-        from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap
+        from worldquant_brain.pre_submission_gate import (
+            resolve_effective_daily_submission_cap,
+            resolve_effective_power_pool_daily_quota,
+        )
         limit = resolve_effective_daily_submission_cap(max_daily_submissions)
-        if self._is_server_quota_exhausted(day):
-            self._last_flush_debug = {"day": day, "stage": "SERVER_QUOTA_EXHAUSTED", "limit": limit}
-            return []
-        _p173_already_today = self.get_daily_submission_count(day)
+        _pp_daily_cap = resolve_effective_power_pool_daily_quota() if is_consultant_mode_enabled() else 0
+        _server_reg_exhausted = self._is_server_quota_exhausted(day)
+        _p595_bd_init = self.get_daily_submission_breakdown(day_str=day) if hasattr(self, "get_daily_submission_breakdown") else {}
+        _p173_already_today = safe_int(_p595_bd_init.get("regular_combined"), self.get_daily_submission_count(day))
+        _pp_today_init = safe_int(_p595_bd_init.get("power_pool_pure"), 0)
         if is_consultant_mode_enabled():
             _p173_elite_base = max(1, int(os.getenv("BRAIN_ELITE_DAILY_BASE", "1") or "1"))
             _p173_elite_max = min(limit, max(_p173_elite_base, int(os.getenv("BRAIN_ELITE_DAILY_MAX", "4") or "4")))
-            remaining = max(0, _p173_elite_max - _p173_already_today)
+            reg_remaining = 0 if _server_reg_exhausted else max(0, _p173_elite_max - _p173_already_today)
+            pp_remaining = max(0, _pp_daily_cap - _pp_today_init)
+            remaining = reg_remaining + pp_remaining
         else:
             _p173_elite_base = limit
             _p173_elite_max = limit
-            remaining = max(0, limit - _p173_already_today)
+            reg_remaining = 0 if _server_reg_exhausted else max(0, limit - _p173_already_today)
+            pp_remaining = 0
+            remaining = reg_remaining
+        if _server_reg_exhausted and pp_remaining == 0:
+            self._last_flush_debug = {"day": day, "stage": "SERVER_QUOTA_EXHAUSTED", "limit": limit, "pp_today": _pp_today_init, "pp_cap": _pp_daily_cap}
+            return []
         if remaining == 0:
             self._last_flush_debug = {
                 "day": day,
@@ -1692,6 +1705,8 @@ class BrainSubmitAPIMixin:
                 "already_today": _p173_already_today,
                 "limit": limit,
                 "elite_max": _p173_elite_max,
+                "pp_today": _pp_today_init,
+                "pp_cap": _pp_daily_cap,
             }
             return []
         db_p = self._quota_db()
@@ -2081,10 +2096,110 @@ class BrainSubmitAPIMixin:
                 logger.debug("P594 reserve backfill skipped: %s", _bf_exc)
             return promoted_out
 
-        if not eligible_rows and remaining > 0 and is_consultant_mode_enabled():
-            _bf_direct = _run_reserve_backfill_p594()
-            if _bf_direct:
-                eligible_rows = list(_bf_direct)
+        def _run_pp_pure_backfill_p595(pp_slots: int) -> list[dict[str, Any]]:
+            promoted_pp: list[dict[str, Any]] = []
+            if pp_slots <= 0 or (not is_consultant_mode_enabled()):
+                return promoted_pp
+            try:
+                from worldquant_brain.consultant_rules import classify_alpha_submission_track as _cls_pp_bf
+                _c_pp = open_managed_connection(db_p, timeout=5.0)
+                try:
+                    _pp_tables = {str(r[0]) for r in _c_pp.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    _has_cc = "brain_alpha_corr_cache" in _pp_tables
+                    _cc_join = "LEFT JOIN brain_alpha_corr_cache c ON p.alpha_id = c.alpha_id" if _has_cc else ""
+                    _cc_sel = (
+                        ", c.prod_corr AS prod_correlation, c.local_self_corr AS local_self_correlation, c.power_pool_corr AS power_pool_correlation"
+                        if _has_cc
+                        else ", NULL AS prod_correlation, NULL AS local_self_correlation, NULL AS power_pool_correlation"
+                    )
+                    _pp_filter = "AND (c.power_pool_corr IS NULL OR ABS(c.power_pool_corr) < 0.50) " if _has_cc else ""
+                    _pp_rows = _c_pp.execute(
+                        f"""
+                        SELECT p.alpha_id, p.sharpe, p.fitness, p.turnover, p.margin, p.score,
+                               COALESCE(p.expression, '') AS expression,
+                               COALESCE(q.settings_json, '') AS settings_json,
+                               COALESCE(q.source, 'P595_PP_BACKFILL') AS source,
+                               q.sub_universe_sharpe
+                               {_cc_sel}
+                        FROM brain_candidate_pool p
+                        LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id
+                        {_cc_join}
+                        WHERE p.status IN ('THEME_STANDBY', 'LOW_VF_STANDBY', 'CONSULTANT_RESERVE')
+                          AND COALESCE(p.sharpe, 0.0) >= 1.25
+                          AND COALESCE(p.fitness, 0.0) >= 0.50
+                          AND COALESCE(p.turnover, 0.0) BETWEEN 0.01 AND 0.70
+                          AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fnd110_%'
+                          AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fundamental110%'
+                          {_pp_filter}
+                          AND p.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
+                        ORDER BY p.created_at DESC, p.fitness DESC, p.sharpe DESC
+                        LIMIT 120
+                        """
+                    ).fetchall()
+                    _ranked_pp: list[tuple[tuple[int, int, float, float], dict[str, Any]]] = []
+                    for _pr in _pp_rows:
+                        _p_aid = str(_pr["alpha_id"] or "")
+                        _p_expr = str(_pr["expression"] or "")
+                        _p_sh = safe_float(_pr["sharpe"], 0.0)
+                        _p_fit = safe_float(_pr["fitness"], 0.0)
+                        _p_to = safe_float(_pr["turnover"], 0.0)
+                        _p_sett = parse_settings_json(_pr["settings_json"])
+                        _p_reg = str(_p_sett.get("region") or "USA").strip().upper()
+                        _p_dly = safe_int(_p_sett.get("delay"), 1)
+                        if _p_reg == "USA" and _p_dly == 0 and ("fnd110_" in _p_expr.lower() or "fundamental110" in _p_expr.lower()):
+                            continue
+                        _p_ppc = _pr["power_pool_correlation"]
+                        _trk_p = _cls_pp_bf(
+                            _p_expr,
+                            sharpe=_p_sh,
+                            fitness=_p_fit,
+                            turnover=_p_to,
+                            margin=_pr["margin"],
+                            region=_p_reg,
+                            delay=_p_dly,
+                            self_correlation=_pr["local_self_correlation"],
+                            prod_correlation=_pr["prod_correlation"],
+                            power_pool_correlation=_p_ppc,
+                        )
+                        if str(_trk_p.get("track") or "") != "POWER_POOL_PURE":
+                            continue
+                        _eur_boost = 1 if (_p_reg == "EUR" and _p_dly == 1) else 0
+                        _ppc_ok = 1 if (_p_ppc is not None and abs(safe_float(_p_ppc, 1.0)) < 0.50) else 0
+                        _d_pr = dict(_pr)
+                        _d_pr["settings"] = _p_sett
+                        _d_pr["region"] = _p_reg
+                        _d_pr["delay"] = _p_dly
+                        _d_pr["status"] = "PENDING"
+                        _d_pr["_p210_active_pp_pure"] = True
+                        _d_pr["_p221_tier"] = 1
+                        _ranked_pp.append(((_eur_boost, _ppc_ok, _p_fit, _p_sh), _d_pr))
+                    _ranked_pp.sort(key=lambda t: t[0], reverse=True)
+                    _cap_pp_bf = max(2, int(pp_slots) * 2)
+                    for _k_pp, _d_pr in _ranked_pp[:_cap_pp_bf]:
+                        _c_pp.execute(
+                            "UPDATE brain_candidate_pool SET status = 'PENDING', candidate_date = ? WHERE alpha_id = ? AND status IN ('THEME_STANDBY', 'LOW_VF_STANDBY', 'CONSULTANT_RESERVE')",
+                            (day, str(_d_pr["alpha_id"])),
+                        )
+                        promoted_pp.append(_d_pr)
+                    if promoted_pp:
+                        _c_pp.commit()
+                        logger.info("[P595_PP_PURE_BACKFILL] Promoted %d PP-Pure candidate(s) (EUR-first) -> PENDING for EST day %s (pp_slots=%d)", len(promoted_pp), day, pp_slots)
+                finally:
+                    _c_pp.close()
+            except Exception as _ppbf_exc:
+                logger.debug("P595 PP pure backfill skipped: %s", _ppbf_exc)
+            return promoted_pp
+
+        if not eligible_rows and is_consultant_mode_enabled():
+            if reg_remaining > 0:
+                _bf_direct = _run_reserve_backfill_p594()
+                if _bf_direct:
+                    eligible_rows = list(_bf_direct)
+            if pp_remaining > 0:
+                _pp_bf_direct = _run_pp_pure_backfill_p595(pp_remaining)
+                if _pp_bf_direct:
+                    _seen_eids = {str(x["alpha_id"]) for x in eligible_rows}
+                    eligible_rows.extend([x for x in _pp_bf_direct if str(x["alpha_id"]) not in _seen_eids])
 
         if order_mode == "cluster_ladder" and eligible_rows:
             try:
@@ -2392,10 +2507,17 @@ class BrainSubmitAPIMixin:
                         return (1, _tier_prio, _xbase)
                     return (0, _tier_prio, _xbase)
 
-                if _viable_dicts == [] and remaining > 0 and is_consultant_mode_enabled():
+                if _viable_dicts == [] and reg_remaining > 0 and is_consultant_mode_enabled():
                     _bf_inmem = _run_reserve_backfill_p594()
                     if _bf_inmem:
                         _viable_dicts.extend(_bf_inmem)
+                if pp_remaining > 0 and is_consultant_mode_enabled():
+                    _pp_in_v = sum(1 for _vd in _viable_dicts if bool(_vd.get("_p210_active_pp_pure")))
+                    if _pp_in_v < pp_remaining:
+                        _pp_bf_inmem = _run_pp_pure_backfill_p595(pp_remaining - _pp_in_v)
+                        if _pp_bf_inmem:
+                            _seen_vids = {str(_vd.get("alpha_id") or "") for _vd in _viable_dicts}
+                            _viable_dicts.extend([_x for _x in _pp_bf_inmem if str(_x.get("alpha_id") or "") not in _seen_vids])
                 _viable_dicts.sort(key=_pre_shortlist_key, reverse=True)
                 _shortlist_cap = max(4, min(8, int(max_daily_submissions or 2) * 3))
                 if hasattr(self, "check_local_active_self_correlation"):
@@ -2703,8 +2825,13 @@ class BrainSubmitAPIMixin:
             _skip_reasons[rk] = int(_skip_reasons.get(rk, 0)) + 1
 
         mutated = False
+        reg_submitted = 0
+        pp_submitted = 0
+        _blocked_regular_today = _server_reg_exhausted or (reg_remaining <= 0)
         for row in eligible_rows:
-            if submitted_count >= remaining or _p171_attempts >= _p171_max_attempts:
+            _loop_reg_open = (not _blocked_regular_today) and (reg_submitted < reg_remaining)
+            _loop_pp_open = (not _blocked_pure_pp) and (pp_submitted < pp_remaining)
+            if (not (_loop_reg_open or _loop_pp_open)) or _p171_attempts >= _p171_max_attempts:
                 break
             _p315_r_status = str(row["status"] if hasattr(row, "keys") and "status" in row.keys() else (row.get("status") if isinstance(row, dict) else "")).strip().upper()
             _p315_r_source = str(row["source"] if hasattr(row, "keys") and "source" in row.keys() else (row.get("source") if isinstance(row, dict) else "")).strip().upper()
@@ -2726,7 +2853,8 @@ class BrainSubmitAPIMixin:
             to_val = safe_float(row["turnover"], 0.0)
             mg_val = safe_float(row["margin"], 0.0)
 
-            if is_consultant_mode_enabled() and (_p173_already_today + submitted_count) >= _p173_elite_base:
+            _row_is_pp_hint = bool(isinstance(row, dict) and row.get("_p210_active_pp_pure"))
+            if is_consultant_mode_enabled() and (not _row_is_pp_hint) and (_p173_already_today + reg_submitted) >= _p173_elite_base:
                 _p173_sett = row.get("settings") if isinstance(row, dict) and isinstance(row.get("settings"), dict) else {}
                 _p173_reg = str(_p173_sett.get("region") or (row.get("region") if isinstance(row, dict) else "") or "USA").strip().upper()
                 _p173_mg_bps = (mg_val * 10000.0) if abs(mg_val) < 0.5 else mg_val
@@ -2815,7 +2943,15 @@ class BrainSubmitAPIMixin:
                 if _blocked_pure_pp and str(_track.get("track") or "") == "POWER_POOL_PURE":
                     _inc_skip("BLOCKED_PURE_PP")
                     continue
+                _is_this_pure_pp = str(_track.get("track") or "") == "POWER_POOL_PURE"
+                if _is_this_pure_pp and pp_submitted >= pp_remaining:
+                    _inc_skip("PP_DAILY_CAP_REACHED")
+                    continue
+                if (not _is_this_pure_pp) and (_blocked_regular_today or reg_submitted >= reg_remaining):
+                    _inc_skip("REGULAR_DAILY_CAP_REACHED")
+                    continue
             except Exception as _trk_exc:
+                _is_this_pure_pp = False
                 logger.debug("P116 track classification fallback: %s", _trk_exc)
             if _p171_attempts > 0:
                 time.sleep(1.0)
@@ -2829,6 +2965,7 @@ class BrainSubmitAPIMixin:
                 power_pool_scope=_p116_pp_scope,
                 is_consultant_reserve=_is_res_row,
                 overfit_probes=_row_probes,
+                _bypass_regular_daily_cap=bool(_is_this_pure_pp and is_consultant_mode_enabled()),
             )
             results.append(res)
             status_val = str(res.get("status") or "")
@@ -2836,6 +2973,10 @@ class BrainSubmitAPIMixin:
             if res.get("success"):
                 _p315_consec_transient = 0
                 submitted_count += 1
+                if _is_this_pure_pp:
+                    pp_submitted += 1
+                else:
+                    reg_submitted += 1
                 submitted_skels.add(skel)
                 mutated = True
                 try:
@@ -2849,7 +2990,8 @@ class BrainSubmitAPIMixin:
                     c_ok.close()
                 except Exception as _ok_exc:
                     logger.debug("Could not mark candidate SUBMITTED for %s: %s", aid, _ok_exc)
-                if _min_submit_gap > 0.0 and submitted_count < remaining:
+                _more_slots = ((not _blocked_regular_today) and reg_submitted < reg_remaining) or ((not _blocked_pure_pp) and pp_submitted < pp_remaining)
+                if _min_submit_gap > 0.0 and _more_slots:
                     if isinstance(getattr(self, "_last_flush_debug", None), dict):
                         self._last_flush_debug["paced_next_sec"] = _min_submit_gap
                     break
@@ -2994,12 +3136,19 @@ class BrainSubmitAPIMixin:
                 except Exception as _silent_exc:
                     logger.debug("worldquant_brain/submit_api.py suppressed exception: %s", _silent_exc)
                 if _quota_or_bio:
+                    if "power_pool_submission" in _err_no_metric_limit and ("regular_submission" not in _err_no_metric_limit):
+                        _blocked_pure_pp = True
+                        if (not _blocked_regular_today) and reg_submitted < reg_remaining:
+                            continue
                     if "regular_submission" in _err_no_metric_limit or "daily_submission" in _err_no_metric_limit:
                         try:
                             self._record_server_quota_exhausted(day)
                             res["server_quota_exhausted"] = True
+                            _blocked_regular_today = True
                         except Exception as _q_exc:
                             logger.debug("Failed persisting server quota state: %s", _q_exc)
+                        if (not _blocked_pure_pp) and pp_submitted < pp_remaining:
+                            continue
                     break
         _p593_sub_bd = self.get_daily_submission_breakdown(day_str=day)
         _p318_dbg = getattr(self, "_last_flush_debug", None)
@@ -3478,7 +3627,7 @@ class BrainSubmitAPIMixin:
         _pre_sub_type = str(submission_type or os.getenv("BRAIN_SUBMISSION_MODE", "REGULAR") or "REGULAR").strip().upper()
         _pre_pp_scope = str(power_pool_scope or "").strip().upper()
         _is_pure_pp_verify = (_pre_sub_type in ("POWER_POOL", "POWER_POOL_PURE") or _pre_pp_scope == "PURE") and _pre_pp_scope != "COMBINED" and _pre_sub_type != "POWER_POOL_COMBINED"
-        if _is_pure_pp_verify and is_consultant_mode_enabled() and not _bypass_regular_daily_cap:
+        if _is_pure_pp_verify and is_consultant_mode_enabled():
             _pp_ok, _pp_reason = self._check_consultant_pool_quotas(
                 submission_type=_pre_sub_type or "POWER_POOL_PURE",
                 power_pool_scope=_pre_pp_scope or "PURE",
@@ -4298,7 +4447,7 @@ class BrainSubmitAPIMixin:
         if getattr(self, "offline_mode", True):
             return {"ok": False, "summary": {}}
         try:
-            resp = self.session.get(f"{self.BASE_URL}/users/self/osmosis-summary", timeout=timeout)
+            resp = self.session.get(f"{self.BASE_URL}/users/self/osmosis/summary", timeout=timeout)
             if resp.status_code == 200 and resp.content:
                 return {"ok": True, "summary": resp.json()}
             return {"ok": False, "status_code": resp.status_code, "summary": {}}

@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-28T05:55:41.016373+00:00",
-  "head_applied_patch": "P594",
-  "next_patch_id": 595,
+  "updated_at_utc": "2026-12-28T06:55:01.438962+00:00",
+  "head_applied_patch": "P595",
+  "next_patch_id": 596,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -431,7 +431,8 @@
     "P591",
     "P592",
     "P593",
-    "P594"
+    "P594",
+    "P595"
   ],
   "pending_upgrade": null,
   "notes": "Consolidated P245-P287 + child-cancel split retry + gaussian/2X variants + pending pyramid tags + Crypto 20x leg USD SL & tail-vol guard + v230/v454/v675/v687 + Crypto v67 KB.",
@@ -627,8 +628,8 @@
     "P592",
     "P593"
   ],
-  "latest_patch_id": "P593",
-  "last_updated": "2026-12-27T20:11:12.148169+00:00",
+  "latest_patch_id": "P595",
+  "last_updated": "2026-12-28T06:55:01.438962+00:00",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "patch_notes": {
@@ -731,9 +732,10 @@
     "P591": "P591: submit_api delay-aware parking + fnd110_ USA D0 seal (zqG5AKaX 1/1 submitted), SuperAlpha dual-track (4 live OS-only, 1.4871x), Crypto Testnet urgency_ioc + ThreadPoolExecutor prefetch, digital_twin isolated #893, USA D0 40-cand batch.",
     "P592": "P592: USA D0 pv PP-Pure batch (27 pure, Top 20 EVQ>=190), CorrModel v5 region-delay reliability shrinkage, SuperAlpha live wiring + basket_hash dedup (same-day FAILED retryable), Crypto parallel 12-sym OHLCV + maker_vs_ioc_is_bps split.",
     "P593": "P593: (1) Anchor#1 submit_api get_daily_submission_breakdown + stage_candidate_for_daily_selection LOW_VF_STANDBY gate + stopped LOW_VF_STANDBY<->PENDING ping-pong + telemetry_contract delay thresholds; (2) Anchor#2 bot_runner delta_weight/urgency_bps/original_created_at TTL + TTL_EXHAUSTED_URGENCY_IOC reachable + new_price + arrival_mid on replace + heartbeat last/max_urgency_bps; (3) Battlefield1 track-aware has_fatal_quick_check(POWER_POOL_PURE) + D0 pp_min_fit=0.25 + 16/16 FULL USA D0 pv PP-Pure rescue batch (EVQ prio=240) + dual-track marginal_usd_allocator (0.104x->1.236x lift, 37 clean hits) + ai_tuned_pool_loader EV-before-date sort + JPN/GLB triage gate; (4) CorrModel v5.1 xgb_lr_smooth_eb saved via live rollback guard (corr_ece 0.0469->0.0305, oof_corr_ece 0.1994->0.1249, within_region_corr_auc 0.7682->0.7822); (5) Battlefield2 regime_risk_allocator H1_v2d_STRONG_GATE_C (2x-fee Sh 1.932/2.005/1.645, DD 30.8->26.8%, PBO 0.000/0.029/0.029) + approved_crypto_profiles.json research record; (6) Battlefield3 deleted 17 stale logs, =, system_state.db* (C:/G:), stale pkl.tmp; CRLF->LF x2; zero # comment & zero silent ValueError:pass; atomic LINE flag writes; synced AGENTS/RUNBOOK/PATCH_REGISTRY. Pytest: 2,282 passed / 0 failed.",
-    "P594": "P594: (1) Anchors submit_api _run_reserve_backfill_p594() fixes SQL_PENDING_EMPTY short-circuit + in-memory extend & routes corr-clean IS_LADDER_SHARPE/LOW_2Y_SHARPE/LOW_SUB_UNIVERSE_SHARPE to NEEDS_REPAIR; account_telemetry local brain_daily_submissions cross-check; auth_session/multi_sim_client/miner_service split auth_failed/AUTH_STANDBY/PERSONA_BIOMETRICS_REQUIRED from rate_limited_failed; (2) Battlefield1 ai_tuned_pool_loader uppercase blended tilt fix + scarcity weights (CHN/DEU/GLB/ASI/JPN 2.2x, EUR/GBR/USA 1.3x, IND 0.75x) + EV-before-tier sort; triage deficit regions updated (dropped IND, added CHN/DEU); live EVQ boost 16 P593_USA_D0_PV_PP_FULL_RESCUE rows 0.00875->16.0; superalpha_optimizer mult_tilted_rp + low_to_rp_blend + IND<=2 cap + OS submitted S>=1.20/F>=0.60/TO<=0.70 (best live K=10 1.4871x->1.7142x +15.3%, Sh 7.116, TO 0.201; shadow K=8 2.1827x); (3) CorrModel v5.2 adaptive mr + post_ps_auc + refresh_corr_prior_shift_buffer xgb_lr_smooth_eb + n_pos>=5 trust gate + _fresh_non_regress guard (kept sw_hl=400.0; non-regression guard preserved live corr .pkl 0.8043/0.1033/0.0305 while pass_saved=True); (4) Crypto latency root fix: restored _load_daily_risk_state + local state change-only save, thread-local requests.Session keep-alive, incremental 4h/1d limit=5 fetch, bulk bookTicker override, PassiveNeutral bypass_external_regime_filter, Cycle-1 _skip_orders_for_warmup, adverse_pauses no re-count, 60s TTL JSON caches, record_equity 300s throttle + idx_account_equity_ts on 364,432 rows; (5) Hygiene: LINE atomic flag write + removed self-assign & 2 disguised swallows; freed 79.04 MB clutter + removed 4 zero-ref scripts (C:/G:); added tests/test_p594_backfill_ladder_corrmodel_crypto_latency.py."
+    "P594": "P594: submit_api _run_reserve_backfill_p594 (SQL_PENDING_EMPTY+in-mem) + NEEDS_REPAIR routing; auth_failed/AUTH_STANDBY split; account_telemetry local cross-check; pool uppercase tilt + scarcity 2.2x + EVQ rescue boost 16.0; SuperAlpha K=10 mult_tilted_rp 1.4871x->1.7142x; CorrModel v5.2 buffer refresh fix (kept live corr .pkl 0.8043/0.1033/0.0305); Crypto latency root fix (Session keep-alive, incremental 4h/1d, local risk state + _load_daily_risk_state, _panel_sig blake2b, idx_account_equity_ts + 3f9cb76 indent hotfix); freed 79.04 MB + removed 4 zero-ref scripts.",
+    "P595": "P595: (1) Pure Power Pool 2/day independent quota (BRAIN_POWER_POOL_DAILY_QUOTA default 2, no .env edit): pre_submission_gate resolvers, submit_api independent reg/pp budgets + _run_pp_pure_backfill_p595 (EUR-first for Osmosis) + _bypass_regular_daily_cap while enforcing PP cap, miner_service dual-track quota/DAILY_SIM_CONSERVE, telemetry_contract & LINE Regular X/1 | PP Y/2 | SA Z/1; (2) High valueScore x dateCreated engine: new worldquant_brain/catalog_value_prior.py + crawled 258 live recent fields (USA D0/D1, EUR D1, JPN D1 -> brain_recent_fields_catalog.json, GET-only) + crawler schema upgrades + wired into alpha_factory_v2, d0_and_ast_engine, ast_genetic_synthesizer, ai_tuned_triage_index, ai_tuned_pool_loader (CorrModel live 27f .pkl kept unchanged per Keep-or-Revert); (3) Osmosis 404 fix (/users/self/osmosis-summary -> /users/self/osmosis/summary in account_telemetry & submit_api) + build_osmosis_allocation_plan() -> data_persistence/osmosis_allocation_plan.json (51 live alphas, USA_D1/IND_D1 exact 100k, EUR_D1 P0 +3 raw/+5 IC-clean) + LINE Sunday 23:59 EST countdown reminder; (4) Crypto live fixes: local C: market_cache 1d panel preference (13 CSVs seeded) + CANCELLED_STALE_FLAT cleanup on orphan flat + approved_crypto_profiles.json P595 falsification record (H1/H2/H3 reverted, kept BASE_P593_H1v2d); (5) Hygiene: removed G:/=, stale cache, 4x 0-byte logs, .vscode/settings.json CRLF->LF, synced RUNBOOK/README/SURVEY_DIGEST (FE24) & added tests/test_p595_pp2_value_date_osmosis_crypto.py."
   },
-  "updated_at_taipei": "2026-12-28 13:55:41+08:00",
+  "updated_at_taipei": "2026-12-28 14:55:01+08:00",
   "patches": [
     {
       "patch_id": "P471",

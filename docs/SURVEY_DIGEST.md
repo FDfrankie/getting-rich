@@ -14,7 +14,7 @@ MANDATORY FIRST READ: AGENTS.md | docs/AI_DELTA.md | docs/SURVEY_DIGEST.md
 
 ## P579 Actionable Conversions (Keep-or-Revert)
 - **Action #1 — Sleeve C Funding-Carry Tilt (`BLEND_BC_market_neutral_1d`, `1,502d`, 2x fee + slip)**: **REVERTED (`lam=0.0` kept)**. `lam=0.0 -> 0.15` nudged Sharpe `0.8081 -> 0.8324` (`carry +1.742% -> +3.999%`), but worsened MaxDD (`18.274% -> 18.417%`), turnover (`0.2423 -> 0.2512`), and hit `CSCV PBO = 0.7571 > 0.25`.
-- **Action #2 — 6 `USA D0` Fundamental/PV Orthogonal Templates (`d0_and_ast_engine.py`, total `60`)**: **KEPT (`6/6` pass `validate_usa_d0_expression` + Gold `FE01–FE23`)**. Covers gross profitability, cash flow yield, operating leverage, intraday-vs-range PV, volume-delta correlation, and VWAP-range ratio (`decay <= 4`, `vector_neut`, `hump`, `winsorize`).
+- **Action #2 — 6 `USA D0` Fundamental/PV Orthogonal Templates (`d0_and_ast_engine.py`, total `60`)**: **KEPT (`6/6` pass `validate_usa_d0_expression` + Gold `FE01–FE24`)**. Covers gross profitability, cash flow yield, operating leverage, intraday-vs-range PV, volume-delta correlation, and VWAP-range ratio (`decay <= 4`, `vector_neut`, `hump`, `winsorize`).
 
 ## Live Runtime Rule Map (10 Canonical Themes)
 | Canonical Theme | Status | Live Runtime Implementation / Rule |

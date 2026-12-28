@@ -68,7 +68,7 @@ class TestP304TelemetryPyramiderTunnelHardening(unittest.TestCase):
 
         class _Sess:
             def get(self, url: str, timeout: float = 10.0):
-                if url.endswith("/osmosis-summary"):
+                if url.endswith("/osmosis/summary"):
                     return _Resp({"osmosis": 0.0, "regions": ["USA"]})
                 if url.endswith("/consultant/summary"):
                     return _Resp({"geniusLevel": "GOLD", "alphaCount": 23, "osmosis": 9.9})

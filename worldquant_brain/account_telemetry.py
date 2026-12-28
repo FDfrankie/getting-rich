@@ -250,7 +250,7 @@ def refresh_brain_account_telemetry(
             ("summary", "/users/self/consultant/summary"),
             ("pyr_alphas", "/users/self/activities/pyramid-alphas"),
             ("pyr_mults", "/users/self/activities/pyramid-multipliers"),
-            ("osmosis", "/users/self/osmosis-summary"),
+            ("osmosis", "/users/self/osmosis/summary"),
         )
         bag: dict[str, Any] = {}
         for key, ep in endpoints:
@@ -265,7 +265,7 @@ def refresh_brain_account_telemetry(
         raw_summary = bag.get("summary") if isinstance(bag.get("summary"), dict) else {}
         raw_pyr_alphas = bag.get("pyr_alphas")
         raw_pyr_mults = bag.get("pyr_mults")
-        raw_osmosis = bag.get("osmosis") if isinstance(bag.get("osmosis"), dict) else {}
+        raw_osmosis = bag.get("osmosis") if isinstance(bag.get("osmosis"), (dict, list)) else {}
 
     if not fetched_any and cached:
         out = dict(cached)
@@ -297,30 +297,71 @@ def refresh_brain_account_telemetry(
     )
     pyr_info = _parse_pyramid_counts(raw_pyr_alphas, raw_pyr_mults, pending_snap)
 
-    osm_score = next(
-        (
-            v
-            for v in (
-                raw_osmosis.get("osmosis"),
-                raw_osmosis.get("score"),
-                raw_osmosis.get("total"),
-                raw_summary.get("osmosis"),
-            )
-            if v is not None
-        ),
-        None,
-    )
-    osm_regions_raw = raw_osmosis.get("regions") if isinstance(raw_osmosis.get("regions"), list) else []
-    if isinstance(osm_score, list):
-        _active_osm_regs = {
-            str(x.get("region") or "").upper()
-            for x in osm_score
-            if isinstance(x, dict) and str(x.get("region") or "").upper() not in ("", "ALL") and _safe_int(x.get("alphas"), 0) > 0
-        }
-        osm_regions = len(_active_osm_regs) if _active_osm_regs else len(pending_snap.get("regions_unlocked") or [])
-        _pts_sum = sum(_safe_float(x.get("pointsAllocated"), 0.0) for x in osm_score if isinstance(x, dict))
-        osm_score = round(_pts_sum, 4) if _pts_sum > 0.0 else None
+    osm_scopes_raw: list[Any] = []
+    if isinstance(raw_osmosis, list):
+        osm_scopes_raw = raw_osmosis
+    elif isinstance(raw_osmosis, dict):
+        for _ok in ("results", "scopes", "summary", "osmosis"):
+            if isinstance(raw_osmosis.get(_ok), list):
+                osm_scopes_raw = raw_osmosis[_ok]
+                break
+    if not osm_scopes_raw and isinstance(raw_summary.get("osmosis"), list):
+        osm_scopes_raw = raw_summary["osmosis"]
+
+    osm_allocated_scopes = 0
+    osm_eligible_scopes = 0
+    osm_daily_rank: float | None = None
+    osm_weight_factor: float | None = None
+    osm_value_factor: float | None = None
+    if isinstance(raw_summary, dict):
+        _lb = raw_summary.get("leaderboard") if isinstance(raw_summary.get("leaderboard"), dict) else {}
+        if _lb.get("rank") is not None and rank in (None, "", 0):
+            rank = _lb.get("rank")
+        if raw_summary.get("dailyOsmosisRank") is not None:
+            osm_daily_rank = _safe_float(raw_summary.get("dailyOsmosisRank"), 0.0)
+        if raw_summary.get("weightFactor") is not None:
+            osm_weight_factor = _safe_float(raw_summary.get("weightFactor"), 0.0)
+        if raw_summary.get("valueFactor") is not None:
+            osm_value_factor = _safe_float(raw_summary.get("valueFactor"), 0.0)
+
+    if osm_scopes_raw:
+        _alloc_set: set[str] = set()
+        _elig_set: set[str] = set()
+        _pts_sum = 0.0
+        for _sx in osm_scopes_raw:
+            if not isinstance(_sx, dict):
+                continue
+            _sreg = str(_sx.get("region") or "").upper()
+            _sdly = _safe_int(_sx.get("delay"), 1)
+            if not _sreg or _sreg == "ALL":
+                continue
+            _sa_cnt = _safe_int(_sx.get("alphas"), 0)
+            _spts = _safe_float(_sx.get("pointsAllocated"), 0.0)
+            _skey = f"{_sreg}_D{_sdly}"
+            if _sa_cnt >= 10:
+                _elig_set.add(_skey)
+                if _spts > 0.0:
+                    _alloc_set.add(_skey)
+            _pts_sum += _spts
+        osm_allocated_scopes = len(_alloc_set)
+        osm_eligible_scopes = len(_elig_set)
+        osm_regions = osm_allocated_scopes
+        osm_score = round(_pts_sum, 4) if _pts_sum > 0.0 else (osm_daily_rank if osm_daily_rank is not None else 0.0)
     else:
+        osm_score = next(
+            (
+                v
+                for v in (
+                    (raw_osmosis.get("osmosis") if isinstance(raw_osmosis, dict) else None),
+                    (raw_osmosis.get("score") if isinstance(raw_osmosis, dict) else None),
+                    (raw_osmosis.get("total") if isinstance(raw_osmosis, dict) else None),
+                    raw_summary.get("osmosis"),
+                )
+                if v is not None and not isinstance(v, list)
+            ),
+            None,
+        )
+        osm_regions_raw = raw_osmosis.get("regions") if isinstance(raw_osmosis, dict) and isinstance(raw_osmosis.get("regions"), list) else []
         osm_regions = len(osm_regions_raw) if osm_regions_raw else len(pending_snap.get("regions_unlocked") or [])
 
     _raw_spc = pending_snap.get("spc_segments_count")
@@ -355,6 +396,11 @@ def refresh_brain_account_telemetry(
         "pyramid_missing_themes": pyr_info["missing_themes"],
         "osmosis_score": osm_score,
         "osmosis_regions": osm_regions,
+        "osmosis_allocated_scopes": osm_allocated_scopes,
+        "osmosis_eligible_scopes": osm_eligible_scopes,
+        "daily_osmosis_rank": osm_daily_rank,
+        "weight_factor": osm_weight_factor,
+        "value_factor": osm_value_factor,
         "spc_segments_count": spc_segments_count,
         "spc_segments_target": spc_segments_target,
         "spc_segments_met": spc_segments_met,
@@ -378,6 +424,7 @@ def format_account_progress_line(
     submitted_count: Any = "?",
     today_count: Any = 0,
     daily_cap: Any = 2,
+    quota_summary_label: str = "",
 ) -> str:
     _p358_acct = "P358_GOLD_SYNC_LABEL_FIX"
     _ = _p358_acct
@@ -404,9 +451,10 @@ def format_account_progress_line(
     _spc_n = telemetry.get("spc_segments_count")
     _spc_t = _safe_int(telemetry.get("spc_segments_target"), 5)
     _spc_part = f"｜SPC {_safe_int(_spc_n, 0)}/{_spc_t}" if _spc_n is not None else ""
+    _today_part = f"今 {quota_summary_label}" if quota_summary_label else f"今 {today_count}/{daily_cap}"
     return (
         f"• 🏆 帳號進度：{lvl_tag}｜Pyramid {pyr_str}｜Osmosis {osm_str}{_spc_part}｜"
-        f"已交 {submitted_count}(今 {today_count}/{daily_cap})｜距{target}：{gap_str}"
+        f"已交 {submitted_count}({_today_part})｜距{target}：{gap_str}"
     )
 
 

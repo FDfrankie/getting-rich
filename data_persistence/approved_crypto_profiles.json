@@ -253,5 +253,22 @@
       "deadband": 0.05,
       "note": "P557: 4c_top4 EW tv=0.25 verified M4 +109.6%/Sh1.89/PBO(lb*vw)=0.0143; PAPER_ONLY validation on Testnet."
     }
-  ]
+  ],
+  "p595_research_conclusions": {
+    "date_utc": "2026-12-28",
+    "base_model": "BASE_P593_H1v2d",
+    "verdict": "REVERT_ALL_KEEP_BASE_P593_H1v2d",
+    "fee_model": "2x_14bps_rt_zero_lookahead_shift1",
+    "live_order_entry_approved": false,
+    "base_metrics": {
+      "w2000b": {"sharpe": 2.382, "net_pct": 36.3, "max_dd_pct": 9.1},
+      "w3500b": {"sharpe": 2.126, "net_pct": 62.1, "max_dd_pct": 11.0},
+      "w4400b": {"sharpe": 1.885, "net_pct": 73.1, "max_dd_pct": 11.0}
+    },
+    "reverted_hypotheses": [
+      {"id": "H1_SC_VT", "best": "H1a_SC_VT15", "pbo": [0.1286, 0.4714, 0.7143], "reason": "lower Sharpe all 3 windows, PBO>0.15"},
+      {"id": "H2_SC_FUND", "best": "H2c_FUND_VETO50", "pbo": [0.2286, 0.0429, 0.0], "reason": "funding-contrarian destroys Sleeve C momentum winners"},
+      {"id": "H3_ASYM_DB", "best": "H3c_ASYM_10_03", "pbo": [0.2429, 0.3286, 0.3286], "reason": "cuts turnover/DD but lowers Sharpe/Net all 3 windows"}
+    ]
+  }
 }

@@ -1449,6 +1449,7 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
         submitted_count=sub_cnt,
         today_count=_st_today["count"],
         daily_cap=_st_today["daily_cap"],
+        quota_summary_label=str(_st_today.get("quota_summary_label") or ""),
     )
     _elite_block = format_elite_list_block(brain_pending, limit=3)
     return (
@@ -1611,18 +1612,32 @@ def _load_today_brain_submissions(root: Path, state_dir: Path | None = None) -> 
     except Exception as exc:
         _logger.debug("today submissions dotenv load failed: %s", exc)
     try:
-        from worldquant_brain.pre_submission_gate import resolve_effective_daily_submission_cap
-
+        from worldquant_brain.pre_submission_gate import (
+            resolve_effective_daily_submission_cap,
+            resolve_effective_power_pool_daily_quota,
+            resolve_effective_superalpha_daily_quota,
+        )
         cap = max(1, int(resolve_effective_daily_submission_cap()))
+        pp_cap = max(0, int(resolve_effective_power_pool_daily_quota()))
+        sa_cap = max(0, int(resolve_effective_superalpha_daily_quota()))
     except Exception:
         try:
             cap = max(1, int(os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS") or os.getenv("BRAIN_ROLLOUT_DAILY_CAP") or "2"))
         except (TypeError, ValueError):
             cap = 2
+        pp_cap = 2
+        sa_cap = 1
     out: dict[str, Any] = {
         "quota_day": qday,
         "count": 0,
         "daily_cap": cap,
+        "regular_count": 0,
+        "regular_cap": cap,
+        "pp_count": 0,
+        "pp_cap": pp_cap,
+        "sa_count": 0,
+        "sa_cap": sa_cap,
+        "quota_summary_label": f"Regular 0/{cap} | PP 0/{pp_cap} | SA 0/{sa_cap}",
         "quota_exhausted": False,
         "items": [],
     }
@@ -1651,31 +1666,38 @@ def _load_today_brain_submissions(root: Path, state_dir: Path | None = None) -> 
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='brain_candidate_pool'"
             ).fetchone()
         )
-        type_filter = (
-            " AND COALESCE(UPPER(s.submission_type), 'REGULAR') != 'SUPERALPHA'"
-            if "submission_type" in cols
-            else ""
-        )
+        has_st = "submission_type" in cols
+        st_expr = "COALESCE(UPPER(s.submission_type), 'REGULAR')" if has_st else "'REGULAR'"
         if has_pool:
             rows = conn.execute(
-                f"SELECT s.alpha_id, s.created_at, p.sharpe, p.fitness, p.turnover "
+                f"SELECT s.alpha_id, s.created_at, p.sharpe, p.fitness, p.turnover, {st_expr} "
                 f"FROM brain_daily_submissions s "
                 f"LEFT JOIN brain_candidate_pool p ON s.alpha_id = p.alpha_id "
-                f"WHERE s.submitted_date = ?{type_filter} "
+                f"WHERE s.submitted_date = ? "
                 f"ORDER BY s.created_at DESC",
                 (qday,),
             ).fetchall()
         else:
             rows = conn.execute(
-                f"SELECT s.alpha_id, s.created_at, NULL, NULL, NULL "
+                f"SELECT s.alpha_id, s.created_at, NULL, NULL, NULL, {st_expr} "
                 f"FROM brain_daily_submissions s "
-                f"WHERE s.submitted_date = ?{type_filter} "
+                f"WHERE s.submitted_date = ? "
                 f"ORDER BY s.created_at DESC",
                 (qday,),
             ).fetchall()
 
         items: list[dict[str, Any]] = []
-        for aid, created_at, sh, ft, to in rows:
+        reg_cnt = 0
+        pp_cnt = 0
+        sa_cnt = 0
+        for aid, created_at, sh, ft, to, sub_t in rows:
+            st_u = str(sub_t or "REGULAR").strip().upper()
+            if st_u in ("SUPERALPHA", "SUPER"):
+                sa_cnt += 1
+            elif st_u in ("POWER_POOL_PURE", "POWER_POOL"):
+                pp_cnt += 1
+            else:
+                reg_cnt += 1
             tpe_hm = ""
             if created_at:
                 try:
@@ -1691,6 +1713,7 @@ def _load_today_brain_submissions(root: Path, state_dir: Path | None = None) -> 
             items.append(
                 {
                     "alpha_id": str(aid or "?"),
+                    "submission_type": st_u,
                     "time_taipei": tpe_hm,
                     "sharpe": (float(sh) if sh is not None else None),
                     "fitness": (float(ft) if ft is not None else None),
@@ -1698,7 +1721,15 @@ def _load_today_brain_submissions(root: Path, state_dir: Path | None = None) -> 
                 }
             )
         out["items"] = items
-        out["count"] = len(items)
+        out["regular_count"] = reg_cnt
+        out["pp_count"] = pp_cnt
+        out["sa_count"] = sa_cnt
+        out["count"] = reg_cnt + pp_cnt
+        try:
+            from worldquant_brain.telemetry_contract import build_daily_quota_summary as _bdqs
+            out["quota_summary_label"] = _bdqs(reg_cnt, cap, pp_cnt, pp_cap, sa_cnt, sa_cap)["label"]
+        except Exception:
+            out["quota_summary_label"] = f"Regular {reg_cnt}/{cap} | PP {pp_cnt}/{pp_cap} | SA {sa_cnt}/{sa_cap}"
 
         has_qst = bool(
             conn.execute(
@@ -1749,14 +1780,13 @@ def _build_today_submissions_report(root: Path, state_dir: Path | None = None) -
     now_tpe = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M")
     ts = _load_today_brain_submissions(root, state_dir)
     qday = ts["quota_day"]
-    cnt = ts["count"]
-    cap = ts["daily_cap"]
+    qlbl = str(ts.get("quota_summary_label") or f"Regular {ts['count']}/{ts['daily_cap']}")
     ex_tag = "｜⚠️ 配額已滿" if ts.get("quota_exhausted") else ""
     lines = _format_today_submissions_lines(ts)
     return (
         f"📤 BRAIN 今日已提交 ({now_tpe} UTC+8)\n"
         f"• 配額日（美東）：{qday}（台北 13:00 日切）\n"
-        f"• 今日進度：{cnt} / {cap} 支{ex_tag}\n"
+        f"• 今日進度：{qlbl}{ex_tag}\n"
         + "\n".join(lines)
     )
 
@@ -1821,7 +1851,7 @@ def _build_positions_and_elites_report(root: Path, state_dir: Path | None = None
         f"📌 持倉與菁英明細 ({now_tpe} UTC+8)\n"
         f"🪙 Crypto 持倉（共 {_active_pos_cnt} 筆{_dust_tag}｜浮盈 {tot_upnl} USDT）\n"
         + "\n".join(pos_lines)
-        + f"\n\n📤 今日已提交（{today_sub['quota_day']} 美東｜{today_sub['count']}/{today_sub['daily_cap']} 支）\n"
+        + f"\n\n📤 今日已提交（{today_sub['quota_day']} 美東｜{today_sub.get('quota_summary_label', str(today_sub['count']) + '/' + str(today_sub['daily_cap']))}）\n"
         + "\n".join(today_lines)
         + f"\n\n🏆 BRAIN 可送菁英 Top {min(5, len(elites))}（共 {len(elites)} 支）\n"
         + "\n".join(elite_lines)
@@ -1838,6 +1868,68 @@ def _build_official_links_message() -> str:
 
 
 _P451_MASTER_POOL_LINE_STATS = True
+
+
+def should_send_osmosis_sunday_reminder(
+    plan: dict[str, Any] | None,
+    *,
+    now_utc: datetime | None = None,
+    state_path: Path | None = None,
+) -> tuple[bool, str]:
+    if not isinstance(plan, dict) or not plan.get("ok"):
+        return False, ""
+    from zoneinfo import ZoneInfo
+    est = ZoneInfo("America/New_York")
+    ref_utc = now_utc or datetime.now(timezone.utc)
+    if ref_utc.tzinfo is None:
+        ref_utc = ref_utc.replace(tzinfo=timezone.utc)
+    now_est = ref_utc.astimezone(est)
+    if now_est.weekday() not in (4, 5, 6):
+        return False, ""
+    lock_raw = str(plan.get("target_lock_est") or "").strip()
+    if lock_raw:
+        try:
+            lock_dt = datetime.fromisoformat(lock_raw.replace("Z", "+00:00"))
+            hours_left = (lock_dt - ref_utc).total_seconds() / 3600.0
+        except ValueError:
+            hours_left = 48.0
+    else:
+        hours_left = 48.0
+    if hours_left <= 0.0 or hours_left > 72.0:
+        return False, ""
+    elig = int(plan.get("eligible_scope_count") or 0)
+    req = int(plan.get("required_scopes") or 3)
+    scopes = plan.get("scopes") if isinstance(plan.get("scopes"), dict) else {}
+    unallocated = any(
+        isinstance(sv, dict) and sv.get("status") == "READY" and int(sv.get("sum_points") or 0) != int(plan.get("scope_budget_points") or 100000)
+        for sv in scopes.values()
+    )
+    if elig >= req and not unallocated:
+        return False, ""
+    iso_yr, iso_wk, _ = now_est.isocalendar()
+    tier = "3H" if hours_left <= 3.0 else ("12H" if hours_left <= 12.0 else "48H")
+    dedup_key = f"{iso_yr}-W{iso_wk:02d}:{tier}"
+    if state_path is not None and state_path.is_file():
+        try:
+            st = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(st, dict) and st.get("last_key") == dedup_key:
+                return False, ""
+        except Exception as _st_exc:
+            _logger.debug("osmosis reminder state read skipped: %s", _st_exc)
+    if state_path is not None:
+        try:
+            from quant_core.io_utils import atomic_replace_with_retry
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = state_path.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_bytes(json.dumps({"last_key": dedup_key, "updated_at_utc": ref_utc.isoformat()}).encode("utf-8"))
+            atomic_replace_with_retry(tmp, state_path)
+        except Exception as _wr_exc:
+            _logger.debug("osmosis reminder state write skipped: %s", _wr_exc)
+    msg = (
+        f"🎯 Osmosis 週日鎖定倒數 {hours_left:.1f}h（23:59 EST）｜"
+        f"目前達標 {elig}/{req} 區｜請補齊 EUR D1 並完成 100,000 pts 配置"
+    )
+    return True, msg
 _MASTER_POOL_COUNT_CACHE: dict[str, tuple[int, int, int]] = {}
 
 
@@ -2198,7 +2290,21 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
         submitted_count=pool.get("SUBMITTED", "?"),
         today_count=_pf_today["count"],
         daily_cap=_pf_today["daily_cap"],
+        quota_summary_label=str(_pf_today.get("quota_summary_label") or ""),
     )
+    _osm_line = ""
+    try:
+        _osm_snap = _load_status_snapshot(root, state_dir, "osmosis_allocation_plan.json")
+        if isinstance(_osm_snap, dict) and _osm_snap.get("ok"):
+            _o_elig = int(_osm_snap.get("eligible_scope_count") or 0)
+            _o_req = int(_osm_snap.get("required_scopes") or 3)
+            _o_lock = str(_osm_snap.get("target_lock_est") or "2027-01-03T23:59:00-05:00")[:10]
+            _o_act = str(_osm_snap.get("action_needed") or "").strip()
+            _o_tail = f"｜{_o_act}" if _o_act else ""
+            _osm_line = f"\n• 🎯 Osmosis：{_o_elig}/{_o_req} 區達標（鎖定 {_o_lock} EST{_o_tail}）"
+    except Exception as _osm_exc:
+        _logger.debug("osmosis plan line skipped: %s", _osm_exc)
+    _acct_line = _acct_line + _osm_line
     _sa_line = ""
     try:
         _sa_snap = _load_status_snapshot(root, state_dir, "superalpha_ready_baskets.json")
@@ -2690,6 +2796,7 @@ def handle_line_text_command(
             submitted_count=_pool.get("SUBMITTED", "?"),
             today_count=_td["count"],
             daily_cap=_td["daily_cap"],
+            quota_summary_label=str(_td.get("quota_summary_label") or ""),
         )
         _miss = _acct_tel.get("pyramid_missing_themes") or []
         _miss_str = "、".join(str(x) for x in _miss[:5]) if _miss else "無"

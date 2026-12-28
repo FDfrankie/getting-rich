@@ -1145,7 +1145,23 @@ def load_ai_tuned_pool_batch(
                 _sc_mult = 0.75
             else:
                 _sc_mult = 1.0
-            return round(ev_v * _pp_mult * _sc_mult, 4)
+            _ds_val_mult = 1.0
+            try:
+                from worldquant_brain.catalog_value_prior import compute_catalog_value_multiplier as _cvm_pl
+                _ds_val_mult = _cvm_pl(
+                    _r_e,
+                    int(_js_e.get("delay") if _js_e.get("delay") is not None else 1),
+                    str(job_d.get("dataset_id") or ""),
+                    str(job_d.get("expression") or ""),
+                    min_mult=0.85,
+                    max_mult=1.25,
+                    exempt_usa_d0_penalty=True,
+                )
+            except Exception as _cvm_exc:
+                import logging as _lg_cvm
+                _lg_cvm.getLogger(__name__).debug("catalog_value_prior pool loader skipped: %s", _cvm_exc)
+                _ds_val_mult = 1.0
+            return round(ev_v * _pp_mult * _sc_mult * _ds_val_mult, 4)
 
         pending.sort(
             key=lambda t: (

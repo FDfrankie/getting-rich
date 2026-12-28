@@ -194,6 +194,11 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
                         "category": (d.get("category") or {}).get("id") if isinstance(d.get("category"), dict) else d.get("category"),
                         "valueScore": d.get("valueScore"),
                         "fieldCount": d.get("fieldCount"),
+                        "dateUpdated": d.get("dateUpdated"),
+                        "userCount": d.get("userCount"),
+                        "alphaCount": d.get("alphaCount"),
+                        "underutilized": bool(d.get("underutilized", False)),
+                        "pyramidMultiplier": d.get("pyramidMultiplier"),
                     }
                     for d in d0_res
                 ]
@@ -206,6 +211,11 @@ def harvest_platform_capabilities(client: BrainClient) -> dict[str, Any]:
                     "category": (d.get("category") or {}).get("id") if isinstance(d.get("category"), dict) else d.get("category"),
                     "valueScore": d.get("valueScore"),
                     "fieldCount": d.get("fieldCount"),
+                    "dateUpdated": d.get("dateUpdated"),
+                    "userCount": d.get("userCount"),
+                    "alphaCount": d.get("alphaCount"),
+                    "underutilized": bool(d.get("underutilized", False)),
+                    "pyramidMultiplier": d.get("pyramidMultiplier"),
                 }
                 for d in all_results
             ]

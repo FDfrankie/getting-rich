@@ -779,6 +779,18 @@ def build_ai_tuned_triage_index(
                 gap_w *= 1.15
             if ds_id in _USA_D0_DEAD_DATASETS:
                 gap_w *= 0.55
+        _ds_vs_meta = None
+        try:
+            from worldquant_brain.catalog_value_prior import (
+                compute_catalog_value_multiplier as _cvm_tr,
+                get_dataset_value_meta as _gvm_tr,
+            )
+            gap_w *= _cvm_tr(reg_u, dly, ds_id, cand["expression"], min_mult=0.80, max_mult=1.30, exempt_usa_d0_penalty=True)
+            _ds_vs_meta = _gvm_tr(reg_u, dly, ds_id)
+        except Exception as _cvm_exc:
+            import logging as _lg_cvm
+            _lg_cvm.getLogger(__name__).debug("catalog_value_prior triage skipped: %s", _cvm_exc)
+            _ds_vs_meta = None
         ev_score = float(compute_eiv_priority_score(p_pass, p_corr, cand["fresh_decay"], gap_w))
 
         if surrogate_art is not None and p_corr >= eff_thr:
@@ -789,6 +801,13 @@ def build_ai_tuned_triage_index(
             tier, reason = "C", "C:FAILED_CORR_FIELD_OVERLAP"
         elif reg_u == "USA" and dly == 0 and ds_id in _USA_D0_DEAD_DATASETS and p_corr >= 0.45:
             tier, reason = "C", "C:USA_D0_DEAD_DATASET"
+        elif (
+            isinstance(_ds_vs_meta, dict)
+            and float(_ds_vs_meta.get("value_score") or 0.0) >= 4.0
+            and float(_ds_vs_meta.get("alphas_per_field") or 999.0) < 10.0
+            and p_corr < 0.55
+        ):
+            tier, reason = "A", "A:HIGH_VALUE_BLUE_OCEAN"
         elif reg_u == "USA" and dly == 0 and ds_id not in _USA_D0_DEAD_DATASETS and p_corr < 0.65:
             tier, reason = "A", "A:EXPERT_USA_D0_GAP"
         elif reg_u in _DEFICIT_REGIONS and p_corr < 0.55 and (p_pass >= 0.08 or ev_score >= 0.12) and (reg_u not in ("JPN", "GLB") or cand["expression"].count("(") <= 8):

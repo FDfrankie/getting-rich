@@ -1579,6 +1579,15 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                     )
                                 self._reset_flat_state()
                                 self.sync.update_position(symbol=self.symbol, side="FLAT", contracts=0.0, entry_price=0.0)
+                                if hasattr(self.sync, "_connect"):
+                                    try:
+                                        with self.sync._connect() as _sc_ord:
+                                            _sc_ord.execute(
+                                                "UPDATE idempotent_orders SET status = 'CANCELLED_STALE_FLAT' WHERE symbol = ? AND UPPER(status) = 'ACKNOWLEDGED'",
+                                                (self.symbol,),
+                                            )
+                                    except Exception as _st_ord_exc:
+                                        _logger.debug("stale ACKNOWLEDGED order cleanup skipped for %s: %s", self.symbol, _st_ord_exc)
                                 self.log(f"✅ [持倉已對齊歸零] {self.symbol} 交易所無可平對向倉位 (remote={_remote_side}:{rem_qty:.4f})，解除 ReduceOnly 重試。")
                                 return False
                             if hasattr(self.exchange_adapter, "fetch_open_orders") and hasattr(self.exchange_adapter, "cancel_order"):

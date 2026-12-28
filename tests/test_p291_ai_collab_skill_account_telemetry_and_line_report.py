@@ -32,7 +32,7 @@ class _FakeSession:
                     {"region": "USA", "delay": 1, "category": "pv", "multiplier": 1.2, "alphaCount": 3},
                 ]
             },
-            "/users/self/osmosis-summary": {"osmosis": 1.45, "regions": ["USA", "ASI", "GLB"]},
+            "/users/self/osmosis/summary": {"osmosis": 1.45, "regions": ["USA", "ASI", "GLB"]},
         }
 
     def get(self, url: str, timeout: float = 10.0):

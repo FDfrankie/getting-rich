@@ -1,0 +1,402 @@
+{
+  "ok": true,
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-28T06:54:46.573101+00:00",
+  "target_lock_est": "2027-01-03T23:59:00-05:00",
+  "required_scopes": 3,
+  "min_alphas_per_scope": 10,
+  "scope_budget_points": 100000,
+  "eligible_scope_count": 2,
+  "shortfall_scopes": 1,
+  "action_needed": "UNLOCK_1_MORE_SCOPE(S)_BEFORE_SUNDAY_2359_EST",
+  "read_only_recommendation": true,
+  "scopes": {
+    "ASI_D1": {
+      "status": "NEEDS_9_MORE_ALPHAS",
+      "active_count": 1,
+      "ic_clean_count": 1,
+      "gap_raw": 9,
+      "gap_ic_clean": 9,
+      "sum_points": 0,
+      "proxy_ic_sharpe": 0.0,
+      "excluded_ic60": [],
+      "allocations": []
+    },
+    "EUR_D1": {
+      "status": "NEEDS_3_MORE_ALPHAS",
+      "active_count": 7,
+      "ic_clean_count": 5,
+      "gap_raw": 3,
+      "gap_ic_clean": 5,
+      "sum_points": 0,
+      "proxy_ic_sharpe": 0.0,
+      "excluded_ic60": [
+        {
+          "alpha_id": "omGAKe12",
+          "sharpe": 3.03,
+          "ic_sharpe": 1.03,
+          "ic_drop_pct": 66.01
+        },
+        {
+          "alpha_id": "mLdebO1K",
+          "sharpe": 1.64,
+          "ic_sharpe": 0.32,
+          "ic_drop_pct": 80.49
+        }
+      ],
+      "allocations": []
+    },
+    "GBR_D1": {
+      "status": "NEEDS_4_MORE_ALPHAS",
+      "active_count": 6,
+      "ic_clean_count": 5,
+      "gap_raw": 4,
+      "gap_ic_clean": 5,
+      "sum_points": 0,
+      "proxy_ic_sharpe": 0.0,
+      "excluded_ic60": [
+        {
+          "alpha_id": "YP8Wbaz6",
+          "sharpe": 1.26,
+          "ic_sharpe": 0.46,
+          "ic_drop_pct": 63.49
+        }
+      ],
+      "allocations": []
+    },
+    "IND_D1": {
+      "status": "READY",
+      "active_count": 13,
+      "ic_clean_count": 11,
+      "gap_raw": 0,
+      "gap_ic_clean": 0,
+      "sum_points": 100000,
+      "proxy_ic_sharpe": 1.8049,
+      "excluded_ic60": [
+        {
+          "alpha_id": "9qdr3qMo",
+          "sharpe": 2.43,
+          "ic_sharpe": 0.84,
+          "ic_drop_pct": 65.43
+        },
+        {
+          "alpha_id": "0mNexvZ2",
+          "sharpe": 2.39,
+          "ic_sharpe": 0.93,
+          "ic_drop_pct": 61.09
+        }
+      ],
+      "allocations": [
+        {
+          "alpha_id": "akew7rw5",
+          "points": 14300,
+          "weight_pct": 14.3,
+          "sharpe": 3.05,
+          "ic_sharpe": 1.96,
+          "ic_drop_pct": 35.74,
+          "fitness": 2.73,
+          "turnover": 0.1568,
+          "category": ""
+        },
+        {
+          "alpha_id": "QPNeRNNw",
+          "points": 13100,
+          "weight_pct": 13.1,
+          "sharpe": 3.03,
+          "ic_sharpe": 2.44,
+          "ic_drop_pct": 19.47,
+          "fitness": 2.72,
+          "turnover": 0.1809,
+          "category": ""
+        },
+        {
+          "alpha_id": "A1rOMnee",
+          "points": 12700,
+          "weight_pct": 12.7,
+          "sharpe": 2.63,
+          "ic_sharpe": 2.06,
+          "ic_drop_pct": 21.67,
+          "fitness": 1.92,
+          "turnover": 0.219,
+          "category": ""
+        },
+        {
+          "alpha_id": "9qd78eqx",
+          "points": 10600,
+          "weight_pct": 10.6,
+          "sharpe": 2.57,
+          "ic_sharpe": 1.78,
+          "ic_drop_pct": 30.74,
+          "fitness": 2.34,
+          "turnover": 0.1388,
+          "category": ""
+        },
+        {
+          "alpha_id": "leER9O7n",
+          "points": 10000,
+          "weight_pct": 10.0,
+          "sharpe": 1.63,
+          "ic_sharpe": 1.82,
+          "ic_drop_pct": -11.66,
+          "fitness": 1.98,
+          "turnover": 0.118,
+          "category": ""
+        },
+        {
+          "alpha_id": "9qd78OP9",
+          "points": 9200,
+          "weight_pct": 9.2,
+          "sharpe": 2.15,
+          "ic_sharpe": 1.95,
+          "ic_drop_pct": 9.3,
+          "fitness": 1.8,
+          "turnover": 0.1665,
+          "category": ""
+        },
+        {
+          "alpha_id": "YPEX3vxR",
+          "points": 7600,
+          "weight_pct": 7.6,
+          "sharpe": 3.08,
+          "ic_sharpe": 1.55,
+          "ic_drop_pct": 49.68,
+          "fitness": 2.09,
+          "turnover": 0.3367,
+          "category": ""
+        },
+        {
+          "alpha_id": "GrKjjKpx",
+          "points": 6900,
+          "weight_pct": 6.9,
+          "sharpe": 2.74,
+          "ic_sharpe": 1.24,
+          "ic_drop_pct": 54.74,
+          "fitness": 1.6,
+          "turnover": 0.3242,
+          "category": ""
+        },
+        {
+          "alpha_id": "npeZ09oz",
+          "points": 5700,
+          "weight_pct": 5.7,
+          "sharpe": 2.87,
+          "ic_sharpe": 1.2,
+          "ic_drop_pct": 58.19,
+          "fitness": 1.68,
+          "turnover": 0.3704,
+          "category": ""
+        },
+        {
+          "alpha_id": "2rXZeW1b",
+          "points": 5200,
+          "weight_pct": 5.2,
+          "sharpe": 1.73,
+          "ic_sharpe": 1.18,
+          "ic_drop_pct": 31.79,
+          "fitness": 1.23,
+          "turnover": 0.1339,
+          "category": ""
+        },
+        {
+          "alpha_id": "omJgmvw5",
+          "points": 4700,
+          "weight_pct": 4.7,
+          "sharpe": 1.78,
+          "ic_sharpe": 1.28,
+          "ic_drop_pct": 28.09,
+          "fitness": 1.19,
+          "turnover": 0.1915,
+          "category": ""
+        }
+      ]
+    },
+    "JPN_D1": {
+      "status": "NEEDS_9_MORE_ALPHAS",
+      "active_count": 1,
+      "ic_clean_count": 1,
+      "gap_raw": 9,
+      "gap_ic_clean": 9,
+      "sum_points": 0,
+      "proxy_ic_sharpe": 0.0,
+      "excluded_ic60": [],
+      "allocations": []
+    },
+    "USA_D0": {
+      "status": "NEEDS_9_MORE_ALPHAS",
+      "active_count": 1,
+      "ic_clean_count": 1,
+      "gap_raw": 9,
+      "gap_ic_clean": 9,
+      "sum_points": 0,
+      "proxy_ic_sharpe": 0.0,
+      "excluded_ic60": [],
+      "allocations": []
+    },
+    "USA_D1": {
+      "status": "READY",
+      "active_count": 22,
+      "ic_clean_count": 22,
+      "gap_raw": 0,
+      "gap_ic_clean": 0,
+      "sum_points": 100000,
+      "proxy_ic_sharpe": 1.7853,
+      "excluded_ic60": [],
+      "allocations": [
+        {
+          "alpha_id": "wp3gqv9l",
+          "points": 12500,
+          "weight_pct": 12.5,
+          "sharpe": 1.82,
+          "ic_sharpe": 1.98,
+          "ic_drop_pct": -8.79,
+          "fitness": 2.26,
+          "turnover": 0.0728,
+          "category": ""
+        },
+        {
+          "alpha_id": "mL0PgNwW",
+          "points": 9600,
+          "weight_pct": 9.6,
+          "sharpe": 2.21,
+          "ic_sharpe": 2.14,
+          "ic_drop_pct": 3.17,
+          "fitness": 1.9,
+          "turnover": 0.122,
+          "category": ""
+        },
+        {
+          "alpha_id": "vRZ8ZR6z",
+          "points": 8600,
+          "weight_pct": 8.6,
+          "sharpe": 2.09,
+          "ic_sharpe": 1.77,
+          "ic_drop_pct": 15.31,
+          "fitness": 1.55,
+          "turnover": 0.0862,
+          "category": ""
+        },
+        {
+          "alpha_id": "88VrLO3X",
+          "points": 7500,
+          "weight_pct": 7.5,
+          "sharpe": 1.88,
+          "ic_sharpe": 1.72,
+          "ic_drop_pct": 8.51,
+          "fitness": 1.48,
+          "turnover": 0.1288,
+          "category": ""
+        },
+        {
+          "alpha_id": "A1xAkw5e",
+          "points": 7200,
+          "weight_pct": 7.2,
+          "sharpe": 1.97,
+          "ic_sharpe": 1.97,
+          "ic_drop_pct": 0.0,
+          "fitness": 1.0,
+          "turnover": 0.3579,
+          "category": ""
+        },
+        {
+          "alpha_id": "leEOmjP7",
+          "points": 6800,
+          "weight_pct": 6.8,
+          "sharpe": 2.07,
+          "ic_sharpe": 1.96,
+          "ic_drop_pct": 5.31,
+          "fitness": 1.16,
+          "turnover": 0.2539,
+          "category": ""
+        },
+        {
+          "alpha_id": "VkNrZJa8",
+          "points": 6300,
+          "weight_pct": 6.3,
+          "sharpe": 1.85,
+          "ic_sharpe": 1.85,
+          "ic_drop_pct": 0.0,
+          "fitness": 1.0,
+          "turnover": 0.5712,
+          "category": ""
+        },
+        {
+          "alpha_id": "0mx0wE9p",
+          "points": 6200,
+          "weight_pct": 6.2,
+          "sharpe": 1.7,
+          "ic_sharpe": 1.67,
+          "ic_drop_pct": 1.76,
+          "fitness": 1.09,
+          "turnover": 0.1072,
+          "category": ""
+        },
+        {
+          "alpha_id": "vRZgkJRa",
+          "points": 6200,
+          "weight_pct": 6.2,
+          "sharpe": 1.7,
+          "ic_sharpe": 1.47,
+          "ic_drop_pct": 13.53,
+          "fitness": 1.23,
+          "turnover": 0.1575,
+          "category": ""
+        },
+        {
+          "alpha_id": "omRO63b6",
+          "points": 6100,
+          "weight_pct": 6.1,
+          "sharpe": 1.82,
+          "ic_sharpe": 1.74,
+          "ic_drop_pct": 4.4,
+          "fitness": 1.17,
+          "turnover": 0.2103,
+          "category": ""
+        },
+        {
+          "alpha_id": "QP0ae1QG",
+          "points": 6000,
+          "weight_pct": 6.0,
+          "sharpe": 1.5,
+          "ic_sharpe": 1.5,
+          "ic_drop_pct": 0.0,
+          "fitness": 1.25,
+          "turnover": 0.0155,
+          "category": ""
+        },
+        {
+          "alpha_id": "QPOMOaGG",
+          "points": 5700,
+          "weight_pct": 5.7,
+          "sharpe": 1.76,
+          "ic_sharpe": 1.51,
+          "ic_drop_pct": 14.2,
+          "fitness": 1.06,
+          "turnover": 0.1471,
+          "category": ""
+        },
+        {
+          "alpha_id": "j2omj6oo",
+          "points": 5700,
+          "weight_pct": 5.7,
+          "sharpe": 1.61,
+          "ic_sharpe": 1.66,
+          "ic_drop_pct": -3.11,
+          "fitness": 1.01,
+          "turnover": 0.1941,
+          "category": ""
+        },
+        {
+          "alpha_id": "ZYa95MgQ",
+          "points": 5600,
+          "weight_pct": 5.6,
+          "sharpe": 1.57,
+          "ic_sharpe": 1.57,
+          "ic_drop_pct": 0.0,
+          "fitness": 1.0,
+          "turnover": 0.2702,
+          "category": ""
+        }
+      ]
+    }
+  }
+}

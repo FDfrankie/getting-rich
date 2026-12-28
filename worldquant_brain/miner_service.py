@@ -2796,16 +2796,34 @@ def run_headless_miner(
         taipei_now = datetime.now(timezone(timedelta(hours=8)))
         _p315_today_cnt = client.get_daily_submission_count()
         if _p315_today_cnt >= max_daily:
-            _prev_fs = stats.get("last_flush_summary") if isinstance(stats.get("last_flush_summary"), dict) else {}
-            _now_utc = datetime.now(timezone.utc)
-            _prev_at = str(_prev_fs.get("at_utc") or "")
-            _keep_at = (
-                _prev_at
-                if str(_prev_fs.get("note") or "") == "DAILY_QUOTA_FULL" and _prev_at[:10] == _now_utc.strftime("%Y-%m-%d")
-                else _now_utc.isoformat()
-            )
-            stats["last_flush_summary"] = {"at_utc": _keep_at, "note": "DAILY_QUOTA_FULL", "submitted_today": _p315_today_cnt, "max_daily": max_daily}
-            return
+            _p595_pp_cap = 2
+            _p595_pp_today = 0
+            try:
+                from worldquant_brain.pre_submission_gate import resolve_effective_power_pool_daily_quota as _res_pp_q
+                _p595_pp_cap = _res_pp_q()
+                if hasattr(client, "get_daily_submission_breakdown"):
+                    _p595_bd = client.get_daily_submission_breakdown()
+                    _p595_pp_today = int(_p595_bd.get("power_pool_pure") or 0)
+            except Exception as _ppq_exc:
+                _logger.debug("PP daily quota check fallback: %s", _ppq_exc)
+            if _p595_pp_today >= _p595_pp_cap:
+                _prev_fs = stats.get("last_flush_summary") if isinstance(stats.get("last_flush_summary"), dict) else {}
+                _now_utc = datetime.now(timezone.utc)
+                _prev_at = str(_prev_fs.get("at_utc") or "")
+                _keep_at = (
+                    _prev_at
+                    if str(_prev_fs.get("note") or "") == "DAILY_QUOTA_FULL" and _prev_at[:10] == _now_utc.strftime("%Y-%m-%d")
+                    else _now_utc.isoformat()
+                )
+                stats["last_flush_summary"] = {
+                    "at_utc": _keep_at,
+                    "note": "DAILY_QUOTA_FULL",
+                    "submitted_today": _p315_today_cnt,
+                    "max_daily": max_daily,
+                    "power_pool_pure_today": _p595_pp_today,
+                    "power_pool_pure_cap": _p595_pp_cap,
+                }
+                return
         if not submit_immediately and flush_hour >= 0 and taipei_now.hour < flush_hour:
             stats["last_flush_summary"] = {"at_utc": datetime.now(timezone.utc).isoformat(), "note": f"FLUSH_WAITING_HOUR<{flush_hour}", "submitted_today": _p315_today_cnt, "max_daily": max_daily}
             if _last_flush_wait_hour["hour"] != taipei_now.hour:
@@ -3897,7 +3915,7 @@ def run_headless_miner(
                         elif (not _daily_sim_guard["conserve_mode"]) and (stats["completed"] + stats["failed"]) >= get_int_env("BRAIN_POST_QUOTA_STAGE1_SOFT_CAP", 25000):
                             try:
                                 with managed_connection(str(vault.db_path), timeout=2.0, readonly=True) as _qchk:
-                                    _q_cnt = int((_qchk.execute("SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ?", (_now_est_d,)).fetchone() or [0])[0])
+                                    _q_cnt = int((_qchk.execute("SELECT COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ? AND COALESCE(UPPER(submission_type), 'REGULAR') NOT IN ('POWER_POOL_PURE', 'SUPERALPHA')", (_now_est_d,)).fetchone() or [0])[0])
                                     if _q_cnt >= max_daily:
                                         _daily_sim_guard["conserve_mode"] = True
                                         print(f"[DAILY_SIM_CONSERVE] Daily submission quota ({_q_cnt}/{max_daily}) filled for {_now_est_d}; conserving Stage-1 sims", flush=True)

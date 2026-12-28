@@ -98,3 +98,31 @@ def filter_submit_ready_elites(
 
 def is_viable_empty_queue(stage: str, rows: Sequence[Any]) -> bool:
     return str(stage or "").strip().upper() == "VIABLE_EMPTY" and not rows
+
+
+def build_daily_quota_summary(
+    regular_count: int = 0,
+    regular_cap: int = 1,
+    pp_count: int = 0,
+    pp_cap: int = 2,
+    sa_count: int = 0,
+    sa_cap: int = 1,
+) -> dict[str, Any]:
+    rc = max(0, int(regular_count))
+    rm = max(0, int(regular_cap))
+    pc = max(0, int(pp_count))
+    pm = max(0, int(pp_cap))
+    sc = max(0, int(sa_count))
+    sm = max(0, int(sa_cap))
+    return {
+        "regular_count": rc,
+        "regular_cap": rm,
+        "regular_remaining": max(0, rm - rc),
+        "pp_count": pc,
+        "pp_cap": pm,
+        "pp_remaining": max(0, pm - pc),
+        "sa_count": sc,
+        "sa_cap": sm,
+        "sa_remaining": max(0, sm - sc),
+        "label": f"Regular {rc}/{rm} | PP {pc}/{pm} | SA {sc}/{sm}",
+    }

@@ -685,6 +685,19 @@ def run_ast_genetic_synthesis(
             s_cat = str(sd.get("category") or _infer_seed_category(sd.get("dataset_id", ""), sd.get("expression", ""))).lower()
             arm_k = f"{reg}|D{dly}|{s_cat}".upper()
             w_arm = float(eff_arm_weights.get(arm_k, 1.0))
+            try:
+                from worldquant_brain.catalog_value_prior import compute_catalog_value_multiplier as _cvm_ags
+                w_arm *= _cvm_ags(
+                    reg,
+                    dly,
+                    str(sd.get("dataset_id") or ""),
+                    str(sd.get("expression") or ""),
+                    min_mult=0.80,
+                    max_mult=1.40,
+                )
+            except Exception as _cvm_exc:
+                import logging as _lg_cvm
+                _lg_cvm.getLogger(__name__).debug("catalog_value_prior seed weight skipped: %s", _cvm_exc)
             if sd.get("targeted"):
                 w_arm *= 1.75
             elif reg == "USA" and dly == 0:
@@ -738,6 +751,13 @@ def run_ast_genetic_synthesis(
             if vault_sim > 0.85:
                 continue
             req_sh_t, req_fit_t = get_delay_submission_thresholds(reg, dly)
+            _vs_prior_ags = 1.0
+            try:
+                from worldquant_brain.catalog_value_prior import compute_catalog_value_multiplier as _cvm_ags2
+                _vs_prior_ags = _cvm_ags2(reg, dly, str(ds_tag or ""), expr, min_mult=0.80, max_mult=1.40)
+            except Exception as _cvm_exc:
+                import logging as _lg_cvm
+                _lg_cvm.getLogger(__name__).debug("catalog_value_prior raw_pool skipped: %s", _cvm_exc)
             raw_pool.append({
                 "expression": expr,
                 "region": reg,
@@ -747,6 +767,7 @@ def run_ast_genetic_synthesis(
                 "settings": sett,
                 "parent_alpha_id": parent_tag,
                 "advisor_arm_weight": round(arm_w_val, 4),
+                "value_score_prior": round(_vs_prior_ags, 4),
                 "target_sharpe": req_sh_t,
                 "target_fitness": req_fit_t,
                 "novelty_score": round(max(0.0, 1.0 - vault_sim), 4),

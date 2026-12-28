@@ -90,19 +90,19 @@ Rationale for operators used: <functional purpose of each operator in the expres
    - Every open position enforces a strict `1.5%` initial hard stop-loss ceiling (`max_stop_loss_pct`), ATR/trendline ratcheting, and emergency deleveraging (`EMERGENCY_DELEV`).
    - `load_crypto_kb_runtime_rules()` (`data_persistence/crypto_kb_runtime_rules.json` combining `v67` + `survey_consolidated_latest.json.gz`) feeds `execution_thresholds` (`maker_fee_bps=2.0`, `taker_fee_bps=5.0`, `default_slippage_bps=1.5`, `min_edge_cost_mult=1.5`, `max_crowding_funding_rate=0.0005`, `target_ann_vol=0.32`, `max_single_leg_notional_pct=0.10`) directly into `RiskManager` and live sleeves.
    - Maintain `BINANCE_TESTNET` and `live_order_entry_approved=false` unless explicitly authorized by the owner.
-   - **P578–P593 Upgrades**: `maker_execution_engine.py` (Maker-First GTX, `76/6` Maker/Taker post-P557, `2.194 bps` avg, `2.8*ATR` soft unwind, urgency-aware IOC escalation with `original_created_at` TTL & `arrival_mid` preserved on replace), `portfolio/regime_risk_allocator.py` `H1_v2d_STRONG_GATE_C` (`STRONG_TREND` Sleeve C=`0.00`, `CHOP_RANGE` Sleeve C=`0.50`, 2x-fee Sh `1.932/2.005/1.645`, PBO `0.000/0.029/0.029`), `observability/pnl_attribution.py` (5-factor additive attribution), post-Persona cooldown reset (`line_bot_handler.py` + `auth_session.py`), and miner SQLite lock flush retry (`miner_service.py`).
+   - **P578–P595 Upgrades**: `maker_execution_engine.py` (Maker-First GTX, post-P557 `44/0` in `crypto_tca_report.json` / `90%` limit fill cohort on `2026-12-28`, `2.8*ATR` soft unwind, urgency-aware IOC escalation with `original_created_at` TTL & `arrival_mid` preserved on replace), `portfolio/regime_risk_allocator.py` `H1_v2d_STRONG_GATE_C` (`STRONG_TREND` Sleeve C=`0.00`, `CHOP_RANGE` Sleeve C=`0.50`, 2x-fee Sh `2.382/2.126/1.885` on P595 12-sym replay; F1/F2/F3 overlays reverted), `observability/pnl_attribution.py` (5-factor additive attribution), local `C:\quant_envs\state\market_cache` 1d panel preference & stale `ACKNOWLEDGED` order cleanup (`P595`), BRAIN Pure Power Pool `2/day` independent quota (`BRAIN_POWER_POOL_DAILY_QUOTA`), `valueScore x dateCreated` catalog prior (`catalog_value_prior.py`), Osmosis `/users/self/osmosis/summary` fix & `osmosis_allocation_plan.json`.
 
 <!-- KB_HOT_INDEX_START -->
 ## Unified KB Hot Index (`worldquant_brain_official_kb_v783_clean_quant.json.gz` + `crypto_quant_kb_v67.json.gz`)
 
 > **STOP! Never open raw `.json.gz` KBs (`~24,072,858` combined tokens).**
-> Search **100%** of all `246,151` indexed BRAIN + Crypto + Survey records in `< 50 ms`:
+> Search **100%** of all `249,071` indexed docs across all 5 namespaces (`246,151` BRAIN+Crypto core: `221,111` BRAIN + `25,040` Crypto) in `< 50 ms`:
 > `python scripts/kb_pipeline.py query --q "<keywords>" --kb all --top 8`
 > Runtime artifacts: `data_persistence/kb_runtime_seeds.json` (`3,793` Gold-safe; `3,679` Power-Pool) | `data_persistence/crypto_kb_runtime_rules.json` (`11,963` rules / `10,589` papers) | `data_persistence/kb_catalog_summary.json`.
 
 ### 1. Unified Knowledge Hygiene & Index Coverage
-- **BRAIN KB (`worldquant_brain_official_kb_v783_clean_quant.json.gz`)**: `61.55 MB` (`566` keys incl. Survey) -> `221,111` searchable docs + **`3,793`** verified placeholder-free FastExpr seeds (`3,679` Power Pool `<= 8` ops). Dropped `7,121` `See Mechanism` stubs, scrubbed `2,376` `1e-6` traps, and filtered `6,889` invalid snippets.
-- **Crypto KB (`crypto_quant_kb_v67.json.gz`)**: `7.33 MB` (`10,589` papers across pillars) -> `25,040` searchable docs + **`11,963`** explicit implementation rules.
+- **BRAIN KB (`worldquant_brain_official_kb_v783_clean_quant.json.gz`)**: `61.55 MB` uncompressed (`566` keys incl. Survey) -> `221,111` searchable docs + **`3,793`** verified placeholder-free FastExpr seeds (`3,679` Power Pool `<= 8` ops). Dropped `7,121` `See Mechanism` stubs, scrubbed `2,376` `1e-6` traps, and filtered `6,889` invalid snippets.
+- **Crypto KB (`crypto_quant_kb_v67.json.gz`)**: `7.33 MB` uncompressed (`10,589` papers across pillars) -> `25,040` searchable docs + **`11,963`** explicit implementation rules.
 - **Local FTS5 Index**: `C:\quant_envs\state\kb_search_index.sqlite` (local disk only per `AGENTS.md`).
 
 ### 2. WorldQuant BRAIN Consultant Rules & Active Campaigns

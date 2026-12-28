@@ -1208,7 +1208,15 @@ class MultiSymbolBotManager:
             return cached[1]
         try:
             from crypto_trading.leg3_shadow_observer import _load_daily_close_panel
-            cache_dir = Path(__file__).resolve().parents[1] / "data_persistence" / "market_cache"
+            repo_cache_dir = Path(__file__).resolve().parents[1] / "data_persistence" / "market_cache"
+            local_base = Path(os.getenv("QUANT_LOCAL_STATE_DIR", "").strip() or r"C:\quant_envs\state")
+            local_cache_dir = local_base / "market_cache"
+            cache_dir = repo_cache_dir
+            if local_cache_dir.is_dir():
+                loc_n = len(list(local_cache_dir.glob("*1d*.csv")))
+                repo_n = len(list(repo_cache_dir.glob("*1d*.csv"))) if repo_cache_dir.is_dir() else 0
+                if loc_n > 0 and loc_n >= repo_n:
+                    cache_dir = local_cache_dir
             df = _load_daily_close_panel(cache_dir)
             if df is not None and not df.empty:
                 df = df.copy()

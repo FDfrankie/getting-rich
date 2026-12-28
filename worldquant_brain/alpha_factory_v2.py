@@ -97,11 +97,19 @@ def _default_nan_handling(dataset_id: str) -> str:
     return "OFF" if _is_pure_pv_dataset(dataset_id) else "ON"
 
 
-def _dataset_priority_tier(dataset_id: str) -> int:
+def _dataset_priority_tier(dataset_id: str, *, region: str = "USA", delay: int = 1) -> int:
     """Rank high-reliability non-PV datasets (Tier 0) ahead of pure PV (Tier 1) and sparse events (Tier 2)."""
     ds = str(dataset_id or "").strip().lower()
     if ds in ("pv1", "pv", "price_volume", "afv2_blue_ocean_pv"):
         return 1
+    if not (ds.startswith("univ") or "_univ" in ds):
+        try:
+            from worldquant_brain.catalog_value_prior import get_dataset_value_meta as _get_vm_afv2
+            _vm_t = _get_vm_afv2(region, delay, ds)
+            if isinstance(_vm_t, dict) and float(_vm_t.get("value_score") or 0.0) >= 4.0:
+                return 0
+        except Exception as _vm_exc:
+            _logger.debug("dataset tier value meta skipped: %s", _vm_exc)
     if any(ds.startswith(p) for p in _HIGH_RELIABILITY_DS_PREFIXES):
         return 0
     if any(ds.startswith(p) for p in _SPARSE_EVENT_DS_PREFIXES):
@@ -2064,6 +2072,7 @@ class AlphaFactoryV2:
         dataset_ids: Sequence[str],
         *,
         valid_ds_fields: Mapping[str, Sequence[str]] | None = None,
+        delay: int = 1,
     ) -> list[str]:
         """Rank non-quarantined datasets for `region` combining reliability tier + UCB1 bandit score."""
         now_ts = time.time()
@@ -2136,7 +2145,7 @@ class AlphaFactoryV2:
         for ds in dataset_ids:
             if self._is_dataset_quarantined(region, ds):
                 continue
-            tier = _dataset_priority_tier(ds)
+            tier = _dataset_priority_tier(ds, region=reg_u_target, delay=delay)
             p, rs, h, u, pu = stats_map.get(ds, (0, 0.0, 0, 0, 0.0))
             if p == 0:
                 score = 1.90 + random.random() * 0.20
@@ -2174,6 +2183,19 @@ class AlphaFactoryV2:
                 score += 1.25
             if valid_ds_fields and ds in valid_ds_fields and hasattr(self, "_corr_immune"):
                 score -= self._corr_immune.dataset_corr_penalty(reg_u_target, valid_ds_fields[ds])
+            if not is_dead_ds:
+                try:
+                    from worldquant_brain.catalog_value_prior import get_dataset_value_meta as _get_vm_b
+                    _vm_b = _get_vm_b(reg_u_target, delay, ds)
+                    if isinstance(_vm_b, dict):
+                        _vs_b = float(_vm_b.get("value_score") or 0.0)
+                        _apf_b = float(_vm_b.get("alphas_per_field") or 0.0)
+                        if _vs_b >= 4.0 or _apf_b < 20.0:
+                            score += 0.45 * max(0.0, _vs_b - 2.0) + 0.35 * max(0.0, 3.0 - math.log1p(max(0.0, _apf_b)))
+                        if _vs_b <= 2.0 and _apf_b > 50.0:
+                            score -= 0.60
+                except Exception as _vmb_exc:
+                    _logger.debug("dataset bandit value prior skipped: %s", _vmb_exc)
             if is_dead_ds:
                 pruned_scored.append((tier, -score, ds))
             else:

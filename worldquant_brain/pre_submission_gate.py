@@ -97,6 +97,30 @@ def resolve_effective_daily_submission_cap(
     return cap
 
 
+def resolve_effective_power_pool_daily_quota(override: int | None = None) -> int:
+    if override is not None:
+        return max(0, int(override))
+    raw = os.getenv("BRAIN_POWER_POOL_DAILY_QUOTA", "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError as _exc:
+            _logger.debug("Invalid BRAIN_POWER_POOL_DAILY_QUOTA ignored (%r): %s", raw, _exc)
+    return 2
+
+
+def resolve_effective_superalpha_daily_quota(override: int | None = None) -> int:
+    if override is not None:
+        return max(0, int(override))
+    raw = os.getenv("BRAIN_SUPERALPHA_DAILY_QUOTA", "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError as _exc:
+            _logger.debug("Invalid BRAIN_SUPERALPHA_DAILY_QUOTA ignored (%r): %s", raw, _exc)
+    return 1
+
+
 def verify_four_gate_overfit_probe(record: Mapping[str, Any]) -> tuple[bool, tuple[str, ...]]:
     """Verify all 4 Consultant Overfit Probe gates pass for reserve activation candidates."""
     probes = record.get("overfit_probes") or record.get("overfit_probe_summary") or record.get("overfit_4gate_summary")

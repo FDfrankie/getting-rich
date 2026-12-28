@@ -242,3 +242,193 @@ def optimize_weekly_osmosis_allocation(
         "expected_marginal_score": round(total_score, 4),
         "allocations": chosen,
     }
+
+
+def _round_exact_points(weights: list[float], total_pts: int = 100000, step: int = 100) -> list[int]:
+    if not weights:
+        return []
+    units_total = total_pts // step
+    w_sum = sum(max(0.0, float(w)) for w in weights)
+    if w_sum <= 0.0:
+        norm = [1.0 / len(weights)] * len(weights)
+    else:
+        norm = [max(0.0, float(w)) / w_sum for w in weights]
+    raw_u = [x * units_total for x in norm]
+    floored = [int(math.floor(x)) for x in raw_u]
+    rem = units_total - sum(floored)
+    order = sorted(range(len(raw_u)), key=lambda i: (raw_u[i] - floored[i], norm[i]), reverse=True)
+    for k in range(max(0, rem)):
+        floored[order[k % len(order)]] += 1
+    return [u * step for u in floored]
+
+
+def build_osmosis_allocation_plan(
+    active_alphas: Sequence[Mapping[str, Any]],
+    *,
+    pnl_cache: Mapping[str, Sequence[float]] | None = None,
+    target_lock_est: str = "2027-01-03T23:59:00-05:00",
+    required_scopes: int = 3,
+    min_alphas_per_scope: int = 10,
+    scope_budget_points: int = 100000,
+    max_ic_drop_ratio: float = 0.60,
+    max_single_weight: float = 0.18,
+    min_floor_weight: float = 0.0,
+    output_path: str | Path | None = None,
+) -> dict[str, Any]:
+    import numpy as _np
+    from datetime import datetime, timezone
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in active_alphas:
+        if not isinstance(row, Mapping):
+            continue
+        aid = str(row.get("alpha_id") or row.get("id") or "").strip()
+        if not aid:
+            continue
+        sett = row.get("settings") if isinstance(row.get("settings"), Mapping) else {}
+        reg = str(row.get("region") or sett.get("region") or "").strip().upper()
+        if not reg or reg in ("ALL", "KOR", "TWN", "HKG"):
+            continue
+        dly_raw = row.get("delay") if row.get("delay") is not None else sett.get("delay")
+        dly = int(dly_raw) if dly_raw is not None and not isinstance(dly_raw, bool) else 1
+        sh = float(row.get("sharpe") or 0.0)
+        ic_sh_raw = row.get("ic_sharpe")
+        if ic_sh_raw is None:
+            is_obj = row.get("is") if isinstance(row.get("is"), Mapping) else {}
+            ic_obj = is_obj.get("investabilityConstrained") if isinstance(is_obj.get("investabilityConstrained"), Mapping) else {}
+            ic_sh_raw = ic_obj.get("sharpe")
+        ic_sh = float(ic_sh_raw) if ic_sh_raw is not None else sh
+        ic_drop = ((sh - ic_sh) / sh) if sh > 1e-6 else 0.0
+        skey = f"{reg}_D{dly}"
+        grouped.setdefault(skey, []).append(
+            {
+                "alpha_id": aid,
+                "region": reg,
+                "delay": dly,
+                "sharpe": round(sh, 4),
+                "fitness": round(float(row.get("fitness") or 0.0), 4),
+                "turnover": round(float(row.get("turnover") or 0.0), 4),
+                "ic_sharpe": round(ic_sh, 4),
+                "ic_drop_pct": round(ic_drop * 100.0, 2),
+                "ic_excluded": bool(sh > 0.0 and ic_drop >= float(max_ic_drop_ratio)),
+                "category": str(row.get("category") or "").strip().lower(),
+            }
+        )
+
+    scopes_out: dict[str, Any] = {}
+    eligible_count = 0
+    for skey in sorted(grouped.keys()):
+        all_rows = grouped[skey]
+        excluded = [r for r in all_rows if r["ic_excluded"]]
+        clean = [r for r in all_rows if not r["ic_excluded"]]
+        clean.sort(key=lambda r: (r["ic_sharpe"], r["sharpe"], r["fitness"]), reverse=True)
+        gap_raw = max(0, int(min_alphas_per_scope) - len(all_rows))
+        gap_clean = max(0, int(min_alphas_per_scope) - len(clean))
+        is_ready = len(clean) >= int(min_alphas_per_scope)
+        if is_ready:
+            eligible_count += 1
+        allocations: list[dict[str, Any]] = []
+        proxy_ic_sharpe = 0.0
+        sum_pts = 0
+        if is_ready:
+            use_n = len(clean)
+            if use_n > 14:
+                selected = clean[:14]
+            else:
+                selected = list(clean)
+            base_scores = _np.array([max(0.05, float(r["ic_sharpe"]) * math.sqrt(max(0.1, float(r["fitness"])))) for r in selected], dtype=float)
+            m = len(selected)
+            if pnl_cache:
+                cols = []
+                valid_idx = []
+                for idx_s, r in enumerate(selected):
+                    arr = pnl_cache.get(r["alpha_id"])
+                    if arr is not None and len(arr) >= 60:
+                        cols.append(_np.asarray(arr[-252:], dtype=float))
+                        valid_idx.append(idx_s)
+                if len(cols) >= 2:
+                    min_len = min(len(a) for a in cols)
+                    mat = _np.vstack([a[-min_len:] for a in cols])
+                    stds = _np.std(mat, axis=1)
+                    stds = _np.where(stds > 1e-12, stds, 1.0)
+                    corr = _np.corrcoef(mat)
+                    corr = _np.nan_to_num(corr, nan=0.0)
+                    _np.fill_diagonal(corr, 1.0)
+                    pen = _np.ones(m, dtype=float)
+                    for ii, orig_i in enumerate(valid_idx):
+                        others = [max(0.0, float(corr[ii, jj])) for jj in range(len(valid_idx)) if jj != ii]
+                        avg_c = float(sum(others) / max(1, len(others)))
+                        pen[orig_i] = 1.0 / (1.0 + 1.5 * avg_c)
+                    base_scores = base_scores * pen
+            w = base_scores / max(1e-12, float(_np.sum(base_scores)))
+            for _ in range(8):
+                w = _np.clip(w, float(min_floor_weight), float(max_single_weight))
+                ws = float(_np.sum(w))
+                if ws <= 0.0:
+                    w = _np.full(m, 1.0 / m)
+                else:
+                    w = w / ws
+            pts_list = _round_exact_points(w.tolist(), total_pts=int(scope_budget_points), step=100)
+            sum_pts = sum(pts_list)
+            for r, pts in zip(selected, pts_list):
+                wt = pts / float(scope_budget_points)
+                proxy_ic_sharpe += wt * float(r["ic_sharpe"])
+                allocations.append(
+                    {
+                        "alpha_id": r["alpha_id"],
+                        "points": int(pts),
+                        "weight_pct": round(wt * 100.0, 2),
+                        "sharpe": r["sharpe"],
+                        "ic_sharpe": r["ic_sharpe"],
+                        "ic_drop_pct": r["ic_drop_pct"],
+                        "fitness": r["fitness"],
+                        "turnover": r["turnover"],
+                        "category": r["category"],
+                    }
+                )
+            allocations.sort(key=lambda x: (-x["points"], x["alpha_id"]))
+            status = "READY"
+        else:
+            status = f"NEEDS_{gap_raw}_MORE_ALPHAS" if gap_raw > 0 else f"NEEDS_{gap_clean}_IC_CLEAN_ALPHAS"
+        scopes_out[skey] = {
+            "status": status,
+            "active_count": len(all_rows),
+            "ic_clean_count": len(clean),
+            "gap_raw": gap_raw,
+            "gap_ic_clean": gap_clean,
+            "sum_points": int(sum_pts),
+            "proxy_ic_sharpe": round(proxy_ic_sharpe, 4),
+            "excluded_ic60": [
+                {"alpha_id": r["alpha_id"], "sharpe": r["sharpe"], "ic_sharpe": r["ic_sharpe"], "ic_drop_pct": r["ic_drop_pct"]}
+                for r in excluded
+            ],
+            "allocations": allocations,
+        }
+
+    shortfall_scopes = max(0, int(required_scopes) - eligible_count)
+    action_needed = (
+        "SUBMIT_AND_LOCK_ALL_3_SCOPES"
+        if shortfall_scopes == 0
+        else f"UNLOCK_{shortfall_scopes}_MORE_SCOPE(S)_BEFORE_SUNDAY_2359_EST"
+    )
+    plan: dict[str, Any] = {
+        "ok": True,
+        "schema_version": 1,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "target_lock_est": target_lock_est,
+        "required_scopes": int(required_scopes),
+        "min_alphas_per_scope": int(min_alphas_per_scope),
+        "scope_budget_points": int(scope_budget_points),
+        "eligible_scope_count": eligible_count,
+        "shortfall_scopes": shortfall_scopes,
+        "action_needed": action_needed,
+        "read_only_recommendation": True,
+        "scopes": scopes_out,
+    }
+    if output_path is not None:
+        import json as _json_osm
+        from pathlib import Path as _Path_osm
+        out_p = _Path_osm(output_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes((_json_osm.dumps(plan, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    return plan
