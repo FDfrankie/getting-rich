@@ -1126,6 +1126,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         "is_bps_sum": 0.0,
                         "is_bps_count": 0,
                     }
+                _arr_sp_bps = 0.5
+                _arr_imb = 0.0
                 if self.exchange_adapter is not None and callable(getattr(self.exchange_adapter, "fetch_ticker", None)):
                     try:
                         _arr_tkr = self.exchange_adapter.fetch_ticker(self.symbol) or {}
@@ -1133,6 +1135,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         _aa = float(_arr_tkr.get("ask") or 0.0)
                         if _ab > 0.0 and _aa > 0.0:
                             _arrival_mid = 0.5 * (_ab + _aa)
+                            _arr_sp_bps = max(0.0, (_aa - _ab) / _arrival_mid * 10000.0)
+                            _absz = float(_arr_tkr.get("bidVolume") or _arr_tkr.get("bidSize") or 0.0)
+                            _aasz = float(_arr_tkr.get("askVolume") or _arr_tkr.get("askSize") or 0.0)
+                            if (_absz + _aasz) > 0.0:
+                                _arr_imb = (_absz - _aasz) / (_absz + _aasz)
                     except Exception as _arr_exc:
                         _logger.debug("arrival_mid fetch skipped for %s: %s", self.symbol, _arr_exc)
                 if prefer_maker:
@@ -1252,18 +1259,34 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     )
                     _ord_state = str(res.get("state") or "").upper()
                     _filled_qty = res.get("filled_qty")
+                    _dw_ord = float(delta_weight) if delta_weight is not None else 0.0
+                    if abs(_dw_ord) <= 1e-8 and amount > 0.0 and _exec_price > 0.0:
+                        try:
+                            _eq_fb = max(float(self.get_equity(_exec_price) or self.balance_usdt or 1.0), 1.0)
+                            _dw_ord = round(abs(float(amount) * float(_exec_price)) / _eq_fb, 6)
+                        except Exception as _dw_fb_exc:
+                            _logger.debug("delta_weight notional fallback skipped: %s", _dw_fb_exc)
+                            _dw_ord = 0.0
+                    _urg_ord = float(urgency_bps) if (urgency_bps is not None and float(urgency_bps) > 0.0) else 0.0
+                    if _urg_ord <= 0.0 and prefer_maker and abs(_dw_ord) > 0.0:
+                        try:
+                            from crypto_trading.maker_execution_engine import compute_ex_ante_urgency_bps as _calc_urg_ord
+                            _sig_ord = max(
+                                abs(float(getattr(self, "_last_raw_strategy_weight", 0.0) or 0.0)),
+                                abs(float(getattr(self, "_netted_target_weight_override", 0.0) or 0.0)),
+                                abs(_dw_ord) * 0.5,
+                            )
+                            _signed_imb_ord = _arr_imb if str(order_side).upper() == "BUY" else -_arr_imb
+                            _urg_ord = _calc_urg_ord(abs(_dw_ord), _sig_ord, _arr_sp_bps, _signed_imb_ord)
+                        except Exception as _urg_exc:
+                            _logger.debug("ex-ante urgency_bps computation skipped for %s: %s", self.symbol, _urg_exc)
+                            _urg_ord = 0.0
+                    if prefer_maker and _urg_ord > 0.0 and isinstance(getattr(self, "_exec_quality_stats", None), dict):
+                        self._exec_quality_stats["last_urgency_bps"] = round(float(_urg_ord), 4)
+                        self._exec_quality_stats["max_urgency_bps"] = round(max(float(self._exec_quality_stats.get("max_urgency_bps", 0.0) or 0.0), float(_urg_ord)), 4)
                     if _ord_state == "ACKNOWLEDGED" or (_filled_qty is not None and float(_filled_qty) <= 0.0):
                         self.last_order_info = res
                         _now_iso_ord = datetime.now(timezone.utc).isoformat()
-                        _dw_ord = float(delta_weight) if delta_weight is not None else 0.0
-                        if abs(_dw_ord) <= 1e-8 and amount > 0.0 and _exec_price > 0.0:
-                            try:
-                                _eq_fb = max(float(self.get_equity(_exec_price) or self.balance_usdt or 1.0), 1.0)
-                                _dw_ord = round(abs(float(amount) * float(_exec_price)) / _eq_fb, 6)
-                            except Exception as _dw_fb_exc:
-                                _logger.debug("delta_weight notional fallback skipped: %s", _dw_fb_exc)
-                                _dw_ord = 0.0
-                        _urg_ord = float(urgency_bps) if urgency_bps is not None else 0.0
                         self.pending_limit_order = {
                             "symbol": self.symbol,
                             "side": order_side,
@@ -2633,6 +2656,14 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 _logger.debug("daily_dd_pct lookup skipped: %s", _dd_exc)
 
         atr_pct = max(0.002, float(atr) / px) if px > 0.0 else 0.02
+        _su_emg_cap = min(0.20, cfg.emergency_atr_mult * atr_pct)
+        _su_soft_stop = min(_su_emg_cap * 0.85, max(0.004, float(cfg.soft_unwind_atr_mult) * atr_pct))
+        _su_pos_key = (self.symbol, str(self.position_side or "FLAT"), round(float(self.entry_price or 0.0), 8))
+        if abs(cur_qty) < min_qty or _su_pos_key != getattr(self, "_soft_unwind_latch_key", None):
+            self._soft_unwind_latch_key = _su_pos_key
+            self._soft_unwind_latched = False
+        elif bool(getattr(self, "_soft_unwind_latched", False)) and unrl_loss_pct < (_su_soft_stop * 0.50):
+            self._soft_unwind_latched = False
         dec = compute_rebalance_order(
             current_weight=cur_w,
             target_weight=tgt_w,
@@ -2641,6 +2672,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             atr_pct=atr_pct,
             unrealized_loss_pct=unrl_loss_pct,
             daily_dd_pct=daily_dd_pct,
+            soft_unwind_latched=bool(getattr(self, "_soft_unwind_latched", False)),
             config=cfg,
         )
         act = str(dec.get("action") or "HOLD")
@@ -2704,11 +2736,12 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             return dec
         if act == "SOFT_UNWIND":
             _su_tf = str(getattr(self, "timeframe", "4h") or "4h").lower()
-            _su_bar_sec = 0.0 if os.getenv("PYTEST_CURRENT_TEST") else (14400.0 if _su_tf == "4h" else (86400.0 if _su_tf == "1d" else 3600.0))
-            _su_now_m = time.monotonic()
-            _su_last_m = float(getattr(self, "_last_soft_unwind_ts", 0.0) or 0.0)
-            _su_cd_ok = (_su_bar_sec <= 0.0) or (_su_last_m <= 0.0) or ((_su_now_m - _su_last_m) >= _su_bar_sec)
-            if _su_cd_ok and abs(cur_qty) >= min_qty:
+            _su_bar_sec = 14400.0 if _su_tf == "4h" else (86400.0 if _su_tf == "1d" else 3600.0)
+            _su_now_t = time.time()
+            _su_last_t = float(getattr(self, "_last_soft_unwind_ts", 0.0) or 0.0)
+            _su_cd_ok = (_su_last_t <= 0.0) or ((_su_now_t - _su_last_t) >= _su_bar_sec)
+            _su_latched = bool(getattr(self, "_soft_unwind_latched", False))
+            if (not _su_latched) and _su_cd_ok and abs(cur_qty) >= min_qty:
                 _unwind_qty = min(abs(cur_qty), float(dec.get("qty") or (abs(tgt_w - cur_w) * eq / px)))
                 if _unwind_qty >= min_qty:
                     close_side = "SELL" if self.position_side == "LONG" else "BUY"
@@ -2723,7 +2756,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         urgent_exit=False,
                         delta_weight=float(dec.get("delta_weight") or 0.0),
                     )
-                    self._last_soft_unwind_ts = _su_now_m
+                    self._last_soft_unwind_ts = _su_now_t
+                    self._soft_unwind_latched = True
+                    self._soft_unwind_latch_key = _su_pos_key
+            elif _su_latched:
+                self._last_rebalance_state["last_rebalance_reason"] = "SOFT_UNWIND_WAVE_LATCHED"
             elif not _su_cd_ok:
                 self._last_rebalance_state["last_rebalance_reason"] = "SOFT_UNWIND_1BAR_COOLDOWN"
             if self.position_side in ("LONG", "SHORT") and float(self.entry_price or 0.0) > 0.0:

@@ -29,14 +29,41 @@
       "cscv_pbo_12var": 0.0,
       "recommended_shadow_config": "4leg_cov_rp_tv0.25",
       "windows_2x_fee": {
-        "2000b": {"net_pct": 34.06, "sharpe": 1.413, "max_dd_pct": 13.068, "avg_util": 0.5414},
-        "3500b": {"net_pct": 95.112, "sharpe": 1.652, "max_dd_pct": 15.759, "avg_util": 0.4983},
-        "4400b": {"net_pct": 109.79, "sharpe": 1.5, "max_dd_pct": 15.759, "avg_util": 0.4698}
+        "2000b": {
+          "net_pct": 34.06,
+          "sharpe": 1.413,
+          "max_dd_pct": 13.068,
+          "avg_util": 0.5414
+        },
+        "3500b": {
+          "net_pct": 95.112,
+          "sharpe": 1.652,
+          "max_dd_pct": 15.759,
+          "avg_util": 0.4983
+        },
+        "4400b": {
+          "net_pct": 109.79,
+          "sharpe": 1.5,
+          "max_dd_pct": 15.759,
+          "avg_util": 0.4698
+        }
       },
       "vs_2leg_eth_xrp_tv0.25": {
-        "2000b": {"net_delta_pp": 13.391, "sharpe_delta": 0.456, "dd_delta_pp": -0.938},
-        "3500b": {"net_delta_pp": 23.96, "sharpe_delta": 0.272, "dd_delta_pp": -1.6},
-        "4400b": {"net_delta_pp": 18.156, "sharpe_delta": 0.126, "dd_delta_pp": -1.6}
+        "2000b": {
+          "net_delta_pp": 13.391,
+          "sharpe_delta": 0.456,
+          "dd_delta_pp": -0.938
+        },
+        "3500b": {
+          "net_delta_pp": 23.96,
+          "sharpe_delta": 0.272,
+          "dd_delta_pp": -1.6
+        },
+        "4400b": {
+          "net_delta_pp": 18.156,
+          "sharpe_delta": 0.126,
+          "dd_delta_pp": -1.6
+        }
       },
       "leg3_shadow_30d_corr": {
         "B_cs_momentum_reversal_1d_c0": 0.1216,
@@ -79,20 +106,69 @@
       "live_order_entry_approved": false,
       "fee_stress": "2x (14 bps round-trip / 7 bps per side)",
       "baseline_3sleeve": {
-        "2000b": {"sharpe": 0.600, "net_pct": 12.5, "max_dd_pct": 30.8, "ann_turn": 268},
-        "3500b": {"sharpe": 1.250, "net_pct": 62.1, "max_dd_pct": 30.8, "ann_turn": 249},
-        "4400b": {"sharpe": 0.902, "net_pct": 51.7, "max_dd_pct": 30.8, "ann_turn": 234}
+        "2000b": {
+          "sharpe": 0.6,
+          "net_pct": 12.5,
+          "max_dd_pct": 30.8,
+          "ann_turn": 268
+        },
+        "3500b": {
+          "sharpe": 1.25,
+          "net_pct": 62.1,
+          "max_dd_pct": 30.8,
+          "ann_turn": 249
+        },
+        "4400b": {
+          "sharpe": 0.902,
+          "net_pct": 51.7,
+          "max_dd_pct": 30.8,
+          "ann_turn": 234
+        }
       },
       "keep_on_testnet": {
         "H1_v2d_STRONG_GATE_C": {
-          "2000b": {"sharpe": 1.932, "net_pct": 65.8, "max_dd_pct": 26.8, "ann_turn": 245, "cscv_pbo": 0.000},
-          "3500b": {"sharpe": 2.005, "net_pct": 140.4, "max_dd_pct": 26.8, "ann_turn": 233, "cscv_pbo": 0.029},
-          "4400b": {"sharpe": 1.645, "net_pct": 143.2, "max_dd_pct": 26.8, "ann_turn": 220, "cscv_pbo": 0.029},
+          "2000b": {
+            "sharpe": 1.932,
+            "net_pct": 65.8,
+            "max_dd_pct": 26.8,
+            "ann_turn": 245,
+            "cscv_pbo": 0.0
+          },
+          "3500b": {
+            "sharpe": 2.005,
+            "net_pct": 140.4,
+            "max_dd_pct": 26.8,
+            "ann_turn": 233,
+            "cscv_pbo": 0.029
+          },
+          "4400b": {
+            "sharpe": 1.645,
+            "net_pct": 143.2,
+            "max_dd_pct": 26.8,
+            "ann_turn": 220,
+            "cscv_pbo": 0.029
+          },
           "budgets": {
-            "STRONG_TREND": {"sleeve_a_trend": 0.85, "sleeve_b_squeeze": 0.15, "sleeve_c_neutral": 0.00},
-            "TRANSITION": {"sleeve_a_trend": 0.70, "sleeve_b_squeeze": 0.10, "sleeve_c_neutral": 0.20},
-            "CHOP_RANGE": {"sleeve_a_trend": 0.45, "sleeve_b_squeeze": 0.05, "sleeve_c_neutral": 0.50},
-            "HIGH_VOL_STRESS": {"sleeve_a_trend": 0.75, "sleeve_b_squeeze": 0.10, "sleeve_c_neutral": 0.15}
+            "STRONG_TREND": {
+              "sleeve_a_trend": 0.85,
+              "sleeve_b_squeeze": 0.15,
+              "sleeve_c_neutral": 0.0
+            },
+            "TRANSITION": {
+              "sleeve_a_trend": 0.7,
+              "sleeve_b_squeeze": 0.1,
+              "sleeve_c_neutral": 0.2
+            },
+            "CHOP_RANGE": {
+              "sleeve_a_trend": 0.45,
+              "sleeve_b_squeeze": 0.05,
+              "sleeve_c_neutral": 0.5
+            },
+            "HIGH_VOL_STRESS": {
+              "sleeve_a_trend": 0.75,
+              "sleeve_b_squeeze": 0.1,
+              "sleeve_c_neutral": 0.15
+            }
           }
         }
       },
@@ -110,15 +186,51 @@
       "live_order_entry_approved": false,
       "decision": "HOLD_BASE_P593_H1v2d",
       "baseline_H1v2d_STRONG_GATE_C": {
-        "2000b": {"sharpe": 1.932, "net_pct": 65.8, "max_dd_pct": 26.8, "ann_turn": 245},
-        "3500b": {"sharpe": 2.005, "net_pct": 140.4, "max_dd_pct": 26.8, "ann_turn": 233},
-        "4400b": {"sharpe": 1.645, "net_pct": 143.2, "max_dd_pct": 26.8, "ann_turn": 220}
+        "2000b": {
+          "sharpe": 1.932,
+          "net_pct": 65.8,
+          "max_dd_pct": 26.8,
+          "ann_turn": 245
+        },
+        "3500b": {
+          "sharpe": 2.005,
+          "net_pct": 140.4,
+          "max_dd_pct": 26.8,
+          "ann_turn": 233
+        },
+        "4400b": {
+          "sharpe": 1.645,
+          "net_pct": 143.2,
+          "max_dd_pct": 26.8,
+          "ann_turn": 220
+        }
       },
       "shadow_opt_in": {
         "DB_REG_04_06_08": {
-          "2000b": {"sharpe": 2.232, "net_pct": 84.2, "max_dd_pct": 24.8, "ann_turn": 161, "cscv_pbo_4step": 0.043, "pairwise_oos_loss": 0.043},
-          "3500b": {"sharpe": 2.284, "net_pct": 183.5, "max_dd_pct": 24.8, "ann_turn": 152, "cscv_pbo_4step": 0.100, "pairwise_oos_loss": 0.000},
-          "4400b": {"sharpe": 1.953, "net_pct": 203.5, "max_dd_pct": 24.8, "ann_turn": 141, "cscv_pbo_4step": 0.171, "pairwise_oos_loss": 0.029},
+          "2000b": {
+            "sharpe": 2.232,
+            "net_pct": 84.2,
+            "max_dd_pct": 24.8,
+            "ann_turn": 161,
+            "cscv_pbo_4step": 0.043,
+            "pairwise_oos_loss": 0.043
+          },
+          "3500b": {
+            "sharpe": 2.284,
+            "net_pct": 183.5,
+            "max_dd_pct": 24.8,
+            "ann_turn": 152,
+            "cscv_pbo_4step": 0.1,
+            "pairwise_oos_loss": 0.0
+          },
+          "4400b": {
+            "sharpe": 1.953,
+            "net_pct": 203.5,
+            "max_dd_pct": 24.8,
+            "ann_turn": 141,
+            "cscv_pbo_4step": 0.171,
+            "pairwise_oos_loss": 0.029
+          },
           "note": "Beats BASE at 1x/2x/3x fee; held out of default due to strict 4400b 4-step CSCV PBO 0.171 > 0.15"
         }
       },
@@ -261,14 +373,53 @@
     "fee_model": "2x_14bps_rt_zero_lookahead_shift1",
     "live_order_entry_approved": false,
     "base_metrics": {
-      "w2000b": {"sharpe": 2.382, "net_pct": 36.3, "max_dd_pct": 9.1},
-      "w3500b": {"sharpe": 2.126, "net_pct": 62.1, "max_dd_pct": 11.0},
-      "w4400b": {"sharpe": 1.885, "net_pct": 73.1, "max_dd_pct": 11.0}
+      "w2000b": {
+        "sharpe": 2.382,
+        "net_pct": 36.3,
+        "max_dd_pct": 9.1
+      },
+      "w3500b": {
+        "sharpe": 2.126,
+        "net_pct": 62.1,
+        "max_dd_pct": 11.0
+      },
+      "w4400b": {
+        "sharpe": 1.885,
+        "net_pct": 73.1,
+        "max_dd_pct": 11.0
+      }
     },
     "reverted_hypotheses": [
-      {"id": "H1_SC_VT", "best": "H1a_SC_VT15", "pbo": [0.1286, 0.4714, 0.7143], "reason": "lower Sharpe all 3 windows, PBO>0.15"},
-      {"id": "H2_SC_FUND", "best": "H2c_FUND_VETO50", "pbo": [0.2286, 0.0429, 0.0], "reason": "funding-contrarian destroys Sleeve C momentum winners"},
-      {"id": "H3_ASYM_DB", "best": "H3c_ASYM_10_03", "pbo": [0.2429, 0.3286, 0.3286], "reason": "cuts turnover/DD but lowers Sharpe/Net all 3 windows"}
+      {
+        "id": "H1_SC_VT",
+        "best": "H1a_SC_VT15",
+        "pbo": [
+          0.1286,
+          0.4714,
+          0.7143
+        ],
+        "reason": "lower Sharpe all 3 windows, PBO>0.15"
+      },
+      {
+        "id": "H2_SC_FUND",
+        "best": "H2c_FUND_VETO50",
+        "pbo": [
+          0.2286,
+          0.0429,
+          0.0
+        ],
+        "reason": "funding-contrarian destroys Sleeve C momentum winners"
+      },
+      {
+        "id": "H3_ASYM_DB",
+        "best": "H3c_ASYM_10_03",
+        "pbo": [
+          0.2429,
+          0.3286,
+          0.3286
+        ],
+        "reason": "cuts turnover/DD but lowers Sharpe/Net all 3 windows"
+      }
     ]
   },
   "p596_research_conclusions": {
@@ -285,15 +436,117 @@
       "net_improvement_2x_fee_usdt": 98.71
     },
     "kept_mechanisms": [
-      {"id": "IOC_THR6_TTL90", "reason": "Pareto optimal 1x/2x net recovery while preserving >82% maker core"},
-      {"id": "H1a_SOFT_CD1", "reason": "1-bar cooldown stops 5x LTC intra-bar unwind churn; 2x Sh 2.878/2.784/2.728 DD 7.0%"},
-      {"id": "BREAKEVEN_SL_FLOOR_3ATR", "reason": "non-trimming SL floor locks +0.3*ATR when peak>=3.0*ATR"},
-      {"id": "XRP_BARS_HELD_EXIT_GUARD", "reason": "blocks <1-bar Donchian Exit churn without delaying hard/ratchet SL"}
+      {
+        "id": "IOC_THR6_TTL90",
+        "reason": "Pareto optimal 1x/2x net recovery while preserving >82% maker core"
+      },
+      {
+        "id": "H1a_SOFT_CD1",
+        "reason": "1-bar cooldown stops 5x LTC intra-bar unwind churn; 2x Sh 2.878/2.784/2.728 DD 7.0%"
+      },
+      {
+        "id": "BREAKEVEN_SL_FLOOR_3ATR",
+        "reason": "non-trimming SL floor locks +0.3*ATR when peak>=3.0*ATR"
+      },
+      {
+        "id": "XRP_BARS_HELD_EXIT_GUARD",
+        "reason": "blocks <1-bar Donchian Exit churn without delaying hard/ratchet SL"
+      }
     ],
     "reverted_hypotheses": [
-      {"id": "H1c_H1d_HYST_MH", "pbo": [0.4857, 0.8571, 0.7286], "reason": "lower Sharpe/Net on all 3 windows vs BASE"},
-      {"id": "H2a_H2d_TRAIL_TRIM", "pbo": [0.0143, 0.2571, 0.3143], "reason": "trimming 50-100% winners cuts 4400b Net +103%->+75.8..90.4%"},
-      {"id": "H3a_H3b_NEG_ALPHA_THROTTLE", "pbo": [0.3857, 0.0857, 0.0], "reason": "cuts DD 7%->5% but lowers Sharpe 2.88/2.78/2.73->2.56/2.49/2.35"}
+      {
+        "id": "H1c_H1d_HYST_MH",
+        "pbo": [
+          0.4857,
+          0.8571,
+          0.7286
+        ],
+        "reason": "lower Sharpe/Net on all 3 windows vs BASE"
+      },
+      {
+        "id": "H2a_H2d_TRAIL_TRIM",
+        "pbo": [
+          0.0143,
+          0.2571,
+          0.3143
+        ],
+        "reason": "trimming 50-100% winners cuts 4400b Net +103%->+75.8..90.4%"
+      },
+      {
+        "id": "H3a_H3b_NEG_ALPHA_THROTTLE",
+        "pbo": [
+          0.3857,
+          0.0857,
+          0.0
+        ],
+        "reason": "cuts DD 7%->5% but lowers Sharpe 2.88/2.78/2.73->2.56/2.49/2.35"
+      }
     ]
+  },
+  "p597_chop_range_ablation": {
+    "tested_at_utc": "2026-12-28T13:50:00Z",
+    "common_4h_bars": 4400,
+    "range": "2024-12-22..2026-12-25",
+    "fee_stress_rt_bps": 14.0,
+    "hypothesis": "CHOP_RANGE ER(20)<0.25 throttle on ETH/LINK/SUI VolTargetTSMOM (1.0x vs 0.75x vs 0.50x)",
+    "windows": {
+      "2000": {
+        "m100": {
+          "sharpe_2x": 2.119,
+          "net_pct_2x": 31.39,
+          "max_dd_pct": 7.99
+        },
+        "m75": {
+          "sharpe_2x": 2.084,
+          "net_pct_2x": 26.88,
+          "max_dd_pct": 6.83
+        },
+        "m50": {
+          "sharpe_2x": 1.986,
+          "net_pct_2x": 22.4,
+          "max_dd_pct": 5.94
+        },
+        "cscv_pbo": 0.4571
+      },
+      "3500": {
+        "m100": {
+          "sharpe_2x": 1.871,
+          "net_pct_2x": 53.06,
+          "max_dd_pct": 7.99
+        },
+        "m75": {
+          "sharpe_2x": 1.886,
+          "net_pct_2x": 46.98,
+          "max_dd_pct": 6.83
+        },
+        "m50": {
+          "sharpe_2x": 1.861,
+          "net_pct_2x": 40.92,
+          "max_dd_pct": 5.94
+        },
+        "cscv_pbo": 0.8286
+      },
+      "4400": {
+        "m100": {
+          "sharpe_2x": 1.977,
+          "net_pct_2x": 76.27,
+          "max_dd_pct": 7.99
+        },
+        "m75": {
+          "sharpe_2x": 2.028,
+          "net_pct_2x": 68.31,
+          "max_dd_pct": 6.83
+        },
+        "m50": {
+          "sharpe_2x": 2.046,
+          "net_pct_2x": 60.41,
+          "max_dd_pct": 5.94
+        },
+        "cscv_pbo": 0.5714
+      }
+    },
+    "decision": "REVERT_KEEP_1.0X_BASELINE",
+    "reason": "CSCV PBO 0.4571..0.8286 >> 0.25; net return reduced on every window and 2000b Sharpe degraded",
+    "live_order_entry_approved": false
   }
 }

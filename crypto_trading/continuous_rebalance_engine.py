@@ -33,6 +33,7 @@ def compute_rebalance_order(
     atr_pct: float = 0.02,
     unrealized_loss_pct: float = 0.0,
     daily_dd_pct: float = 0.0,
+    soft_unwind_latched: bool = False,
     config: ContinuousRebalanceConfig | None = None,
 ) -> dict[str, Any]:
     cfg = config or ContinuousRebalanceConfig()
@@ -83,7 +84,8 @@ def compute_rebalance_order(
     soft_stop_pct = min(emg_stop_pct * 0.85, max(0.004, float(cfg.soft_unwind_atr_mult) * atr_p))
     cut_frac = max(0.10, min(0.90, float(cfg.soft_unwind_cut_fraction)))
     if (
-        abs(cur_w) > 1e-6
+        (not bool(soft_unwind_latched))
+        and abs(cur_w) > 1e-6
         and math.isfinite(raw_unrl)
         and soft_stop_pct > 0.0
         and soft_stop_pct <= raw_unrl < emg_stop_pct
@@ -243,6 +245,7 @@ def backtest_continuous_target_weight(
     taker_cost = (cfg.taker_fee + cfg.slippage) * float(fee_multiplier)
 
     soft_cnt = 0
+    soft_unwind_latched = False
     for i in range(1, n):
         c_prev = close[i - 1]
         c_cur = close[i]
@@ -255,17 +258,21 @@ def backtest_continuous_target_weight(
             unrl_loss = ((entry_px - c_cur) / entry_px) if cur_w > 0.0 else ((c_cur - entry_px) / entry_px)
         else:
             unrl_loss = 0.0
+            soft_unwind_latched = False
 
         emg_stop = min(0.20, cfg.emergency_atr_mult * max(0.002, float(atr_pct[i - 1])))
         soft_stop = min(emg_stop * 0.85, max(0.004, float(cfg.soft_unwind_atr_mult) * max(0.002, float(atr_pct[i - 1]))))
+        if soft_unwind_latched and unrl_loss < soft_stop * 0.50:
+            soft_unwind_latched = False
         if abs(cur_w) > 1e-6 and unrl_loss >= emg_stop:
             dw = abs(cur_w)
             cost += dw * taker_cost
             tot_to += dw
             cur_w = 0.0
             emg_cnt += 1
+            soft_unwind_latched = False
             cooldown_rem = max(0, int(cfg.emergency_exit_cooldown_bars))
-        elif abs(cur_w) > 1e-6 and soft_stop <= unrl_loss < emg_stop:
+        elif (not soft_unwind_latched) and abs(cur_w) > 1e-6 and soft_stop <= unrl_loss < emg_stop:
             cut_frac = max(0.10, min(0.90, float(cfg.soft_unwind_cut_fraction)))
             tgt_soft = cur_w * (1.0 - cut_frac)
             if abs(tgt_soft - cur_w) >= max(cfg.deadband, 0.02):
@@ -274,6 +281,7 @@ def backtest_continuous_target_weight(
                 tot_to += dw
                 cur_w = tgt_soft
                 soft_cnt += 1
+                soft_unwind_latched = True
         elif cooldown_rem > 0:
             cooldown_rem -= 1
         else:
@@ -285,8 +293,9 @@ def backtest_continuous_target_weight(
                     cost += dw * maker_cost
                     tot_to += dw
                     rebal_cnt += 1
-                    if cross_zero or (abs(cur_w) < 1e-6 and abs(tgt_w) >= 1e-6):
+                    if cross_zero or to_flat or (abs(cur_w) < 1e-6 and abs(tgt_w) >= 1e-6):
                         entry_px = c_cur if math.isfinite(c_cur) and c_cur > 0.0 else entry_px
+                        soft_unwind_latched = False
                     elif abs(tgt_w) > abs(cur_w) and (cur_w * tgt_w) > 0.0 and math.isfinite(c_cur) and c_cur > 0.0:
                         _add_w = abs(tgt_w) - abs(cur_w)
                         entry_px = ((abs(cur_w) * entry_px) + (_add_w * c_cur)) / max(abs(tgt_w), 1e-12)

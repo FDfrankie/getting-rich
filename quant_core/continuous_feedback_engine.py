@@ -158,6 +158,10 @@ def _read_crypto_live_stats_with_hygiene(state_dir: Path) -> tuple[str, dict[str
                         seen_close_keys.add(ckey)
                     pf = _safe_float(pnl, default=float("nan"))
                     if math.isfinite(pf):
+                        _row_notional = abs(price_val * amount_val)
+                        if _row_notional > 10.0 and abs(pf) >= 0.90 * _row_notional:
+                            filtered_test_rows_count += 1
+                            continue
                         raw_pnls.setdefault(nsym, []).append(pf)
                 if raw_pnls or filtered_test_rows_count or deduped_close_rows_count:
                     break

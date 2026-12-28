@@ -40,6 +40,7 @@ from worldquant_brain.local_alpha_prescreener import (
     _SURROGATE_STOP_TOKS,
     _SURROGATE_TOKEN_RE,
     _atomic_replace_with_retry,
+    _predict_corr_estimator_proba,
     _read_bytes_with_retry,
     _surrogate_core_signature,
     _surrogate_non_pv_tokens,
@@ -553,9 +554,9 @@ def _score_batch_with_surrogate(
                 )
             )
         if pass_model is not None:
-            pass_out[start:end] = np.clip(np.asarray(pass_model.predict_proba(mat_p)[:, 1], dtype=np.float64), 0.0, 1.0)
+            pass_out[start:end] = np.clip(np.asarray(_predict_corr_estimator_proba(pass_model, mat_p), dtype=np.float64), 0.0, 1.0)
         if corr_model is not None:
-            raw_c = np.asarray(corr_model.predict_proba(mat_c)[:, 1], dtype=np.float64)
+            raw_c = np.asarray(_predict_corr_estimator_proba(corr_model, mat_c), dtype=np.float64)
             if use_prior_shift and cps_obj is not None:
                 _tr_p = float(cps_obj.get("train_prior") or 0.25)
                 _damp = float(cps_obj.get("damp") or 0.75)

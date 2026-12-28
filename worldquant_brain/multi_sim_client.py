@@ -911,8 +911,8 @@ class _SimTokenBucketLimiter:
     def record_success(self) -> float:
         with self._lock:
             self._consec_ok += 1
-            if self._consec_ok >= 3 and self._cur_spacing > self._base_spacing:
-                self._cur_spacing = max(self._base_spacing, self._cur_spacing * 0.85)
+            if self._consec_ok >= 2 and self._cur_spacing > self._base_spacing:
+                self._cur_spacing = max(self._base_spacing, self._cur_spacing * 0.75)
                 self._consec_ok = 0
             return self._cur_spacing
 
@@ -1543,8 +1543,7 @@ def simulate_multi_alpha(
             for idx in range(len(items))
         ]
 
-    results: list[dict[str, Any]] = []
-    for idx, child_id in enumerate(children):
+    def _fetch_one_child(idx: int, child_id: Any) -> tuple[int, dict[str, Any]]:
         it = items[idx] if idx < len(items) else {}
         expr = payloads[idx]["regular"] if idx < len(payloads) else ""
         sett = payloads[idx]["settings"] if idx < len(payloads) else dict(DEFAULT_SIM_SETTINGS)
@@ -1576,7 +1575,8 @@ def simulate_multi_alpha(
                 _child_err[:180],
                 expr[:100],
             )
-            results.append(
+            return (
+                idx,
                 _carry_afv2_metadata(
                     {
                         "success": False,
@@ -1592,14 +1592,13 @@ def simulate_multi_alpha(
                         "error_category": _child_cat,
                     },
                     it,
-                )
+                ),
             )
-            continue
 
         a_data: Mapping[str, Any] = {}
         metrics: dict[str, Any] = {}
         has_valid_metrics = False
-        _metric_waits = (0.0, 1.0, 2.0, 4.0, 6.0) if float(poll_interval) >= 0.2 else (0.0,)
+        _metric_waits = (0.0, 0.8, 1.8, 3.0) if float(poll_interval) >= 0.2 else (0.0,)
         for _mw in _metric_waits:
             if _mw > 0.0:
                 time.sleep(_mw)
@@ -1614,7 +1613,8 @@ def simulate_multi_alpha(
             has_valid_metrics = metrics.get("sharpe") is not None and metrics.get("fitness") is not None
             if has_valid_metrics:
                 break
-        results.append(
+        return (
+            idx,
             _carry_afv2_metadata(
                 {
                     "success": bool(has_valid_metrics),
@@ -1636,8 +1636,21 @@ def simulate_multi_alpha(
                     "failed_checks": metrics.get("failed_checks", []),
                 },
                 it,
-            )
+            ),
         )
+
+    results_by_idx: dict[int, dict[str, Any]] = {}
+    if len(children) > 1 and float(poll_interval) >= 0.1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(4, len(children)), thread_name_prefix="brain-child-fetch") as _cf_pool:
+            for _r_idx, _r_val in _cf_pool.map(lambda pair: _fetch_one_child(pair[0], pair[1]), enumerate(children)):
+                results_by_idx[_r_idx] = _r_val
+    else:
+        for _idx, _child_id in enumerate(children):
+            _r_idx, _r_val = _fetch_one_child(_idx, _child_id)
+            results_by_idx[_r_idx] = _r_val
+    results: list[dict[str, Any]] = [results_by_idx[i] for i in range(len(children))]
 
     if _split_depth == 0 and len(items) >= 4:
         cancelled_indices = [
