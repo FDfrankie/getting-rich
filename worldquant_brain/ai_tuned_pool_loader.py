@@ -1147,16 +1147,20 @@ def load_ai_tuned_pool_batch(
                 _sc_mult = 1.0
             _ds_val_mult = 1.0
             try:
-                from worldquant_brain.catalog_value_prior import compute_catalog_value_multiplier as _cvm_pl
+                from worldquant_brain.catalog_value_prior import (
+                    compute_catalog_value_multiplier as _cvm_pl,
+                    get_osmosis_scope_boost as _gosb_pl,
+                )
+                _dly_pl = int(_js_e.get("delay") if _js_e.get("delay") is not None else 1)
                 _ds_val_mult = _cvm_pl(
                     _r_e,
-                    int(_js_e.get("delay") if _js_e.get("delay") is not None else 1),
+                    _dly_pl,
                     str(job_d.get("dataset_id") or ""),
                     str(job_d.get("expression") or ""),
                     min_mult=0.85,
                     max_mult=1.25,
                     exempt_usa_d0_penalty=True,
-                )
+                ) * _gosb_pl(_r_e, _dly_pl)
             except Exception as _cvm_exc:
                 import logging as _lg_cvm
                 _lg_cvm.getLogger(__name__).debug("catalog_value_prior pool loader skipped: %s", _cvm_exc)

@@ -2268,6 +2268,15 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
             f" @{_num_or(_tca.get('post_p557_avg_fee_bps'), 0.0):.2f}bps"
             f"{_is_bit}{_qm_bit}{_rc_bit}"
         )
+    _p596c = crypto_st.get("post_p596_cohort") if isinstance(crypto_st, dict) else None
+    if isinstance(_p596c, dict) and _p596c.get("since_utc"):
+        crypto_pnl_block += (
+            f"\n• Crypto 新區間(P596+)：已平 {int(_p596c.get('closes_count') or 0)} 筆"
+            f"（勝率 {_num_or(_p596c.get('win_rate_pct'), 0.0):.1f}%）"
+            f"｜已實現 {_num_or(_p596c.get('realized_pnl_usdt'), 0.0):+.2f}"
+            f"｜Alpha {_num_or(_p596c.get('alpha_pnl_usdt'), 0.0):+.2f}"
+            f"｜M/T {int(_p596c.get('maker_fills') or 0)}/{int(_p596c.get('taker_fills') or 0)}"
+        )
 
     brain_earn = fetch_brain_earnings_summary(state_dir=state_dir, allow_network=(state_dir is not None))
     earn_block = "\n".join(_format_brain_earnings_lines(brain_earn))
@@ -2312,11 +2321,14 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
             _sa_cnt = int(_sa_snap.get("live_submitted_baskets_count") or 0)
             _sa_best = _sa_snap.get("best_live_submitted_basket") if isinstance(_sa_snap.get("best_live_submitted_basket"), dict) else None
             if _sa_cnt > 0 and _sa_best is not None:
+                _sa_st = (brain_pending.get("miner_stats") or {}).get("superalpha_status") if isinstance(brain_pending, dict) else None
+                _sa_rsn = str((_sa_st or {}).get("reason") or "") if isinstance(_sa_st, dict) else ""
+                _sa_gate = "｜需Expert解鎖" if "EXPERT" in _sa_rsn.upper() else (f"｜{_sa_rsn[:18]}" if _sa_rsn and _sa_rsn != "ALREADY_SUBMITTED_TODAY" else "")
                 _sa_line = (
                     f"\n• 🧩 SuperAlpha 就緒：{_sa_cnt} 組"
                     f"（最佳 {_sa_best.get('actual_basket_size', 0)} 支"
                     f"｜預估 {_num_or(_sa_best.get('consultant_payout_multiplier_lift'), 1.0):.2f}x"
-                    f"｜S={_num_or(_sa_best.get('simulated_portfolio_sharpe'), 0.0):.2f}）"
+                    f"｜S={_num_or(_sa_best.get('simulated_portfolio_sharpe'), 0.0):.2f}{_sa_gate}）"
                 )
     except Exception:
         _sa_line = ""

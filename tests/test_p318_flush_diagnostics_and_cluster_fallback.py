@@ -95,6 +95,7 @@ def test_p318_server_quota_exhausted_sets_debug_stage(tmp_path: Path, monkeypatc
     _seed_db(db_path, exhausted=True)
     monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
+    monkeypatch.setenv("BRAIN_POWER_POOL_DAILY_QUOTA", "0")
     client = _DiagClient(db_path)
     try:
         res = client.flush_daily_candidates(day_str="2026-12-15", max_daily_submissions=2)

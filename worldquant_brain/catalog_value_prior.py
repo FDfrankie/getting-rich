@@ -294,3 +294,34 @@ def get_high_value_blue_ocean_datasets(
             hits.append(row)
     hits.sort(key=lambda x: (-float(x.get("value_score") or 0.0), float(x.get("alphas_per_field") or 0.0), str(x.get("id") or "")))
     return hits[:max(1, int(limit))]
+
+
+_OSMOSIS_CACHE: dict[str, Any] = {"mtime_ns": -1, "boost_scopes": {}}
+_OSMOSIS_PLAN_PATH = _ROOT / "data_persistence" / "osmosis_allocation_plan.json"
+
+
+def get_osmosis_scope_boost(region: str, delay: int, *, boost_mult: float = 1.45) -> float:
+    m_ns = _OSMOSIS_PLAN_PATH.stat().st_mtime_ns if _OSMOSIS_PLAN_PATH.is_file() else -2
+    if m_ns != _OSMOSIS_CACHE["mtime_ns"]:
+        boosts: dict[str, float] = {}
+        if _OSMOSIS_PLAN_PATH.is_file():
+            try:
+                plan = json.loads(_OSMOSIS_PLAN_PATH.read_text(encoding="utf-8"))
+                if isinstance(plan, dict):
+                    elig = int(plan.get("eligible_scope_count") or 0)
+                    req = int(plan.get("required_scopes") or 3)
+                    scopes = plan.get("scopes") if isinstance(plan.get("scopes"), dict) else {}
+                    if elig < req:
+                        eur = scopes.get("EUR_D1") if isinstance(scopes.get("EUR_D1"), dict) else {}
+                        if int(eur.get("gap_ic_clean") or 0) > 0:
+                            boosts["EUR_D1"] = float(boost_mult)
+                        gbr = scopes.get("GBR_D1") if isinstance(scopes.get("GBR_D1"), dict) else {}
+                        if int(gbr.get("gap_ic_clean") or 0) > 0 and "EUR_D1" not in boosts:
+                            boosts["GBR_D1"] = min(float(boost_mult), 1.30)
+            except Exception as exc:
+                _logger.debug("osmosis scope boost load skipped: %s", exc)
+        _OSMOSIS_CACHE["mtime_ns"] = m_ns
+        _OSMOSIS_CACHE["boost_scopes"] = boosts
+    reg_u = str(region or "USA").strip().upper()
+    dly_i = int(delay if delay is not None else 1)
+    return float(_OSMOSIS_CACHE["boost_scopes"].get(f"{reg_u}_D{dly_i}", 1.0))

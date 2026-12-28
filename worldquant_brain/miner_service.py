@@ -712,8 +712,19 @@ def maybe_run_daily_super_alpha(
     """Generate, validate, archive, and auto-submit up to 1 SuperAlpha per day in Consultant mode."""
     if not is_consultant_mode():
         return {"ran": False, "reason": "NOT_CONSULTANT_MODE"}
-    if not get_bool_env("BRAIN_SUPERALPHA_ENABLED", False):
-        return {"ran": False, "reason": "SUPERALPHA_DISABLED_UNTIL_EXPERT_PERMISSIONED"}
+    _sa_env_on = get_bool_env("BRAIN_SUPERALPHA_ENABLED", False)
+    if not _sa_env_on:
+        _sa_acct_lvl = ""
+        try:
+            _tel_p_sa = Path(__file__).resolve().parents[1] / "data_persistence" / "brain_account_telemetry.json"
+            if _tel_p_sa.is_file():
+                _tel_obj_sa = json.loads(_tel_p_sa.read_text(encoding="utf-8-sig"))
+                if isinstance(_tel_obj_sa, dict):
+                    _sa_acct_lvl = str(_tel_obj_sa.get("level") or "").strip().upper()
+        except Exception as _sa_lvl_exc:
+            _logger.debug("superalpha level telemetry read skipped: %s", _sa_lvl_exc)
+        if _sa_acct_lvl not in ("EXPERT", "MASTER", "GRANDMASTER"):
+            return {"ran": False, "reason": "SUPERALPHA_DISABLED_UNTIL_EXPERT_PERMISSIONED", "account_level": _sa_acct_lvl or "GOLD"}
     if getattr(client, "offline_mode", True) or not hasattr(client, "simulate_super_alpha"):
         return {"ran": False, "reason": "OFFLINE_OR_UNSUPPORTED"}
     if day_str:
@@ -3152,6 +3163,21 @@ def run_headless_miner(
         except Exception as _silent_exc:
             _logger.debug("Suppressed %s at miner_service.py:2326: %s", type(_silent_exc).__name__, _silent_exc)
         print("[HOT_COOKIE_WAKEUP] Fresh t cookie detected on disk; cleared cooldown/locks and resuming simulations immediately!", flush=True)
+        try:
+            _flush_pending_if_due()
+        except Exception as _hwf_exc:
+            _logger.debug("Hot cookie wakeup flush skipped: %s", _hwf_exc)
+        try:
+            _sa_hw = maybe_run_daily_super_alpha(client, vault.db_path)
+            if isinstance(_sa_hw, dict):
+                stats["superalpha_status"] = {
+                    "at_utc": datetime.now(timezone.utc).isoformat(),
+                    "ran": bool(_sa_hw.get("ran")),
+                    "reason": str(_sa_hw.get("reason") or _sa_hw.get("status") or ""),
+                    "account_level": str(_sa_hw.get("account_level") or ""),
+                }
+        except Exception as _hwsa_exc:
+            _logger.debug("Hot cookie wakeup superalpha check skipped: %s", _hwsa_exc)
         return True
     if hasattr(client, "sweep_consultant_reserve"):
         try:
@@ -3851,7 +3877,14 @@ def run_headless_miner(
                             _ra_probe_state["sa_last_ts"] = time.monotonic()
                             def _bg_super_alpha() -> None:
                                 try:
-                                    maybe_run_daily_super_alpha(client, vault.db_path)
+                                    _sa_loop = maybe_run_daily_super_alpha(client, vault.db_path)
+                                    if isinstance(_sa_loop, dict):
+                                        stats["superalpha_status"] = {
+                                            "at_utc": datetime.now(timezone.utc).isoformat(),
+                                            "ran": bool(_sa_loop.get("ran")),
+                                            "reason": str(_sa_loop.get("reason") or _sa_loop.get("status") or ""),
+                                            "account_level": str(_sa_loop.get("account_level") or ""),
+                                        }
                                 except Exception as _sa_exc:
                                     _logger.debug("maybe_run_daily_super_alpha skipped: %s", _sa_exc)
                                 finally:

@@ -259,7 +259,7 @@ def test_afv2_stage1_emits_hybrid_065_035_and_sparse_region_blocks_prefixed_fiel
 
     batch = fac._build_stage1_discovery_batch(
         "EUR",
-        {"analyst8": ["anl8_value", "anl8_ebit", "anl8_eps"], "pv1": ["close", "vwap"]},
+        {"analyst4": ["anl4_value", "anl4_ebit", "anl4_eps"], "pv1": ["close", "vwap"]},
         batch_size=10,
     )
     hybs = [it for it in batch if it.get("archetype") == "S1_HYBRID_065_035"]

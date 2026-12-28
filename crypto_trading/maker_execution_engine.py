@@ -44,12 +44,13 @@ class MakerExecutionConfig:
     reprice_step_ticks: int = 1
     adverse_selection_bps: float = 15.0
     order_ttl_sec: float = 120.0
+    urgent_order_ttl_sec: float = 90.0
     soft_unwind_fraction: float = 0.50
     maker_fee_bps: float = 2.0
     taker_fee_bps: float = 5.0
     microprice_lean_threshold: float = 0.25
     enable_urgency_ioc: bool = False
-    ioc_urgency_bps_threshold: float = 8.0
+    ioc_urgency_bps_threshold: float = 6.0
     ioc_fee_delta_bps: float = 3.0
     ioc_max_spread_bps: float = 6.0
 
@@ -336,9 +337,14 @@ class MakerFirstExecutionStateMachine:
 
         step = float(tick_size) if (tick_size and float(tick_size) > 0.0) else max(cur_mid * 0.0001, 1e-8)
         price_moved = abs(px_info["price"] - state.limit_price) >= (step * 0.99)
-        step_ttl = float(self.cfg.order_ttl_sec) / float(max(1, self.cfg.max_replaces + 1))
+        _eff_ttl_sec = (
+            min(float(self.cfg.order_ttl_sec), max(15.0, float(self.cfg.urgent_order_ttl_sec)))
+            if (bool(self.cfg.enable_urgency_ioc) and float(urgency_bps) >= float(self.cfg.ioc_urgency_bps_threshold))
+            else float(self.cfg.order_ttl_sec)
+        )
+        step_ttl = _eff_ttl_sec / float(max(1, self.cfg.max_replaces + 1))
         ttl_step_due = float(elapsed_sec) >= step_ttl * float(state.replaces_count + 1)
-        ttl_exhausted = float(elapsed_sec) >= float(self.cfg.order_ttl_sec)
+        ttl_exhausted = float(elapsed_sec) >= _eff_ttl_sec
 
         if state.replaces_count < int(self.cfg.max_replaces) and (price_moved or ttl_step_due):
             extra_ticks = max(0, int(self.cfg.reprice_step_ticks) - 1)

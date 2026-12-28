@@ -942,7 +942,10 @@ class SQLiteEVPriorityQueue:
             else:
                 ev_score = float(item.get("ev_score") if item.get("ev_score") is not None else (pass_prob * max(0.05, 1.0 - corr_risk)))
                 try:
-                    from worldquant_brain.catalog_value_prior import compute_catalog_value_multiplier as _cvm_evq
+                    from worldquant_brain.catalog_value_prior import (
+                        compute_catalog_value_multiplier as _cvm_evq,
+                        get_osmosis_scope_boost as _gosb_evq,
+                    )
                     ev_score *= _cvm_evq(
                         region,
                         delay,
@@ -951,6 +954,7 @@ class SQLiteEVPriorityQueue:
                         min_mult=0.85,
                         max_mult=1.35,
                     )
+                    ev_score *= _gosb_evq(region, delay)
                 except Exception as _cvm_exc:
                     import logging as _lg_cvm
                     _lg_cvm.getLogger(__name__).debug("catalog_value_prior enqueue skipped: %s", _cvm_exc)

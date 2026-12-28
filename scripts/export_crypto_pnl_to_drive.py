@@ -1394,6 +1394,69 @@ def export_crypto_pnl_to_drive(
 
     now_utc = datetime.now(timezone.utc)
     now_tpe = now_utc.astimezone(TAIPEI_TZ)
+    post_p596_cohort: dict[str, Any] = {}
+    try:
+        _p596_since = os.getenv("CRYPTO_RESET_EPOCH_UTC", "2026-12-28T13:00:00Z").strip() or "2026-12-28T13:00:00Z"
+        _p596_db = Path(
+            str(
+                db_path
+                or (Path(resolve_local_state_dir()) / "system_state.db")
+            )
+        )
+        if not _p596_db.is_file():
+            _p596_db = _resolve_data_dir() / "system_state.db"
+        if _p596_db.is_file():
+            _p596_sql_ts = _p596_since.replace("T", " ").replace("Z", "")[:19]
+            _c596 = sqlite3.connect(f"file:{_p596_db.as_posix()}?mode=ro", uri=True, timeout=3.0)
+            try:
+                _cl596 = _c596.execute(
+                    "SELECT pnl FROM trade_logs WHERE UPPER(action) = 'CLOSE' AND timestamp >= ?",
+                    (_p596_sql_ts,),
+                ).fetchall()
+                _n596 = len(_cl596)
+                _w596 = sum(1 for r in _cl596 if float(r[0] or 0.0) > 0.0)
+                _rpnl596 = round(sum(float(r[0] or 0.0) for r in _cl596), 4)
+                _mk596, _tk596 = 0, 0
+                if _c596.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='orders'").fetchone():
+                    _o_cols = {str(r[1]).lower() for r in _c596.execute("PRAGMA table_info(orders)").fetchall()}
+                    if "timestamp" in _o_cols and "order_type" in _o_cols:
+                        for _ot, _os in _c596.execute(
+                            "SELECT UPPER(COALESCE(order_type,'')), UPPER(COALESCE(status,'')) FROM orders WHERE timestamp >= ?",
+                            (_p596_sql_ts,),
+                        ).fetchall():
+                            if _os in ("FILLED", "CLOSED", "PARTIALLY_FILLED"):
+                                if "LIMIT" in _ot:
+                                    _mk596 += 1
+                                else:
+                                    _tk596 += 1
+            finally:
+                _c596.close()
+            _alpha596 = 0.0
+            try:
+                from observability.pnl_attribution import compute_five_factor_pnl_attribution as _cff_596
+                _pa596 = _cff_596(
+                    db_path=_p596_db,
+                    market_cache_dir=_resolve_data_dir() / "market_cache",
+                    start_utc=_p596_since,
+                    live_positions=None,
+                )
+                if isinstance(_pa596, dict):
+                    _alpha596 = round(_safe_finite_float((_pa596.get("factors") or {}).get("cross_sectional_alpha_pnl_usdt"), 0.0), 4)
+            except Exception as _pa596_exc:
+                _logger.debug("post_p596 alpha attribution skipped: %s", _pa596_exc)
+            post_p596_cohort = {
+                "since_utc": _p596_since,
+                "closes_count": _n596,
+                "wins_count": _w596,
+                "win_rate_pct": round((_w596 / _n596) * 100.0, 2) if _n596 > 0 else 0.0,
+                "realized_pnl_usdt": _rpnl596,
+                "alpha_pnl_usdt": _alpha596,
+                "maker_fills": _mk596,
+                "taker_fills": _tk596,
+            }
+    except Exception as _p596_exc:
+        _logger.debug("post_p596_cohort export skipped: %s", _p596_exc)
+
     payload: dict[str, Any] = {
         "updated_at_utc": now_utc.isoformat(),
         "updated_at_taipei": now_tpe.strftime("%Y-%m-%d %H:%M:%S+08:00"),
@@ -1407,6 +1470,7 @@ def export_crypto_pnl_to_drive(
         "reconciliation": reconciliation,
         "pnl_attribution": pnl_attribution,
         "tca": tca_summary,
+        "post_p596_cohort": post_p596_cohort,
         "models": models,
     }
     if legacy_testnet_state:

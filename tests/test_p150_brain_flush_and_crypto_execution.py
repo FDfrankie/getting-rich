@@ -190,6 +190,7 @@ def test_brain_flush_demotes_blocked_pure_pp_and_submits_regular_combined(tmp_pa
     db_path = tmp_path / "vault_p150.db"
     monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
+    monkeypatch.setenv("BRAIN_POWER_POOL_DAILY_QUOTA", "1")
     monkeypatch.setenv("BRAIN_GOLD_SAFE_MODE", "true")
     monkeypatch.setenv("BRAIN_DAILY_SUBMIT_LIMIT", "4")
     monkeypatch.setenv("BRAIN_SUBMIT_ORDER", "cluster_ladder")

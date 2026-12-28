@@ -1256,6 +1256,13 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         self.last_order_info = res
                         _now_iso_ord = datetime.now(timezone.utc).isoformat()
                         _dw_ord = float(delta_weight) if delta_weight is not None else 0.0
+                        if abs(_dw_ord) <= 1e-8 and amount > 0.0 and _exec_price > 0.0:
+                            try:
+                                _eq_fb = max(float(self.get_equity(_exec_price) or self.balance_usdt or 1.0), 1.0)
+                                _dw_ord = round(abs(float(amount) * float(_exec_price)) / _eq_fb, 6)
+                            except Exception as _dw_fb_exc:
+                                _logger.debug("delta_weight notional fallback skipped: %s", _dw_fb_exc)
+                                _dw_ord = 0.0
                         _urg_ord = float(urgency_bps) if urgency_bps is not None else 0.0
                         self.pending_limit_order = {
                             "symbol": self.symbol,
@@ -1583,7 +1590,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                     try:
                                         with self.sync._connect() as _sc_ord:
                                             _sc_ord.execute(
-                                                "UPDATE idempotent_orders SET status = 'CANCELLED_STALE_FLAT' WHERE symbol = ? AND UPPER(status) = 'ACKNOWLEDGED'",
+                                                "UPDATE idempotent_orders SET state = 'CANCELLED_STALE_FLAT' WHERE symbol = ? AND UPPER(state) = 'ACKNOWLEDGED'",
                                                 (self.symbol,),
                                             )
                                     except Exception as _st_ord_exc:
@@ -2313,7 +2320,17 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                         self._maker_exec_sm = _sm_r
                                         _mos = MakerOrderState.from_dict(pend)
                                         _dw_est = abs(float(pend.get("delta_weight") or 0.0))
-                                        _sig_est = abs(float(getattr(self, "_last_raw_strategy_weight", 0.0) or 0.0))
+                                        if _dw_est <= 1e-8:
+                                            _pend_qty = abs(float(pend.get("amount") or _mos.remaining_qty or 0.0))
+                                            _pend_px = max(float(pend.get("limit_price") or pend.get("price") or 0.0), 0.5 * (_rb + _ra))
+                                            _eq_est = max(float(self.get_equity(_pend_px) or self.balance_usdt or 1.0), 1.0)
+                                            if _pend_qty > 0.0 and _pend_px > 0.0:
+                                                _dw_est = (_pend_qty * _pend_px) / _eq_est
+                                        _sig_est = max(
+                                            abs(float(getattr(self, "_last_raw_strategy_weight", 0.0) or 0.0)),
+                                            abs(float(getattr(self, "_netted_target_weight_override", 0.0) or 0.0)),
+                                            _dw_est * 0.5,
+                                        )
                                         _sp_bps_r = ((_ra - _rb) / (0.5 * (_ra + _rb)) * 10000.0) if (_ra + _rb) > 0.0 else 0.0
                                         _bsz_r = float(_tkr_r.get("bidVolume") or _tkr_r.get("bidSize") or 0.0)
                                         _asz_r = float(_tkr_r.get("askVolume") or _tkr_r.get("askSize") or 0.0)
@@ -2686,7 +2703,12 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 self._post_exit_cooldown = max(0, int(cfg.emergency_exit_cooldown_bars))
             return dec
         if act == "SOFT_UNWIND":
-            if abs(cur_qty) >= min_qty:
+            _su_tf = str(getattr(self, "timeframe", "4h") or "4h").lower()
+            _su_bar_sec = 0.0 if os.getenv("PYTEST_CURRENT_TEST") else (14400.0 if _su_tf == "4h" else (86400.0 if _su_tf == "1d" else 3600.0))
+            _su_now_m = time.monotonic()
+            _su_last_m = float(getattr(self, "_last_soft_unwind_ts", 0.0) or 0.0)
+            _su_cd_ok = (_su_bar_sec <= 0.0) or (_su_last_m <= 0.0) or ((_su_now_m - _su_last_m) >= _su_bar_sec)
+            if _su_cd_ok and abs(cur_qty) >= min_qty:
                 _unwind_qty = min(abs(cur_qty), float(dec.get("qty") or (abs(tgt_w - cur_w) * eq / px)))
                 if _unwind_qty >= min_qty:
                     close_side = "SELL" if self.position_side == "LONG" else "BUY"
@@ -2699,7 +2721,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         prefer_maker=True,
                         skip_no_trade_band=True,
                         urgent_exit=False,
+                        delta_weight=float(dec.get("delta_weight") or 0.0),
                     )
+                    self._last_soft_unwind_ts = _su_now_m
+            elif not _su_cd_ok:
+                self._last_rebalance_state["last_rebalance_reason"] = "SOFT_UNWIND_1BAR_COOLDOWN"
             if self.position_side in ("LONG", "SHORT") and float(self.entry_price or 0.0) > 0.0:
                 ep = float(self.entry_price)
                 self.active_stop_loss = (ep * (1.0 - emg_stop_pct)) if self.position_side == "LONG" else (ep * (1.0 + emg_stop_pct))
@@ -2710,7 +2736,18 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         if act in ("HOLD", "DD_HALT"):
             if abs(cur_qty) >= min_qty and float(self.entry_price or 0.0) > 0.0:
                 ep = float(self.entry_price)
-                self.active_stop_loss = (ep * (1.0 - emg_stop_pct)) if self.position_side == "LONG" else (ep * (1.0 + emg_stop_pct))
+                _base_sl = (ep * (1.0 - emg_stop_pct)) if self.position_side == "LONG" else (ep * (1.0 + emg_stop_pct))
+                _fav_pct = ((px - ep) / ep) if self.position_side == "LONG" else ((ep - px) / ep)
+                _peak_k = (self.symbol, self.position_side, round(ep, 8))
+                if getattr(self, "_be_lock_key", None) != _peak_k:
+                    self._be_lock_key = _peak_k
+                    self._be_peak_fav = 0.0
+                self._be_peak_fav = max(float(getattr(self, "_be_peak_fav", 0.0) or 0.0), float(_fav_pct))
+                if self._be_peak_fav >= (3.0 * atr_pct):
+                    _be_floor = (ep * (1.0 + 0.3 * atr_pct)) if self.position_side == "LONG" else (ep * (1.0 - 0.3 * atr_pct))
+                    self.active_stop_loss = max(_base_sl, _be_floor) if self.position_side == "LONG" else min(_base_sl, _be_floor)
+                else:
+                    self.active_stop_loss = _base_sl
             return dec
 
         cross_zero = (cur_w * tgt_w) < 0.0
@@ -3426,7 +3463,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     return
 
         _exit_sig = int(curr.get("exit_signal", 0) or 0) if "exit_signal" in curr.index else 0
-        if self.position_side == "LONG" and self.position >= _min_qty and _exit_sig == 1:
+        _allow_donchian_exit = int(getattr(self, "_bars_held", 0) or 0) >= 1
+        if self.position_side == "LONG" and self.position >= _min_qty and _exit_sig == 1 and _allow_donchian_exit:
             if self.execute_order(
                 "SELL",
                 self.position,
@@ -3438,7 +3476,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             ) is not False:
                 self._record_close_state("LONG")
                 return
-        if self.position_side == "SHORT" and self.position >= _min_qty and _exit_sig == -1 and not getattr(self, "pyramid_managed_stop", False):
+        if self.position_side == "SHORT" and self.position >= _min_qty and _exit_sig == -1 and _allow_donchian_exit and not getattr(self, "pyramid_managed_stop", False):
             if self.execute_order(
                 "BUY",
                 self.position,

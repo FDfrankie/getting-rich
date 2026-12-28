@@ -185,6 +185,11 @@ def test_p107_submit_api_consultant_quotas_db_sync_patch_transient_and_superalph
     assert ok_d0 is False and "D0_MONTHLY_QUOTA_REACHED" in rsn_d0
 
     c._record_daily_submission("PP_PURE_1", day_str="2026-12-06", submission_type="POWER_POOL_PURE", region="GLB", delay=1, pyramid_category="model")
+    ok_pp_first, _ = c._check_consultant_pool_quotas(
+        region="EUR", delay=1, pyramid_category="analyst", submission_type="POWER_POOL_PURE", day_str="2026-12-06"
+    )
+    assert ok_pp_first is True
+    c._record_daily_submission("PP_PURE_2", day_str="2026-12-06", submission_type="POWER_POOL_PURE", region="EUR", delay=1, pyramid_category="model")
     ok_pp_day, rsn_pp_day = c._check_consultant_pool_quotas(
         region="EUR", delay=1, pyramid_category="analyst", submission_type="POWER_POOL_PURE", day_str="2026-12-06"
     )

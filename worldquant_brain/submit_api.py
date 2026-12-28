@@ -1976,7 +1976,8 @@ class BrainSubmitAPIMixin:
             _elite_buf_cnt = len(_row_elite_ids | _archive_elite_ids)
             if _elite_buf_cnt < _slot2_min_buffer:
                 _p173_elite_max = min(_p173_elite_max, _p173_elite_base)
-                remaining = max(0, _p173_elite_max - _p173_already_today)
+                reg_remaining = 0 if _server_reg_exhausted else max(0, _p173_elite_max - _p173_already_today)
+                remaining = reg_remaining + pp_remaining
                 if remaining == 0:
                     self._last_flush_debug = {
                         "day": day,
@@ -1984,6 +1985,7 @@ class BrainSubmitAPIMixin:
                         "already_today": _p173_already_today,
                         "elite_buf_cnt": _elite_buf_cnt,
                         "slot2_min_buffer": _slot2_min_buffer,
+                        "pp_remaining": pp_remaining,
                     }
                     return []
 
@@ -2021,7 +2023,7 @@ class BrainSubmitAPIMixin:
             promoted_out: list[dict[str, Any]] = []
             try:
                 from worldquant_brain.consultant_rules import get_delay_submission_thresholds as _get_bf_thr
-                _c_bf = open_managed_connection(db_p, timeout=5.0)
+                _c_bf = open_managed_connection(db_p, timeout=5.0, row_factory=sqlite3.Row)
                 try:
                     _bf_tables = {
                         str(r[0]) for r in _c_bf.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
@@ -2093,7 +2095,7 @@ class BrainSubmitAPIMixin:
                 finally:
                     _c_bf.close()
             except Exception as _bf_exc:
-                logger.debug("P594 reserve backfill skipped: %s", _bf_exc)
+                logger.warning("P594 reserve backfill failed: %s", _bf_exc)
             return promoted_out
 
         def _run_pp_pure_backfill_p595(pp_slots: int) -> list[dict[str, Any]]:
@@ -2102,7 +2104,7 @@ class BrainSubmitAPIMixin:
                 return promoted_pp
             try:
                 from worldquant_brain.consultant_rules import classify_alpha_submission_track as _cls_pp_bf
-                _c_pp = open_managed_connection(db_p, timeout=5.0)
+                _c_pp = open_managed_connection(db_p, timeout=5.0, row_factory=sqlite3.Row)
                 try:
                     _pp_tables = {str(r[0]) for r in _c_pp.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
                     _has_cc = "brain_alpha_corr_cache" in _pp_tables
@@ -2187,7 +2189,7 @@ class BrainSubmitAPIMixin:
                 finally:
                     _c_pp.close()
             except Exception as _ppbf_exc:
-                logger.debug("P595 PP pure backfill skipped: %s", _ppbf_exc)
+                logger.warning("P595 PP pure backfill failed: %s", _ppbf_exc)
             return promoted_pp
 
         if not eligible_rows and is_consultant_mode_enabled():
@@ -2943,7 +2945,7 @@ class BrainSubmitAPIMixin:
                 if _blocked_pure_pp and str(_track.get("track") or "") == "POWER_POOL_PURE":
                     _inc_skip("BLOCKED_PURE_PP")
                     continue
-                _is_this_pure_pp = str(_track.get("track") or "") == "POWER_POOL_PURE"
+                _is_this_pure_pp = bool(is_consultant_mode_enabled() and str(_track.get("track") or "") == "POWER_POOL_PURE")
                 if _is_this_pure_pp and pp_submitted >= pp_remaining:
                     _inc_skip("PP_DAILY_CAP_REACHED")
                     continue

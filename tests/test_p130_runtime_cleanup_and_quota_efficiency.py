@@ -54,6 +54,7 @@ def test_flush_daily_candidates_prioritizes_combined_over_pure_and_caches_server
     monkeypatch.setenv("ALPHA_VAULT_DB_PATH", str(db_path))
     monkeypatch.setenv("BRAIN_AUTO_SUBMIT_ENABLED", "true")
     monkeypatch.setenv("BRAIN_CONSULTANT_MODE", "true")
+    monkeypatch.setenv("BRAIN_POWER_POOL_DAILY_QUOTA", "0")
     monkeypatch.setenv("BRAIN_SUBMIT_ORDER", "cluster_ladder")
 
     client = BrainClient(email="test@example.com", password="pw")

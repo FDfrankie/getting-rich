@@ -270,5 +270,30 @@
       {"id": "H2_SC_FUND", "best": "H2c_FUND_VETO50", "pbo": [0.2286, 0.0429, 0.0], "reason": "funding-contrarian destroys Sleeve C momentum winners"},
       {"id": "H3_ASYM_DB", "best": "H3c_ASYM_10_03", "pbo": [0.2429, 0.3286, 0.3286], "reason": "cuts turnover/DD but lowers Sharpe/Net all 3 windows"}
     ]
+  },
+  "p596_research_conclusions": {
+    "date_utc": "2026-12-28",
+    "base_model": "BASE_P593_H1v2d",
+    "live_order_entry_approved": false,
+    "ioc_pareto_grid_44_chains": {
+      "baseline_queue_miss_usdt": -123.64,
+      "selected_threshold_bps": 6.0,
+      "urgent_order_ttl_sec": 90.0,
+      "escalated_chains": "21/44",
+      "net_improvement_1x_fee_usdt": 104.49,
+      "net_improvement_1_5x_fee_usdt": 101.6,
+      "net_improvement_2x_fee_usdt": 98.71
+    },
+    "kept_mechanisms": [
+      {"id": "IOC_THR6_TTL90", "reason": "Pareto optimal 1x/2x net recovery while preserving >82% maker core"},
+      {"id": "H1a_SOFT_CD1", "reason": "1-bar cooldown stops 5x LTC intra-bar unwind churn; 2x Sh 2.878/2.784/2.728 DD 7.0%"},
+      {"id": "BREAKEVEN_SL_FLOOR_3ATR", "reason": "non-trimming SL floor locks +0.3*ATR when peak>=3.0*ATR"},
+      {"id": "XRP_BARS_HELD_EXIT_GUARD", "reason": "blocks <1-bar Donchian Exit churn without delaying hard/ratchet SL"}
+    ],
+    "reverted_hypotheses": [
+      {"id": "H1c_H1d_HYST_MH", "pbo": [0.4857, 0.8571, 0.7286], "reason": "lower Sharpe/Net on all 3 windows vs BASE"},
+      {"id": "H2a_H2d_TRAIL_TRIM", "pbo": [0.0143, 0.2571, 0.3143], "reason": "trimming 50-100% winners cuts 4400b Net +103%->+75.8..90.4%"},
+      {"id": "H3a_H3b_NEG_ALPHA_THROTTLE", "pbo": [0.3857, 0.0857, 0.0], "reason": "cuts DD 7%->5% but lowers Sharpe 2.88/2.78/2.73->2.56/2.49/2.35"}
+    ]
   }
 }

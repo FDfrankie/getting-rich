@@ -37,7 +37,7 @@ def test_p334_consultant_reserve_not_polluted_and_not_false_blocked(tmp_path: Pa
     conn.execute(
         "INSERT INTO brain_candidate_pool VALUES "
         "('ELITE1', 'rank(close)', 2.10, 1.45, 0.12, 0.002, 4.275, '2026-12-15', 'CONSULTANT_RESERVE', '2026-12-15T10:00:00Z'),"
-        "('WEAK1', 'rank(open)', 1.30, 0.72, 0.18, 0.001, 2.38, '2026-12-15', 'PENDING', '2026-12-15T10:00:00Z')"
+        "('WEAK1', 'rank(open + close + high + low)', 1.30, 0.72, 0.18, 0.001, 2.38, '2026-12-15', 'PENDING', '2026-12-15T10:00:00Z')"
     )
     sett_json = json.dumps({"region": "USA", "delay": 1})
     conn.execute(
@@ -48,7 +48,7 @@ def test_p334_consultant_reserve_not_polluted_and_not_false_blocked(tmp_path: Pa
     conn.execute(
         "INSERT INTO qualified_alpha_archive VALUES "
         "(?, ?, ?, 1.30, 0.72, 0.18, 0.001, 0.08, 0.05, 0.80, 'BRONZE_SUBMITTABLE', 'ARCHIVED', 'MINER', datetime('now'), datetime('now'))",
-        ("WEAK1", "rank(open)", sett_json),
+        ("WEAK1", "rank(open + close + high + low)", sett_json),
     )
     conn.commit()
     conn.close()

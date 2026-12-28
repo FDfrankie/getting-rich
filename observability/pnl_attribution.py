@@ -89,7 +89,7 @@ def _load_symbol_btc_betas(market_cache_dir: Path | None, symbols: set[str]) -> 
             idx = pd.to_datetime(pd.to_numeric(df[ts_col], errors="coerce"), unit="ms", utc=True, errors="coerce").dt.normalize()
             close = pd.to_numeric(df[c_col], errors="coerce")
             sr = pd.Series(close.to_numpy(dtype=float), index=idx).dropna().pct_change().dropna()
-            aligned = pd.concat([sr.rename("s"), btc_r.rename("b")], axis=1).dropna().tail(90)
+            aligned = pd.concat([sr.rename("s"), btc_r.rename("b")], axis=1, sort=False).dropna().tail(90)
             if len(aligned) >= 20:
                 cov_sb = float(aligned["s"].cov(aligned["b"]))
                 bv = float(aligned["b"].var(ddof=1))
@@ -169,7 +169,7 @@ def _compute_dynamic_daily_beta_pnl(
             beta_prev = pd.Series(1.0, index=day_idx)
         else:
             sym_r = closes.pct_change().replace([np.inf, -np.inf], np.nan).dropna()
-            aligned_r = pd.concat([sym_r.rename("s"), btc_r_series.rename("b")], axis=1).dropna()
+            aligned_r = pd.concat([sym_r.rename("s"), btc_r_series.rename("b")], axis=1, sort=False).dropna()
             if len(aligned_r) >= 20:
                 cov_60 = aligned_r["s"].rolling(60, min_periods=20).cov(aligned_r["b"])
                 var_60 = btc_var_60.reindex(aligned_r.index).replace(0.0, np.nan)
