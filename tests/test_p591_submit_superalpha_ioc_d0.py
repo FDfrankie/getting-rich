@@ -85,7 +85,7 @@ def test_p591_superalpha_dual_track_outputs_live_and_shadow(tmp_path: Path) -> N
     best_live = res["best_live_submitted_basket"]
     assert "U1" not in best_live["member_ids"]
     assert "combo_expression" in best_live and best_live["combo_expression"]
-    assert set(best_live["weighting_comparison"].keys()) == {"equal_weight", "inverse_turnover", "risk_parity"}
+    assert set(best_live["weighting_comparison"].keys()) == {"equal_weight", "inverse_turnover", "risk_parity", "mult_tilted_rp", "low_to_rp_blend"}
     assert res["shadow_potential_baskets_count"] == 1
     assert res["shadow_potential_baskets"][0]["unlock_requires_regular_alphas"][0]["alpha_id"] == "U1"
 

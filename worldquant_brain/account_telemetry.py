@@ -72,6 +72,27 @@ def _parse_pyramid_counts(pyr_alphas: Any, pyr_mults: Any, pending_snap: dict[st
     else:
         mlist = []
 
+    local_sub_counts: dict[tuple[str, int, str], dict[str, int]] = {}
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            import sqlite3 as _sq_at
+            _vdb_at = Path(os.getenv("QUANT_LOCAL_STATE_DIR", "").strip() or r"C:\quant_envs\state") / "alpha_vault.db"
+            if _vdb_at.is_file():
+                _cat_conn = _sq_at.connect(f"file:{_vdb_at.as_posix()}?mode=ro", uri=True, timeout=3.0)
+                try:
+                    for _rg, _dl, _pc, _st in _cat_conn.execute(
+                        "SELECT region, delay, pyramid_category, COALESCE(UPPER(submission_type), 'REGULAR') FROM brain_daily_submissions"
+                    ).fetchall():
+                        _k_at = (str(_rg or "USA").upper(), _safe_int(_dl, 1), str(_pc or "other").lower())
+                        _rec_at = local_sub_counts.setdefault(_k_at, {"total": 0, "pp_pure": 0})
+                        _rec_at["total"] += 1
+                        if str(_st or "").upper() == "POWER_POOL_PURE":
+                            _rec_at["pp_pure"] += 1
+                finally:
+                    _cat_conn.close()
+        except Exception as _at_exc:
+            _logger.debug("local submission theme cross-check skipped: %s", _at_exc)
+
     if mlist:
         total = max(total, len(mlist))
         for item in mlist:
@@ -84,7 +105,12 @@ def _parse_pyramid_counts(pyr_alphas: Any, pyr_mults: Any, pending_snap: dict[st
                 cat_name = cat.get("id") if isinstance(cat, dict) else str(cat or item.get("name") or "")
                 reg = str(item.get("region") or "").upper()
                 dly = _safe_int(item.get("delay"), 1)
-                label = f"{reg} D{dly} {cat_name}".strip()
+                _lc = local_sub_counts.get((reg, dly, cat_name.lower()))
+                if _lc and _lc.get("total", 0) > 0:
+                    _pp_tag = f",PP={_lc['pp_pure']}" if _lc.get("pp_pure", 0) > 0 else ""
+                    label = f"{reg} D{dly} {cat_name}({_lc['total']}/3{_pp_tag})".strip()
+                else:
+                    label = f"{reg} D{dly} {cat_name}".strip()
                 if label and label not in missing_themes:
                     missing_themes.append(label)
 
@@ -150,7 +176,7 @@ def _compute_next_goal(
         gaps.append(f"Osmosis缺{need_regions}區")
     if spc_segments_count is not None and spc_segments_count < 5:
         gaps.append(f"SPC Segments差{5 - spc_segments_count}段")
-    if missing_themes:
+    if missing_themes and (need_alphas > 0 or need_pyramids > 0 or need_regions > 0):
         gaps.append(f"缺主題:{'/'.join(missing_themes[:2])}")
     if not gaps:
         gaps.append("已達階段門檻")

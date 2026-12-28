@@ -105,6 +105,32 @@
         "H3_CD6_FLAT06_standalone": "REVERT (family PBO 0.357/0.414/0.500)"
       }
     },
+    "p594_research_conclusions": {
+      "updated_at_utc": "2026-12-28T05:50:00Z",
+      "live_order_entry_approved": false,
+      "decision": "HOLD_BASE_P593_H1v2d",
+      "baseline_H1v2d_STRONG_GATE_C": {
+        "2000b": {"sharpe": 1.932, "net_pct": 65.8, "max_dd_pct": 26.8, "ann_turn": 245},
+        "3500b": {"sharpe": 2.005, "net_pct": 140.4, "max_dd_pct": 26.8, "ann_turn": 233},
+        "4400b": {"sharpe": 1.645, "net_pct": 143.2, "max_dd_pct": 26.8, "ann_turn": 220}
+      },
+      "shadow_opt_in": {
+        "DB_REG_04_06_08": {
+          "2000b": {"sharpe": 2.232, "net_pct": 84.2, "max_dd_pct": 24.8, "ann_turn": 161, "cscv_pbo_4step": 0.043, "pairwise_oos_loss": 0.043},
+          "3500b": {"sharpe": 2.284, "net_pct": 183.5, "max_dd_pct": 24.8, "ann_turn": 152, "cscv_pbo_4step": 0.100, "pairwise_oos_loss": 0.000},
+          "4400b": {"sharpe": 1.953, "net_pct": 203.5, "max_dd_pct": 24.8, "ann_turn": 141, "cscv_pbo_4step": 0.171, "pairwise_oos_loss": 0.029},
+          "note": "Beats BASE at 1x/2x/3x fee; held out of default due to strict 4400b 4-step CSCV PBO 0.171 > 0.15"
+        }
+      },
+      "reverted": {
+        "F1a_DB05_CD2_PHASEINV": "REVERT (PBO 0.029/0.243/0.300)",
+        "F1b_DB05_CD3_PHASEINV": "REVERT (PBO 0.029/0.243/0.300)",
+        "DB_REG_04_06_09": "REVERT (PBO 0.029/0.529/0.300)",
+        "F2_KB_FundDelta_tilt": "REVERT (PBO 0.871/0.700/0.686)",
+        "F3a_VOLSPIKE_1.35_0.75": "REVERT (PBO 0.114/0.514/0.729)",
+        "F4a_b_SleeveA_InvVol_BTC4": "REVERT (PBO 0.171/0.686/0.671)"
+      }
+    },
     "watchlist_held_out_for_corr": [
       {
         "symbol": "SUIUSDT",

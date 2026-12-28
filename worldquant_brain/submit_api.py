@@ -750,7 +750,16 @@ class BrainSubmitAPIMixin:
                 )
                 tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
                 if "brain_candidate_pool" in tables:
-                    conn.execute("UPDATE brain_candidate_pool SET status = ? WHERE alpha_id = ?", (str(status), aid))
+                    _rsn_u = str(reason or "").upper()
+                    _is_ladder_only = (
+                        any(k in _rsn_u for k in ("IS_LADDER_SHARPE", "LOW_2Y_SHARPE"))
+                        and ("PROD_CORRELATION" not in _rsn_u)
+                        and ("SELF_CORRELATION" not in _rsn_u)
+                    )
+                    _next_pool_st = "NEEDS_REPAIR" if _is_ladder_only else str(status)
+                    conn.execute("UPDATE brain_candidate_pool SET status = ? WHERE alpha_id = ?", (_next_pool_st, aid))
+                    if _is_ladder_only:
+                        logger.info("[P594_NEEDS_REPAIR] Routed corr-clean %s (%s) to NEEDS_REPAIR for post_mortem_repair", aid, _rsn_u[:120])
                 conn.execute("DELETE FROM qualified_alpha_archive WHERE alpha_id = ?", (aid,))
                 if "alphas" in tables:
                     conn.execute(
@@ -1137,6 +1146,7 @@ class BrainSubmitAPIMixin:
         drawdown: float = 0.0,
         sub_universe_sharpe: float | None = None,
         source: str = "MINER",
+        failed_checks: Sequence[str] | None = None,
     ) -> str:
         from datetime import datetime, timezone
         day = day_str or self._today_taipei()
@@ -1210,19 +1220,23 @@ class BrainSubmitAPIMixin:
                 _req_sh_stg, _req_ft_stg = _get_dly_thr_p593(_stg_reg, _stg_dly)
                 _sh_f = safe_float(sharpe, 0.0)
                 _ft_f = safe_float(fitness, 0.0)
-                if _sh_f < _req_sh_stg or _ft_f < _req_ft_stg:
-                    _trk_stg = _cls_trk_p593(
-                        expression,
-                        sharpe=_sh_f,
-                        fitness=_ft_f,
-                        turnover=safe_float(turnover, 0.0),
-                        margin=safe_float(margin, 0.0),
-                        region=_stg_reg,
-                        delay=_stg_dly,
-                        self_correlation=self_correlation,
-                    )
-                    if str(_trk_stg.get("track") or "") != "POWER_POOL_PURE":
-                        pool_status = "LOW_VF_STANDBY"
+                _trk_stg = _cls_trk_p593(
+                    expression,
+                    sharpe=_sh_f,
+                    fitness=_ft_f,
+                    turnover=safe_float(turnover, 0.0),
+                    margin=safe_float(margin, 0.0),
+                    region=_stg_reg,
+                    delay=_stg_dly,
+                    self_correlation=self_correlation,
+                )
+                _is_pp_stg = str(_trk_stg.get("track") or "") == "POWER_POOL_PURE"
+                if (not _is_pp_stg) and failed_checks:
+                    _fc_up = {str(x or "").strip().upper() for x in failed_checks}
+                    if _fc_up & {"IS_LADDER_SHARPE", "LOW_2Y_SHARPE", "LOW_SUB_UNIVERSE_SHARPE"}:
+                        pool_status = "NEEDS_REPAIR"
+                if pool_status == "PENDING" and (_sh_f < _req_sh_stg or _ft_f < _req_ft_stg) and (not _is_pp_stg):
+                    pool_status = "LOW_VF_STANDBY"
             except Exception as _stg_exc:
                 logger.debug("P593 stage threshold gate skipped: %s", _stg_exc)
         try:
@@ -1256,12 +1270,12 @@ class BrainSubmitAPIMixin:
                         alpha_id, float(sharpe), float(fitness),
                     )
                     return "CONSULTANT_RESERVE"
-                if pool_status == "LOW_VF_STANDBY":
+                if pool_status in ("LOW_VF_STANDBY", "NEEDS_REPAIR"):
                     conn.execute(
-                        "INSERT OR REPLACE INTO brain_candidate_pool (alpha_id, expression, sharpe, fitness, turnover, margin, score, candidate_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'LOW_VF_STANDBY', ?)",
-                        (str(alpha_id), str(expression), safe_float(sharpe, 0.0), safe_float(fitness, 0.0), safe_float(turnover, 0.0), safe_float(margin, 0.0), score, day, now_iso),
+                        "INSERT OR REPLACE INTO brain_candidate_pool (alpha_id, expression, sharpe, fitness, turnover, margin, score, candidate_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (str(alpha_id), str(expression), safe_float(sharpe, 0.0), safe_float(fitness, 0.0), safe_float(turnover, 0.0), safe_float(margin, 0.0), score, day, pool_status, now_iso),
                     )
-                    return "LOW_VF_STANDBY"
+                    return pool_status
                 worst_first = self._submit_order_mode() == "worst_first"
                 if worst_first:
                     _sub_rows = conn.execute(
@@ -1988,6 +2002,90 @@ class BrainSubmitAPIMixin:
 
         if eligible_rows:
             eligible_rows = self.dedup_candidates_by_metric_signature(eligible_rows)
+        def _run_reserve_backfill_p594() -> list[dict[str, Any]]:
+            promoted_out: list[dict[str, Any]] = []
+            try:
+                from worldquant_brain.consultant_rules import get_delay_submission_thresholds as _get_bf_thr
+                _c_bf = open_managed_connection(db_p, timeout=5.0)
+                try:
+                    _bf_tables = {
+                        str(r[0]) for r in _c_bf.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    }
+                    _has_cc = "brain_alpha_corr_cache" in _bf_tables
+                    _cc_join = "LEFT JOIN brain_alpha_corr_cache c ON p.alpha_id = c.alpha_id" if _has_cc else ""
+                    _cc_sel = (
+                        ", c.prod_corr AS prod_correlation, c.local_self_corr AS local_self_correlation, c.power_pool_corr AS power_pool_correlation"
+                        if _has_cc
+                        else ", NULL AS prod_correlation, NULL AS local_self_correlation, NULL AS power_pool_correlation"
+                    )
+                    _cc_filter = (
+                        "AND COALESCE(ABS(c.prod_corr), 0.0) < 0.68 "
+                        "AND COALESCE(ABS(c.local_self_corr), 0.0) < 0.68 "
+                        if _has_cc
+                        else ""
+                    )
+                    _bf_rows = _c_bf.execute(
+                        f"""
+                        SELECT p.alpha_id, p.sharpe, p.fitness, p.turnover, p.margin, p.score,
+                               COALESCE(p.expression, '') AS expression,
+                               COALESCE(q.settings_json, '') AS settings_json,
+                               COALESCE(q.source, 'P594_BACKFILL') AS source,
+                               q.sub_universe_sharpe
+                               {_cc_sel}
+                        FROM brain_candidate_pool p
+                        LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id
+                        {_cc_join}
+                        WHERE p.status IN ('CONSULTANT_RESERVE', 'THEME_STANDBY')
+                          AND COALESCE(p.sharpe, 0.0) >= 1.58
+                          AND COALESCE(p.fitness, 0.0) >= 1.0
+                          AND COALESCE(p.turnover, 0.0) BETWEEN 0.01 AND 0.70
+                          AND COALESCE(ABS(p.self_correlation), 0.0) < 0.68
+                          AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fnd110_%'
+                          AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fundamental110%'
+                          {_cc_filter}
+                          AND p.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
+                        ORDER BY p.sharpe DESC, p.fitness DESC
+                        LIMIT 40
+                        """
+                    ).fetchall()
+                    for _br in _bf_rows:
+                        _b_aid = str(_br["alpha_id"] or "")
+                        _b_sh = safe_float(_br["sharpe"], 0.0)
+                        _b_fit = safe_float(_br["fitness"], 0.0)
+                        _b_sett = parse_settings_json(_br["settings_json"])
+                        _b_reg = str(_b_sett.get("region") or "USA").strip().upper()
+                        _b_dly = safe_int(_b_sett.get("delay"), 1)
+                        _req_sh_bf, _req_fit_bf = _get_bf_thr(_b_reg, _b_dly)
+                        if _b_sh < _req_sh_bf or _b_fit < _req_fit_bf:
+                            continue
+                        if _b_aid:
+                            _c_bf.execute(
+                                "UPDATE brain_candidate_pool SET status = 'PENDING', candidate_date = ? WHERE alpha_id = ? AND status IN ('CONSULTANT_RESERVE', 'THEME_STANDBY')",
+                                (day, _b_aid),
+                            )
+                            _d_br = dict(_br)
+                            _d_br["settings"] = _b_sett
+                            _d_br["region"] = _b_reg
+                            _d_br["delay"] = _b_dly
+                            _d_br["status"] = "PENDING"
+                            _d_br["_p221_tier"] = 1
+                            promoted_out.append(_d_br)
+                            if len(promoted_out) >= 2:
+                                break
+                    if promoted_out:
+                        _c_bf.commit()
+                        logger.info("[P591_RESERVE_BACKFILL][P594] Promoted %d delay/corr-verified standby elite(s) -> PENDING & active flush for EST day %s", len(promoted_out), day)
+                finally:
+                    _c_bf.close()
+            except Exception as _bf_exc:
+                logger.debug("P594 reserve backfill skipped: %s", _bf_exc)
+            return promoted_out
+
+        if not eligible_rows and remaining > 0 and is_consultant_mode_enabled():
+            _bf_direct = _run_reserve_backfill_p594()
+            if _bf_direct:
+                eligible_rows = list(_bf_direct)
+
         if order_mode == "cluster_ladder" and eligible_rows:
             try:
                 from worldquant_brain.consultant_rules import order_candidates_cluster_ladder
@@ -2295,68 +2393,9 @@ class BrainSubmitAPIMixin:
                     return (0, _tier_prio, _xbase)
 
                 if _viable_dicts == [] and remaining > 0 and is_consultant_mode_enabled():
-                    try:
-                        from worldquant_brain.consultant_rules import get_delay_submission_thresholds as _get_bf_thr
-                        _c_bf = open_managed_connection(db_p, timeout=5.0)
-                        try:
-                            _bf_tables = {
-                                str(r[0]) for r in _c_bf.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-                            }
-                            _has_cc = "brain_alpha_corr_cache" in _bf_tables
-                            _cc_join = "LEFT JOIN brain_alpha_corr_cache c ON p.alpha_id = c.alpha_id" if _has_cc else ""
-                            _cc_filter = (
-                                "AND COALESCE(ABS(c.prod_corr), 0.0) < 0.68 "
-                                "AND COALESCE(ABS(c.local_self_corr), 0.0) < 0.68 "
-                                if _has_cc
-                                else ""
-                            )
-                            _bf_rows = _c_bf.execute(
-                                f"""
-                                SELECT p.alpha_id, p.sharpe, p.fitness, p.turnover,
-                                       COALESCE(p.expression, '') AS expression,
-                                       COALESCE(q.settings_json, '') AS settings_json
-                                FROM brain_candidate_pool p
-                                LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id
-                                {_cc_join}
-                                WHERE p.status IN ('CONSULTANT_RESERVE', 'THEME_STANDBY')
-                                  AND COALESCE(p.sharpe, 0.0) >= 1.58
-                                  AND COALESCE(p.fitness, 0.0) >= 1.0
-                                  AND COALESCE(p.turnover, 0.0) BETWEEN 0.01 AND 0.70
-                                  AND COALESCE(ABS(p.self_correlation), 0.0) < 0.68
-                                  AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fnd110_%'
-                                  AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fundamental110%'
-                                  {_cc_filter}
-                                  AND p.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
-                                ORDER BY p.sharpe DESC, p.fitness DESC
-                                LIMIT 40
-                                """
-                            ).fetchall()
-                            _bf_promoted = 0
-                            for _br in _bf_rows:
-                                _b_aid = str(_br["alpha_id"] or "")
-                                _b_sh = safe_float(_br["sharpe"], 0.0)
-                                _b_fit = safe_float(_br["fitness"], 0.0)
-                                _b_sett = parse_settings_json(_br["settings_json"])
-                                _b_reg = str(_b_sett.get("region") or "USA").strip().upper()
-                                _b_dly = safe_int(_b_sett.get("delay"), 1)
-                                _req_sh_bf, _req_fit_bf = _get_bf_thr(_b_reg, _b_dly)
-                                if _b_sh < _req_sh_bf or _b_fit < _req_fit_bf:
-                                    continue
-                                if _b_aid:
-                                    _c_bf.execute(
-                                        "UPDATE brain_candidate_pool SET status = 'PENDING', candidate_date = ? WHERE alpha_id = ? AND status IN ('CONSULTANT_RESERVE', 'THEME_STANDBY')",
-                                        (day, _b_aid),
-                                    )
-                                    _bf_promoted += 1
-                                    if _bf_promoted >= 2:
-                                        break
-                            if _bf_promoted > 0:
-                                _c_bf.commit()
-                                logger.info("[P591_RESERVE_BACKFILL] Promoted %d delay/corr-verified standby elite(s) -> PENDING for EST day %s", _bf_promoted, day)
-                        finally:
-                            _c_bf.close()
-                    except Exception as _bf_exc:
-                        logger.debug("P591 reserve backfill skipped: %s", _bf_exc)
+                    _bf_inmem = _run_reserve_backfill_p594()
+                    if _bf_inmem:
+                        _viable_dicts.extend(_bf_inmem)
                 _viable_dicts.sort(key=_pre_shortlist_key, reverse=True)
                 _shortlist_cap = max(4, min(8, int(max_daily_submissions or 2) * 3))
                 if hasattr(self, "check_local_active_self_correlation"):

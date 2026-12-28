@@ -321,7 +321,8 @@ def evaluate_marginal_usd_bandit(
                 cat = _infer_arm_category("", str(expr or ""))
                 sub_map[(reg, dly, cat)] += 1
         except sqlite3.Error as _union_exc:
-            _ = _union_exc
+            import logging as _mua_lg
+            _mua_lg.getLogger(__name__).debug("submitted union query skipped: %s", _union_exc)
         for k, cnt in sub_map.items():
             bandit.arms[k]["submitted"] = float(cnt)
 

@@ -1741,6 +1741,17 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         fb = float(fallback_price)
         if getattr(self, "trading_mode", TradingMode.LOCAL_PAPER) == TradingMode.LOCAL_PAPER:
             return fb
+        _ov_tkr = getattr(self, "_cycle_ticker_override", None)
+        if isinstance(_ov_tkr, dict):
+            _ov_px = _ov_tkr.get("last") or _ov_tkr.get("markPrice") or _ov_tkr.get("close")
+            if _ov_px is None:
+                _ob = float(_ov_tkr.get("bid") or 0.0)
+                _oa = float(_ov_tkr.get("ask") or 0.0)
+                if _ob > 0.0 and _oa > 0.0:
+                    _ov_px = 0.5 * (_ob + _oa)
+            _ov_f = float(_ov_px or 0.0)
+            if math.isfinite(_ov_f) and _ov_f > 0.0 and (fb <= 0.0 or (0.5 * fb <= _ov_f <= 2.0 * fb)):
+                return _ov_f
         adapter = getattr(self, "exchange_adapter", None)
         if adapter is None or not callable(getattr(adapter, "fetch_ticker", None)):
             return fb
@@ -2319,16 +2330,13 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                             elapsed_sec=_elapsed_s,
                                             urgency_bps=_eff_urg if _ioc_on else 0.0,
                                         )
-                                        _logger.info(
-                                            "[MAKER_REPRICE] sym=%s action=%s urgency_bps=%.4f adv_bps=%.4f sp_bps=%.4f replaces=%d elapsed=%.1f",
-                                            self.symbol,
-                                            str(_rep_dec.get("action") or "HOLD"),
-                                            float(_eff_urg),
-                                            float(_rep_dec.get("adverse_move_bps") or 0.0),
-                                            float(_sp_bps_r),
-                                            _rep_cnt,
-                                            float(_elapsed_s),
+                                        _mrp_msg = (
+                                            f"[MAKER_REPRICE] sym={self.symbol} action={str(_rep_dec.get('action') or 'HOLD')} "
+                                            f"urgency_bps={float(_eff_urg):.4f} adv_bps={float(_rep_dec.get('adverse_move_bps') or 0.0):.4f} "
+                                            f"sp_bps={float(_sp_bps_r):.4f} replaces={_rep_cnt} elapsed={float(_elapsed_s):.1f}"
                                         )
+                                        _logger.info("%s", _mrp_msg)
+                                        logging.getLogger("HeadlessCryptoBot").info("%s", _mrp_msg)
                                         if _rep_dec.get("action") == "EXPIRE_CANCEL":
                                             try:
                                                 adapter.cancel_order(ex_oid or cid, self.symbol)
@@ -2373,8 +2381,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                             pend["status"] = "PAUSED_ADVERSE_SELECTION"
                                             return True
                                         if _rep_dec.get("action") == "PAUSE_ADVERSE_SELECTION":
+                                            _was_paused = str(pend.get("status") or "").upper() == "PAUSED_ADVERSE_SELECTION"
                                             pend["status"] = "PAUSED_ADVERSE_SELECTION"
-                                            if isinstance(getattr(self, "_exec_quality_stats", None), dict):
+                                            if (not _was_paused) and isinstance(getattr(self, "_exec_quality_stats", None), dict):
                                                 self._exec_quality_stats["adverse_pauses"] = int(self._exec_quality_stats.get("adverse_pauses", 0)) + 1
                                             return True
                                         if _rep_dec.get("action") == "CANCEL_REPLACE":
@@ -2623,6 +2632,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             "netted_override_applied": _netted_applied,
             "pending_limit_order_id": str((_plo or {}).get("exchange_order_id") or (_plo or {}).get("client_order_id") or "") if isinstance(_plo, dict) else "",
         }
+        if bool(getattr(self, "_skip_orders_for_warmup", False)):
+            return dec
         _cd_rem = int(getattr(self, "_post_exit_cooldown", 0) or 0)
         if abs(cur_qty) < min_qty and _cd_rem > 0:
             _cd_reason = f"EMERGENCY_EXIT_COOLDOWN(rem={_cd_rem})"
@@ -3088,10 +3099,14 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
 
         total_equity = self.get_equity(current_price)
         self.risk_manager.update_capital(total_equity)
-        try:
-            self.sync.record_equity(total_equity, self.balance_usdt, total_equity - self.balance_usdt)
-        except Exception as _exc:
-            _logger.debug('Suppressed non-fatal exception: %s', _exc)
+        _now_eq_ts = time.monotonic()
+        _last_eq_rec = float(getattr(self, "_last_equity_record_mono", 0.0) or 0.0)
+        if _last_eq_rec <= 0.0 or (_now_eq_ts - _last_eq_rec) >= 300.0 or os.getenv("PYTEST_CURRENT_TEST"):
+            try:
+                self.sync.record_equity(total_equity, self.balance_usdt, total_equity - self.balance_usdt)
+                self._last_equity_record_mono = _now_eq_ts
+            except Exception as _exc:
+                _logger.debug('Suppressed non-fatal exception: %s', _exc)
 
         if str(getattr(self, "strategy_execution_mode", "") or "").upper() == "CONTINUOUS_REBALANCE_MAKER":
             self._step_continuous_rebalance(

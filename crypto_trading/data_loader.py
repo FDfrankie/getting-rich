@@ -50,6 +50,26 @@ class OHLCVResult:
     is_synthetic: bool = False
 
 
+_HTTP_SESSION_LOCAL = None
+
+
+def _get_shared_http_session():
+    import threading
+    import requests
+    from requests.adapters import HTTPAdapter
+    global _HTTP_SESSION_LOCAL
+    if _HTTP_SESSION_LOCAL is None:
+        _HTTP_SESSION_LOCAL = threading.local()
+    sess = getattr(_HTTP_SESSION_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        _HTTP_SESSION_LOCAL.session = sess
+    return sess
+
+
 class CryptoDataLoader:
     """
     加密貨幣行情載入與快取模組
@@ -82,10 +102,10 @@ class CryptoDataLoader:
 
         if ccxt is not None and type(getattr(ccxt, "binance", None)).__name__ == "type":
             try:
-                import requests as _requests
+                _http_s = _get_shared_http_session()
                 fapi_sym = target_symbol.split(":", 1)[0].replace("/", "").upper()
                 if limit <= 1500:
-                    resp = _requests.get(
+                    resp = _http_s.get(
                         "https://fapi.binance.com/fapi/v1/klines",
                         params={"symbol": fapi_sym, "interval": target_timeframe, "limit": min(1500, limit + 1)},
                         timeout=6.0,
@@ -104,7 +124,7 @@ class CryptoDataLoader:
                         }
                         if end_time is not None:
                             q_params["endTime"] = end_time
-                        resp = _requests.get(
+                        resp = _http_s.get(
                             "https://fapi.binance.com/fapi/v1/klines",
                             params=q_params,
                             timeout=8.0,

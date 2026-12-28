@@ -36,31 +36,49 @@ def _daily_risk_state_path() -> Path | None:
         return Path(override)
     if os.getenv("PYTEST_CURRENT_TEST"):
         return None
-    return Path(__file__).resolve().parents[1] / "data_persistence" / "crypto_daily_risk_state.json"
+    local_dir = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip() or r"C:\quant_envs\state"
+    return Path(local_dir) / "crypto_daily_risk_state.json"
+
+
+_LAST_SAVED_DAILY_RISK_KEY: tuple[Any, ...] | None = None
 
 
 def _load_daily_risk_state() -> dict[str, Any]:
     p = _daily_risk_state_path()
-    if p is None or not p.is_file():
+    if p is None:
         return {}
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    candidates = [p]
+    if not os.getenv("CRYPTO_DAILY_RISK_STATE_PATH", "").strip():
+        legacy = Path(__file__).resolve().parents[1] / "data_persistence" / "crypto_daily_risk_state.json"
+        if legacy != p:
+            candidates.append(legacy)
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception as exc:
+            _logger.debug("load daily risk state skipped (%s): %s", cand, exc)
+    return {}
 
 
 def _save_daily_risk_state(state: dict[str, Any]) -> None:
+    global _LAST_SAVED_DAILY_RISK_KEY
     p = _daily_risk_state_path()
     if p is None:
         return
+    key = (state.get("daily_eq_day"), state.get("daily_eq_peak"), state.get("dd_breaker_until_ts"))
+    if key == _LAST_SAVED_DAILY_RISK_KEY and p.is_file():
+        return
     try:
+        from quant_core.io_utils import atomic_replace_with_retry
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        with tmp.open("w", encoding="utf-8", newline="\n") as fh:
-            json.dump(state, fh, indent=2, ensure_ascii=False)
-            fh.write("\n")
-        tmp.replace(p)
+        tmp = p.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_bytes((json.dumps(state, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        atomic_replace_with_retry(tmp, p)
+        _LAST_SAVED_DAILY_RISK_KEY = key
     except Exception as exc:
         _logger.debug("save daily risk state skipped: %s", exc)
 
@@ -270,6 +288,7 @@ class PassiveNeutralSleeveStrategy(BaseStrategy):
         self.name = "passive_neutral_sleeve_c"
         self.min_history_bars = 30
         self.enable_pyramiding = False
+        self.bypass_external_regime_filter = True
 
     def generate_signals(
         self,
@@ -586,17 +605,23 @@ class MultiSymbolBotManager:
                 try:
                     import json as _json
                     from pathlib import Path as _Path
-                    _dp_p = _Path(__file__).resolve().parents[1] / "data_persistence" / "execution_drift_report.json"
-                    if _dp_p.is_file():
-                        _raw_dr = _json.loads(_dp_p.read_text(encoding="utf-8"))
-                        _dr_outer = _raw_dr.get("implementation_shortfall") or {}
-                        _is_blk = _dr_outer.get("implementation_shortfall") or {}
-                        _drift = {
-                            "mean_bps": _is_blk.get("mean_bps", 0.0),
-                            "p95_bps": _is_blk.get("p95_bps", 0.0),
-                            "avg_fee_bps": _dr_outer.get("avg_fee_bps", 0.0),
-                            "total_exec_drag_bps": _dr_outer.get("total_exec_drag_bps", 0.0),
-                        }
+                    _now_dc = time.monotonic()
+                    _dc_hit = getattr(self, "_drift_report_cache", None)
+                    if isinstance(_dc_hit, tuple) and len(_dc_hit) == 2 and (_now_dc - float(_dc_hit[0])) < 60.0:
+                        _drift = _dc_hit[1]
+                    else:
+                        _dp_p = _Path(__file__).resolve().parents[1] / "data_persistence" / "execution_drift_report.json"
+                        if _dp_p.is_file():
+                            _raw_dr = _json.loads(_dp_p.read_text(encoding="utf-8"))
+                            _dr_outer = _raw_dr.get("implementation_shortfall") or {}
+                            _is_blk = _dr_outer.get("implementation_shortfall") or {}
+                            _drift = {
+                                "mean_bps": _is_blk.get("mean_bps", 0.0),
+                                "p95_bps": _is_blk.get("p95_bps", 0.0),
+                                "avg_fee_bps": _dr_outer.get("avg_fee_bps", 0.0),
+                                "total_exec_drag_bps": _dr_outer.get("total_exec_drag_bps", 0.0),
+                            }
+                        self._drift_report_cache = (_now_dc, _drift)
                 except Exception as _dr_exc:
                     _logger.debug("execution_drift_report read skipped: %s", _dr_exc)
             if isinstance(_drift, dict):
@@ -749,8 +774,12 @@ class MultiSymbolBotManager:
                     _tf_e = str(getattr(_bt, "exec_timeframe", "4h") or "4h")
                     _req_l = max(1000, int(getattr(getattr(_bt, "strategy", None), "min_history_bars", 1000) or 1000))
                     _cached_e = getattr(_bt, "_cached_exec_df", None)
-                    _use_inc = _req_l > 1000 and _cached_e is not None and len(_cached_e) >= (_req_l - 50)
-                    _f_lim = 100 if _use_inc else _req_l
+                    _use_inc = (
+                        _cached_e is not None
+                        and len(_cached_e) >= (_req_l - 50)
+                        and (_req_l > 1000 or _tf_e in ("4h", "1d"))
+                    )
+                    _f_lim = (5 if _tf_e in ("4h", "1d") else 100) if _use_inc else _req_l
                     _byp = bool(getattr(getattr(_bt, "strategy", None), "bypass_external_regime_filter", False))
                     _out_d: dict[tuple[str, int], Any] = {}
                     try:
@@ -781,6 +810,31 @@ class MultiSymbolBotManager:
                     for _bt_obj, _pf_map in _bex.map(_prefetch_bot_ohlcv, list(self.bots.items())):
                         if _pf_map is not None:
                             _bt_obj._cycle_prefetched_ohlcv = _pf_map
+                _first_adapter = next(
+                    (getattr(_b, "exchange_adapter", None) for _b in self.bots.values() if getattr(_b, "exchange_adapter", None) is not None),
+                    None,
+                )
+                _bulk_fn = getattr(getattr(_first_adapter, "exchange", None), "fapiPublicGetTickerBookTicker", None)
+                if callable(_bulk_fn):
+                    try:
+                        _bt_rows = _bulk_fn()
+                        if isinstance(_bt_rows, list):
+                            _tkr_map: dict[str, dict[str, float]] = {}
+                            for _br in _bt_rows:
+                                if isinstance(_br, dict) and _br.get("symbol"):
+                                    _bp = float(_br.get("bidPrice") or 0.0)
+                                    _ap = float(_br.get("askPrice") or 0.0)
+                                    if _bp > 0.0 and _ap > 0.0:
+                                        _tkr_map[str(_br["symbol"]).upper()] = {
+                                            "bid": _bp,
+                                            "ask": _ap,
+                                            "last": 0.5 * (_bp + _ap),
+                                        }
+                            for _bt_o in self.bots.values():
+                                _sk_o = str(getattr(_bt_o, "symbol", "") or "").split(":", 1)[0].replace("/", "").upper()
+                                _bt_o._cycle_ticker_override = _tkr_map.get(_sk_o)
+                    except Exception as _bt_exc:
+                        _logger.debug("bulk bookTicker prefetch skipped: %s", _bt_exc)
             except Exception as _pf_exc:
                 _logger.debug("step_all parallel btc prefetch skipped: %s", _pf_exc)
         _fetch_ms += (time.perf_counter() - _t_f0) * 1000.0
@@ -939,6 +993,7 @@ class MultiSymbolBotManager:
                     bot._netted_target_weight_override = 0.0
                 else:
                     bot._netted_target_weight_override = None
+                bot._skip_orders_for_warmup = bool(_netting_on and (not _active_signal_bots_warmed) and (not _is_passive_sc))
                 approved_notional: float | None = None
                 pos_side = str(getattr(bot, "position_side", "FLAT") or "FLAT").upper()
                 is_flat = pos_side == "FLAT"
@@ -1198,7 +1253,13 @@ class MultiSymbolBotManager:
             leg3_approved = bool(l3_weights)
         elif l3_path.is_file():
             try:
-                l3_raw = json.loads(l3_path.read_text(encoding="utf-8"))
+                _now_l3 = time.monotonic()
+                _l3_c = getattr(self, "_leg3_shadow_cache", None)
+                if isinstance(_l3_c, tuple) and len(_l3_c) == 2 and (_now_l3 - float(_l3_c[0])) < 60.0:
+                    l3_raw = _l3_c[1]
+                else:
+                    l3_raw = json.loads(l3_path.read_text(encoding="utf-8"))
+                    self._leg3_shadow_cache = (_now_l3, l3_raw)
                 l3_stale = bool(isinstance(l3_raw, dict) and l3_raw.get("stale_warning") is True)
                 pg = l3_raw.get("promotion_gate") if isinstance(l3_raw, dict) else {}
                 if isinstance(pg, dict) and pg.get("passed") is True:
@@ -1231,44 +1292,57 @@ class MultiSymbolBotManager:
         returns_df = None
         sleeve_ret_df = None
         if close_panel_df is not None and not close_panel_df.empty:
-            regime_metrics = compute_market_regime_metrics(close_panel_df)
-            returns_df = close_panel_df.apply(pd.to_numeric, errors="coerce").pct_change().dropna(how="all")
-            if len(close_panel_df) >= 40:
-                try:
-                    from crypto_trading.leg3_shadow_observer import compute_blend_bc_weights
-                    _c_norm = close_panel_df.apply(pd.to_numeric, errors="coerce").copy()
-                    _c_norm.columns = [_normalize_usdt_symbol(str(c)) for c in _c_norm.columns]
-                    _r1 = _c_norm.pct_change().fillna(0.0)
-                    _sa_cols = [c for c in ("ETH/USDT", "LINK/USDT", "SUI/USDT") if c in _c_norm.columns]
-                    if _sa_cols:
-                        _sa_d = (_c_norm[_sa_cols].pct_change(20).shift(1).apply(np.sign).fillna(0.0) * _r1[_sa_cols]).mean(axis=1)
-                    else:
-                        _sa_d = _r1.mean(axis=1)
-                    if "XRP/USDT" in _c_norm.columns:
-                        _sb_d = np.sign(_c_norm["XRP/USDT"].pct_change(10).shift(1)).fillna(0.0) * _r1["XRP/USDT"]
-                    else:
-                        _sb_d = _r1.mean(axis=1)
-                    _c_raw = _c_norm.copy()
-                    _c_raw.columns = [str(c).replace("/", "") for c in _c_norm.columns]
-                    _w_bc = compute_blend_bc_weights(_c_raw)
-                    _r1_raw = _r1.copy()
-                    _r1_raw.columns = [str(c).replace("/", "") for c in _r1.columns]
-                    _bc_cols = [c for c in _w_bc.columns if c in _r1_raw.columns]
-                    if _bc_cols:
-                        _sc_d = (_w_bc[_bc_cols].shift(1).fillna(0.0) * _r1_raw[_bc_cols]).sum(axis=1)
-                    else:
-                        _sc_d = pd.Series(0.0, index=_r1.index)
-                    _sr_cand = pd.DataFrame(
-                        {
-                            "sleeve_a_trend": _sa_d,
-                            "sleeve_b_squeeze": _sb_d,
-                            "sleeve_c_neutral": _sc_d,
-                        }
-                    ).replace([np.inf, -np.inf], np.nan).dropna().tail(120)
-                    if len(_sr_cand) >= 30:
-                        sleeve_ret_df = _sr_cand
-                except Exception as _srd_exc:
-                    _logger.debug("causal sleeve_returns_df build skipped: %s", _srd_exc)
+            import hashlib as _hl_pm
+            _arr_bytes = np.ascontiguousarray(close_panel_df.apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)).tobytes()
+            _panel_sig = (
+                len(close_panel_df),
+                tuple(close_panel_df.columns),
+                str(close_panel_df.index[-1]),
+                _hl_pm.blake2b(_arr_bytes, digest_size=8).digest(),
+            )
+            _pm_hit = getattr(self, "_panel_metrics_memo", None)
+            if isinstance(_pm_hit, tuple) and len(_pm_hit) == 4 and _pm_hit[0] == _panel_sig:
+                regime_metrics, returns_df, sleeve_ret_df = _pm_hit[1], _pm_hit[2], _pm_hit[3]
+            else:
+                regime_metrics = compute_market_regime_metrics(close_panel_df)
+                returns_df = close_panel_df.apply(pd.to_numeric, errors="coerce").pct_change().dropna(how="all")
+                if len(close_panel_df) >= 40:
+                    try:
+                        from crypto_trading.leg3_shadow_observer import compute_blend_bc_weights
+                        _c_norm = close_panel_df.apply(pd.to_numeric, errors="coerce").copy()
+                        _c_norm.columns = [_normalize_usdt_symbol(str(c)) for c in _c_norm.columns]
+                        _r1 = _c_norm.pct_change().fillna(0.0)
+                        _sa_cols = [c for c in ("ETH/USDT", "LINK/USDT", "SUI/USDT") if c in _c_norm.columns]
+                        if _sa_cols:
+                            _sa_d = (_c_norm[_sa_cols].pct_change(20).shift(1).apply(np.sign).fillna(0.0) * _r1[_sa_cols]).mean(axis=1)
+                        else:
+                            _sa_d = _r1.mean(axis=1)
+                        if "XRP/USDT" in _c_norm.columns:
+                            _sb_d = np.sign(_c_norm["XRP/USDT"].pct_change(10).shift(1)).fillna(0.0) * _r1["XRP/USDT"]
+                        else:
+                            _sb_d = _r1.mean(axis=1)
+                        _c_raw = _c_norm.copy()
+                        _c_raw.columns = [str(c).replace("/", "") for c in _c_norm.columns]
+                        _w_bc = compute_blend_bc_weights(_c_raw)
+                        _r1_raw = _r1.copy()
+                        _r1_raw.columns = [str(c).replace("/", "") for c in _r1.columns]
+                        _bc_cols = [c for c in _w_bc.columns if c in _r1_raw.columns]
+                        if _bc_cols:
+                            _sc_d = (_w_bc[_bc_cols].shift(1).fillna(0.0) * _r1_raw[_bc_cols]).sum(axis=1)
+                        else:
+                            _sc_d = pd.Series(0.0, index=_r1.index)
+                        _sr_cand = pd.DataFrame(
+                            {
+                                "sleeve_a_trend": _sa_d,
+                                "sleeve_b_squeeze": _sb_d,
+                                "sleeve_c_neutral": _sc_d,
+                            }
+                        ).replace([np.inf, -np.inf], np.nan).dropna().tail(120)
+                        if len(_sr_cand) >= 30:
+                            sleeve_ret_df = _sr_cand
+                    except Exception as _srd_exc:
+                        _logger.debug("causal sleeve_returns_df build skipped: %s", _srd_exc)
+                self._panel_metrics_memo = (_panel_sig, regime_metrics, returns_df, sleeve_ret_df)
         else:
             regime_metrics = compute_market_regime_metrics(pd.DataFrame())
 

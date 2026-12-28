@@ -360,7 +360,10 @@ def _infer_blended_arm_tilt(region: str, delay: int, dataset_id: str, expr: str,
         cat = "news"
     else:
         cat = "other"
-    raw = blended_map.get(f"{reg_u}|D{dly_i}|{cat}")
+    _k_up = f"{reg_u}|D{dly_i}|{cat}".upper()
+    raw = blended_map.get(_k_up)
+    if raw is None:
+        raw = blended_map.get(f"{reg_u}|D{dly_i}|{cat}")
     if raw is None:
         return 1.0
     try:
@@ -1133,17 +1136,22 @@ def load_ai_tuned_pool_batch(
                 if _op_n is not None and _fl_n is not None and int(_op_n) <= 8 and int(_fl_n) <= 3:
                     _pp_ok = True
             _pp_mult = 1.45 if _pp_ok else 1.0
-            _sc_mult = 1.0
             _r_e = str(_js_e.get("region") or "").upper()
-            if _r_e in ("ASI", "CHN", "EUR", "IND", "USA"):
-                _sc_mult = 1.15
+            if _r_e in ("CHN", "DEU", "GLB", "ASI", "JPN"):
+                _sc_mult = 2.2
+            elif _r_e in ("EUR", "GBR", "USA"):
+                _sc_mult = 1.3
+            elif _r_e == "IND":
+                _sc_mult = 0.75
+            else:
+                _sc_mult = 1.0
             return round(ev_v * _pp_mult * _sc_mult, 4)
 
         pending.sort(
             key=lambda t: (
                 _usa_d0_expert_gap_tier(t[6]),
-                _triage_tier_rank(t[6]),
                 _joint_emv_score(t[6], t[0]),
+                _triage_tier_rank(t[6]),
                 t[0][0],
                 t[1],
                 round(1.0 - float(t[6].get("surrogate_corr_risk") or 0.0), 4),
@@ -1334,10 +1342,9 @@ def prune_dispatched_ai_tuned_batches(
             age_sec = ref_now - bf.stat().st_mtime
             if age_sec < cutoff_sec:
                 continue
-            raw = json.loads(bf.read_text(encoding="utf-8-sig"))
+            parsed_batch = _read_batch_json_safe(bf)
         except Exception:
             continue
-        parsed_batch = _read_batch_json_safe(bf)
         items = parsed_batch[1] if parsed_batch is not None else []
         valid_hashes: list[str] = []
         for item in items:

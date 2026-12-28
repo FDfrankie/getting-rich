@@ -661,9 +661,13 @@ def simulate_superalpha_portfolios(
         sh = float(a.get("sharpe") or 0.0)
         fit = float(a.get("fitness") or 0.0)
         to_v = float(a.get("turnover") or 0.0)
-        if sh < 1.50 or fit < 0.90:
+        is_sub = bool(a.get("is_submitted"))
+        min_sh_a = 1.20 if is_sub else 1.50
+        min_fit_a = 0.60 if is_sub else 0.90
+        max_to_a = 0.70 if is_sub else float(max_turnover)
+        if sh < min_sh_a or fit < min_fit_a:
             continue
-        if to_v <= 0.005 or to_v > float(max_turnover):
+        if to_v <= 0.005 or to_v > max_to_a:
             continue
         expr = str(a.get("expression") or "")
         if _POISON_RE.search(expr):
@@ -735,13 +739,17 @@ def simulate_superalpha_portfolios(
                 if not corr_ok:
                     continue
                 reg = str(cand["region"])
+                if reg == "IND" and k_target >= 4 and sum(1 for s in selected if str(s["region"]) == "IND") >= 2:
+                    continue
                 ckey = str(cand["cell_key"])
                 div_mult = 1.0 + (0.18 if reg not in seen_regs else 0.0) + (0.14 if ckey not in seen_cells else 0.0)
                 ortho_mult = max(0.25, 1.0 - max_c)
+                base_mult = float(cand["pyramid_multiplier"]) * float(cand["osmosis_diversity_bonus"]) * (0.65 + 0.35 * float(cand["usa_d0_e2m_priority"]))
                 util = (
                     float(cand["sharpe"])
                     * math.sqrt(max(0.1, float(cand["fitness"])))
                     * float(cand["cell_weight_prior"])
+                    * base_mult
                     * div_mult
                     * ortho_mult
                 )
@@ -1100,6 +1108,21 @@ def _compute_weighting_comparison(
     inv_to_w = inv_to_raw / max(1e-12, float(np.sum(inv_to_raw)))
     inv_vol_raw = 1.0 / np.maximum(vols, 0.20)
     inv_vol_w = inv_vol_raw / max(1e-12, float(np.sum(inv_vol_raw)))
+    mult_priors = np.asarray([
+        max(0.5, float(x.get("pyramid_multiplier") or 1.0) * float(x.get("osmosis_diversity_bonus") or 1.0) * (0.65 + 0.35 * float(x.get("usa_d0_e2m_priority") or 1.0)))
+        for x in members
+    ], dtype=np.float64)
+    mult_rp_raw = inv_vol_w * mult_priors
+    mult_rp_w = mult_rp_raw / max(1e-12, float(np.sum(mult_rp_raw)))
+    low_to_rp_raw = 0.50 * inv_to_w + 0.50 * inv_vol_w
+    low_to_rp_w = low_to_rp_raw / max(1e-12, float(np.sum(low_to_rp_raw)))
+
+    def _eval_with_mult(raw_w: np.ndarray) -> dict[str, Any]:
+        ev = _eval_weights(raw_w)
+        w_arr = np.asarray(ev["weights"], dtype=np.float64)
+        ev["mult_lift"] = round(float(w_arr @ mult_priors), 4)
+        return ev
+
     pair_map: dict[str, float] = {}
     for i in range(m):
         ai = str(members[i].get("alpha_id") or f"m{i}")
@@ -1107,9 +1130,11 @@ def _compute_weighting_comparison(
             aj = str(members[j].get("alpha_id") or f"m{j}")
             pair_map[f"{ai}|{aj}"] = round(float(corr_m[i, j]), 4)
     return {
-        "equal_weight": _eval_weights(eq_w),
-        "inverse_turnover": _eval_weights(inv_to_w),
-        "risk_parity": _eval_weights(inv_vol_w),
+        "equal_weight": _eval_with_mult(eq_w),
+        "inverse_turnover": _eval_with_mult(inv_to_w),
+        "risk_parity": _eval_with_mult(inv_vol_w),
+        "mult_tilted_rp": _eval_with_mult(mult_rp_w),
+        "low_to_rp_blend": _eval_with_mult(low_to_rp_w),
         "pairwise_corr_matrix": pair_map,
     }
 
@@ -1121,9 +1146,9 @@ def _build_superalpha_combo_expression(
 ) -> str:
     if not member_ids:
         return ""
-    if weighting_name == "inverse_turnover":
+    if weighting_name in ("inverse_turnover", "low_to_rp_blend"):
         return "scale(combo_a(alpha, nlength=255, mode='algo1') / (turnover + 0.05))"
-    if weighting_name == "risk_parity":
+    if weighting_name in ("risk_parity", "mult_tilted_rp"):
         return "scale(combo_a(alpha, nlength=255, mode='algo2'))"
     terms = [f"{float(w):.4f} * {aid}" for aid, w in zip(member_ids, weights)]
     return " + ".join(terms)
@@ -1235,9 +1260,15 @@ def assemble_and_precheck_superalpha_candidates(
                 max_weight=float(max_single_weight),
             )
             pair_corr_mat = w_cmp.pop("pairwise_corr_matrix", {})
+            _w_modes = ("mult_tilted_rp", "low_to_rp_blend", "inverse_turnover", "risk_parity", "equal_weight")
+            _feasible_w = [
+                k for k in _w_modes
+                if float((w_cmp.get(k) or {}).get("portfolio_turnover", 1.0)) <= float(max_turnover) + 1e-4
+                and (cap_relaxed_small or float((w_cmp.get(k) or {}).get("max_weight", 1.0)) <= float(max_single_weight) + 1e-4)
+            ] or list(_w_modes)
             rec_w = max(
-                ("inverse_turnover", "risk_parity", "equal_weight"),
-                key=lambda k: float((w_cmp.get(k) or {}).get("sim_fitness", 0.0)),
+                _feasible_w,
+                key=lambda k: float((w_cmp.get(k) or {}).get("sim_sharpe", 0.0)) * float((w_cmp.get(k) or {}).get("mult_lift", 1.0)),
             )
             rec_weights = (w_cmp.get(rec_w) or {}).get("weights") or [1.0 / len(m_ids)] * len(m_ids)
             entry: dict[str, Any] = {

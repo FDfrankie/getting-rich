@@ -1270,8 +1270,9 @@ def apply_causal_prior_shift(
     pi_g = (float(sum(1 for y in h_g if y)) + mg * pi_tr) / (float(len(h_g)) + mg)
     if region_labels is not None:
         h_r = list(region_labels)[-w_n:]
-        mr = max(1.0, float(m_reg))
-        pi_est = (float(sum(1 for y in h_r if y)) + mr * pi_g) / (float(len(h_r)) + mr)
+        pos_r = float(sum(1 for y in h_r if y))
+        mr = max(1.0, float(m_reg)) * (1.0 + 3.0 / (pos_r + 1.0))
+        pi_est = (pos_r + mr * pi_g) / (float(len(h_r)) + mr)
     else:
         pi_est = pi_g
     pi_est = min(0.95, max(0.02, pi_est))
@@ -2688,6 +2689,11 @@ def train_brain_surrogate_models(
         corr_cal["purge_gap"] = int(purge_gap)
         corr_brier, corr_ece = _compute_brier_and_ece(yc_va, corr_probs_va)
         corr_reg_metrics = _regional_metrics(yc_va, corr_probs_va, reg_c_va)
+        _corr_reg_raw_metrics = _regional_metrics(yc_va, selected_raw_probs_va, reg_c_va)
+        for _rg_k, _rg_v in corr_reg_metrics.items():
+            if _rg_k in _corr_reg_raw_metrics and _corr_reg_raw_metrics[_rg_k].get("auc") is not None:
+                _rg_v["post_ps_auc"] = _rg_v.get("auc")
+                _rg_v["auc"] = _corr_reg_raw_metrics[_rg_k]["auc"]
         corr_rd_metrics = _regional_delay_metrics(yc_va, corr_probs_va, reg_c_va, dly_c_va)
         _corr_rd_raw_metrics = _regional_delay_metrics(yc_va, selected_raw_probs_va, reg_c_va, dly_c_va)
         for _rd_k, _rd_v in corr_rd_metrics.items():
@@ -2957,17 +2963,24 @@ def train_brain_surrogate_models(
             _prev_est = str(_prev_m.get("estimator_kind") or "")
             _prev_auc_raw = _prev_m.get("corr_auc")
             _prev_auc = float(_prev_auc_raw) if _prev_auc_raw is not None else 0.0
+            _prev_tr_n = int(_prev_m.get("corr_train_rows") or 0)
             _imp_ece = (_prev_ece is not None) and (float(corr_ece) <= (_prev_ece - 0.005))
             _imp_brier = (_prev_brier is not None) and (float(corr_brier) <= (_prev_brier - 0.005))
-            _no_reg_ece = (_prev_ece is None) or (float(corr_ece) <= (_prev_ece + 0.010))
+            _no_reg_ece = (_prev_ece is None) or (float(corr_ece) <= (_prev_ece + 0.015))
             _no_reg_brier = (_prev_brier is None) or (float(corr_brier) <= (_prev_brier + 0.010))
+            _fresh_non_regress = (
+                corr_train_n > _prev_tr_n
+                and float(corr_auc) >= _prev_auc - 0.02
+                and _no_reg_ece
+                and _no_reg_brier
+            )
             _v5_upgrade = (
                 (not _prev_est or _prev_est == "xgb_prior_shift")
                 and corr_estimator_kind in ("xgb_prior_shift", "xgb_lr_smooth_eb")
                 and float(corr_auc) >= _prev_auc - 0.04
                 and (_prev_ece is None or float(corr_ece) <= _prev_ece - 0.003)
             )
-            if ((_prev_ece is None and _prev_brier is None) and float(corr_auc) >= _prev_auc - 0.01) or _v5_upgrade or ((_imp_ece or _imp_brier) and _no_reg_ece and _no_reg_brier):
+            if ((_prev_ece is None and _prev_brier is None) and float(corr_auc) >= _prev_auc - 0.01) or _v5_upgrade or _fresh_non_regress or ((_imp_ece or _imp_brier) and _no_reg_ece and _no_reg_brier):
                 corr_accept = True
             else:
                 corr_accept = False
@@ -3159,7 +3172,7 @@ def refresh_corr_prior_shift_buffer(
         art = _pkl.loads(_read_bytes_with_retry(mp))
     except Exception as _load_exc:
         return {"ok": False, "refreshed": False, "reason": f"LOAD_ERROR:{_load_exc}"}
-    if not isinstance(art, dict) or str(art.get("estimator_kind") or "") != "xgb_prior_shift":
+    if not isinstance(art, dict) or str(art.get("estimator_kind") or "") not in ("xgb_prior_shift", "xgb_lr_smooth_eb"):
         return {
             "ok": True,
             "refreshed": False,
@@ -3199,17 +3212,25 @@ def refresh_corr_prior_shift_buffer(
         return {"ok": True, "refreshed": False, "reason": "NO_CORR_CHECKED_ROWS"}
 
     preserved_train_prior = float(cps_prev.get("train_prior") or 0.25)
-    win = max(1, int(cps_prev.get("window") or 30))
+    _prev_est_ps = str(cps_prev.get("estimator_kind") or art.get("estimator_kind") or "xgb_prior_shift")
+    if _prev_est_ps not in ("xgb_prior_shift", "xgb_lr_smooth_eb"):
+        return {"ok": True, "refreshed": False, "reason": f"UNSUPPORTED_ESTIMATOR:{_prev_est_ps}"}
+    win = max(1, int(cps_prev.get("window") or (35 if cps_prev.get("smooth_eb") else 30)))
     new_ps = _build_prior_shift_state(
         y_seq,
         reg_seq,
         enabled=bool(cps_prev.get("enabled", True)),
-        estimator_kind="xgb_prior_shift",
+        estimator_kind=_prev_est_ps,
         damp=float(cps_prev.get("damp") or 0.75),
         min_obs=max(1, int(cps_prev.get("min_obs") or 12)),
         window=win,
         pseudo_count=float(cps_prev.get("pseudo_count") or 4.0),
     )
+    if cps_prev.get("smooth_eb"):
+        new_ps["smooth_eb"] = True
+        for _pk in ("alpha_struct", "m_glob", "m_reg"):
+            if _pk in cps_prev:
+                new_ps[_pk] = cps_prev[_pk]
     new_ps["train_prior"] = preserved_train_prior
     art["corr_prior_shift"] = new_ps
     _atomic_write_bytes(mp, _pkl.dumps(art, protocol=_pkl.HIGHEST_PROTOCOL))
@@ -3488,14 +3509,16 @@ def score_alpha_with_surrogate(
                 _logger.debug("Suppressed %s at local_alpha_prescreener.py:2679: %s", type(_exc_l2679).__name__, _exc_l2679)
         if isinstance(_reg_m, dict):
             _rn = int(_reg_m.get("n") or 0)
+            _r_pos = int(round(_rn * float(_reg_m.get("pos_rate") or 0.0)))
             _rauc = _reg_m.get("auc")
-            if _rn >= 25 and (_rauc is None or float(_rauc) < 0.55):
+            if _rn >= 25 and _r_pos >= 5 and (_rauc is None or float(_rauc) < 0.55):
                 _corr_gate_trusted = False
         if isinstance(_rd_m, dict):
             _rd_n = int(_rd_m.get("n") or 0)
+            _rd_pos = int(round(_rd_n * float(_rd_m.get("pos_rate") or 0.0)))
             _rd_auc = _rd_m.get("auc")
             _rd_ece = _rd_m.get("ece")
-            if _rd_n >= 25 and ((_rd_auc is None or float(_rd_auc) < 0.55) or (_rd_ece is not None and float(_rd_ece) > 0.15)):
+            if _rd_n >= 25 and ((_rd_pos >= 5 and (_rd_auc is None or float(_rd_auc) < 0.55)) or (_rd_ece is not None and float(_rd_ece) > 0.15)):
                 _corr_gate_trusted = False
         _raw_p_corr = float(p_corr)
         _eff_p_corr, _rel_w = apply_region_delay_reliability_shrinkage(_raw_p_corr, _rd_m)

@@ -1257,18 +1257,22 @@ def simulate_multi_alpha(
         return [_carry_afv2_metadata(out, it)]
 
     if not _ensure_authenticated(client, force_refresh=False):
+        _is_bio_standby = bool(getattr(client, "biometrics_required", False)) or (
+            float(getattr(client, "_multi_sim_last_auth_fail_ts", 0.0) or 0.0) > 0.0
+        )
+        _st_auth = "AUTH_STANDBY" if _is_bio_standby else "AUTH_FAILED"
         return [
             _carry_afv2_metadata(
                 {
                     "success": False,
-                    "status": "AUTH_FAILED",
+                    "status": _st_auth,
                     "expression": strip_universe_flag_backfill(str(it.get("expression") or "")),
                     "settings": sanitize_sim_settings(it.get("settings"), dataset_id=str(it.get("dataset_id") or "")),
                     "stage": it.get("stage", "STAGE1"),
                     "dataset_id": it.get("dataset_id", ""),
                     "probe": it.get("probe", ""),
                     "job_id": it.get("job_id", ""),
-                    "error": "BRAIN authentication failed",
+                    "error": "PERSONA_BIOMETRICS_REQUIRED / AUTH_STANDBY" if _st_auth == "AUTH_STANDBY" else "BRAIN authentication failed",
                 },
                 it,
             )

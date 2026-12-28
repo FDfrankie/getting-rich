@@ -101,7 +101,7 @@ class FlushQuotaLimitAndRecoveryTests(unittest.TestCase):
                 )
             finally:
                 conn.close()
-            self.assertEqual(statuses["BAD_IS"], "FAILED_CHECKS")
+            self.assertEqual(statuses["BAD_IS"], "NEEDS_REPAIR")
             self.assertEqual(statuses["GOOD_OK"], "SUBMITTED")
 
     def test_real_regular_submission_quota_keeps_pending_and_breaks(self) -> None:

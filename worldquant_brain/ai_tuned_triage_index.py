@@ -76,7 +76,7 @@ _USA_D0_DEAD_DATASETS: frozenset[str] = frozenset({
 })
 _WINNING_NEUTS: frozenset[str] = frozenset({"CROWDING", "FAST", "REVERSION_AND_MOMENTUM"})
 _WINNING_OPS: frozenset[str] = frozenset({"winsorize", "zscore", "vector_neut", "ts_decay_linear", "hump"})
-_DEFICIT_REGIONS: frozenset[str] = frozenset({"GLB", "ASI", "JPN", "EUR", "IND"})
+_DEFICIT_REGIONS: frozenset[str] = frozenset({"CHN", "DEU", "GLB", "ASI", "JPN", "EUR", "GBR"})
 _POSTING_CAP = 80
 
 _LOOKUP_CACHE_LOCK = threading.Lock()
@@ -791,7 +791,7 @@ def build_ai_tuned_triage_index(
             tier, reason = "C", "C:USA_D0_DEAD_DATASET"
         elif reg_u == "USA" and dly == 0 and ds_id not in _USA_D0_DEAD_DATASETS and p_corr < 0.65:
             tier, reason = "A", "A:EXPERT_USA_D0_GAP"
-        elif reg_u in _DEFICIT_REGIONS and p_corr < 0.55 and (win_score >= 2 or p_pass >= 0.25 or ev_score >= 0.18) and (reg_u not in ("JPN", "GLB") or cand["expression"].count("(") <= 8):
+        elif reg_u in _DEFICIT_REGIONS and p_corr < 0.55 and (p_pass >= 0.08 or ev_score >= 0.12) and (reg_u not in ("JPN", "GLB") or cand["expression"].count("(") <= 8):
             tier, reason = "A", "A:BLUE_OCEAN_GOLD"
         elif p_corr < 0.45 and win_score >= 3 and p_pass >= 0.22:
             tier, reason = "A", "A:WINNING_STRUCTURE_GOLD"
@@ -1238,7 +1238,7 @@ def update_ai_tuned_triage_incremental(
                 tier, reason = "C", "C:FAILED_CORR_FIELD_OVERLAP"
             elif reg_u == "USA" and dly == 0 and ds_id not in _USA_D0_DEAD_DATASETS and p_corr < 0.65:
                 tier, reason = "A", "A:EXPERT_USA_D0_GAP"
-            elif reg_u in _DEFICIT_REGIONS and p_corr < 0.55 and (cand["win_score"] >= 2 or p_pass >= 0.25 or ev_s >= 0.18) and (reg_u not in ("JPN", "GLB") or (cand["expression"].count("(") <= 8)):
+            elif reg_u in _DEFICIT_REGIONS and p_corr < 0.55 and (p_pass >= 0.08 or ev_s >= 0.12) and (reg_u not in ("JPN", "GLB") or (cand["expression"].count("(") <= 8)):
                 tier, reason = "A", "A:BLUE_OCEAN_GOLD"
             else:
                 tier, reason = "B", "B:STANDARD_RESERVE"

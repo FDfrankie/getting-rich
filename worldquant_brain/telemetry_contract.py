@@ -77,7 +77,8 @@ def filter_submit_ready_elites(
             _eff_min_sh = max(_eff_min_sh, float(_thr_sh))
             _eff_min_ft = max(_eff_min_ft, float(_thr_ft))
         except Exception as _tc_exc:
-            _ = _tc_exc
+            import logging as _tc_lg
+            _tc_lg.getLogger(__name__).debug("delay threshold lookup fallback in telemetry_contract: %s", _tc_exc)
         if sh >= _eff_min_sh and ft >= _eff_min_ft:
             elites.append(dict(raw))
 

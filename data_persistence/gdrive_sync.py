@@ -220,6 +220,7 @@ class LocalPersistenceService:
                         )
                     """)
                     ensure_schema_from_ddl(cur.connection, '\n                    CREATE TABLE IF NOT EXISTS account_equity (\n                        id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        total_equity REAL NOT NULL,\n                        balance_usdt REAL NOT NULL,\n                        unrealized_pnl REAL NOT NULL,\n                        timestamp TEXT NOT NULL\n                    )\n                ')
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_account_equity_ts ON account_equity(timestamp)")
             except Exception as e:
                 print(f"[!] LocalPersistenceService 資料庫初始化失敗: {e}")
 

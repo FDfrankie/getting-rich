@@ -1989,6 +1989,7 @@ def run_headless_miner(
         "submit_failed_deleted": 0,
         "refined": 0,
         "failed": 0,
+        "auth_failed": 0,
         "rate_limited_failed": 0,
         "quota_free_sims": 0,
         "tail_padded_sims": 0,
@@ -2360,7 +2361,10 @@ def run_headless_miner(
                 if err_s and not sample_error:
                     sample_error = err_s[:140]
                 _st_u = str(r.get("status") or "").strip().upper()
-                if _is_rate_or_auth_cooldown(err_s) or _st_u in ("RATE_LIMITED", "AUTH_FAILED", "OFFLINE", "AUTH_REQUIRED", "UNAUTHENTICATED"):
+                if _st_u in ("AUTH_FAILED", "AUTH_STANDBY", "AUTH_REQUIRED", "UNAUTHENTICATED") or "BIOMETRICS_PERSONA_REQUIRED" in err_s.upper() or "PERSONA_BIOMETRICS_REQUIRED" in err_s.upper():
+                    stats["auth_failed"] = int(stats.get("auth_failed", 0)) + 1
+                    hit_cooldown = True
+                elif _is_rate_or_auth_cooldown(err_s) or _st_u in ("RATE_LIMITED", "OFFLINE"):
                     stats["rate_limited_failed"] = int(stats.get("rate_limited_failed", 0)) + 1
                     hit_cooldown = True
                 continue
@@ -2609,6 +2613,7 @@ def run_headless_miner(
                         returns=float(r.get("returns") or 0.0),
                         drawdown=float(r.get("drawdown") or 0.0),
                         source="MINER",
+                        failed_checks=_rec_failed_checks,
                     )
                     if _st_res == "CONSULTANT_RESERVE":
                         print(f"[CONSULTANT_RESERVE_SAVED] Alpha {alpha_id} ({r.get('stage')}) Sharpe={sharpe:.2f} Fitness={fitness:.2f} protected for Consultant")

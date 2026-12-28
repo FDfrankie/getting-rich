@@ -430,13 +430,16 @@ def schedule_detached_full_restart(root: Path, *, include_crypto: bool = False, 
         _p419_tag = "P419_CRYPTO_RESTART_FLAG"
         _ = _p419_tag
         if include_crypto:
+            from quant_core.io_utils import atomic_replace_with_retry
             _flag_payload = json.dumps({"requested_at_epoch": time.time(), "source": "schedule_detached_full_restart"})
             for _flag_p in (resolve_local_state_dir() / "crypto_restart_request.flag", Path(root_abs) / "data_persistence" / "crypto_restart_request.flag"):
                 try:
                     _flag_p.parent.mkdir(parents=True, exist_ok=True)
-                    _flag_p.write_text(_flag_payload, encoding="utf-8")
+                    _flag_tmp = _flag_p.with_suffix(f".{os.getpid()}.tmp")
+                    _flag_tmp.write_bytes(_flag_payload.encode("utf-8"))
+                    atomic_replace_with_retry(_flag_tmp, _flag_p)
                 except Exception as _srm_exc:
-                    _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 416, _srm_exc)
+                    _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 437, _srm_exc)
         ps_cmd = (
             "Start-Sleep -Seconds 2; "
             "Get-CimInstance Win32_Process | "
@@ -2161,8 +2164,8 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
             _mv_ioc = _eq_hb.get("maker_vs_ioc_is_bps") if isinstance(_eq_hb, dict) else None
             if isinstance(_mv_ioc, dict) and (float(_mv_ioc.get("maker_mean_is_bps") or 0.0) != 0.0 or float(_mv_ioc.get("ioc_mean_is_bps") or 0.0) != 0.0):
                 _is_bit += f"(M:{_num_or(_mv_ioc.get('maker_mean_is_bps'), 0.0):.1f}/I:{_num_or(_mv_ioc.get('ioc_mean_is_bps'), 0.0):.1f})"
-        except Exception:
-            _is_bit = _is_bit
+        except Exception as _mv_exc:
+            _logger.debug("maker_vs_ioc_is_bps format skipped: %s", _mv_exc)
         _qm_bit = f"｜漏單 {_dt_qm_usdt:+.2f}" if _dt_qm_usdt is not None else ""
         _rc_n = int(_tca.get("rapid_churn_count") or 0)
         _rc_pnl = _num_or(_tca.get("rapid_churn_realized_pnl_usdt"), 0.0)

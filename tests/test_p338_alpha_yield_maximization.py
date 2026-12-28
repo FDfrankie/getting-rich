@@ -127,7 +127,7 @@ def test_ai_tuned_loader_date_ordering_prefers_20261216_over_labs_20261213(tmp_p
     )
     picked = load_ai_tuned_pool_batch(db_path, limit=10, pool_dir=pool_dir)
     assert len(picked) == 1
-    assert picked[0]["settings"]["region"] == "IND"
+    assert picked[0]["settings"]["region"] == "GBR"
 
 
 def test_ingest_results_requeues_multi_sim_timeout_to_pending(tmp_path: Path) -> None:

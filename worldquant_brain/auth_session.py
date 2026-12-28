@@ -835,8 +835,9 @@ class BrainAuthSessionMixin:
                             mask_sensitive_data(r.text[:500] or www_auth[:500]),
                             biometrics_required=is_biometrics,
                         )
+                        _err_prefix = "PERSONA_BIOMETRICS_REQUIRED" if (is_biometrics and r.status_code in {401, 403}) else "AUTH_429"
                         raise AuthDailyLimitError(
-                            f"WorldQuant BRAIN 429/biometrics circuit breaker active until {blocked_until}.",
+                            f"WorldQuant BRAIN {_err_prefix} circuit breaker active until {blocked_until}.",
                             blocked_until_utc=blocked_until,
                             reason="BIOMETRICS_PERSONA_REQUIRED" if (is_biometrics and r.status_code in {401, 403}) else "AUTH_429",
                             biometrics_required=is_biometrics,
