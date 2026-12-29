@@ -1449,17 +1449,18 @@ _TURBO_UNIVERSE_MAP: dict[str, str] = {
 }
 _TURBO_MAX_TRADE_ON: frozenset[str] = frozenset({"ASI", "CHN", "JPN", "HKG", "KOR", "TWN"})
 _TURBO_REGION_ROTATION: tuple[tuple[str, int], ...] = (
+    ("USA", 1),
     ("EUR", 1),
     ("USA", 1),
     ("CHN", 1),
+    ("USA", 1),
+    ("EUR", 1),
     ("IND", 1),
-    ("EUR", 1),
     ("USA", 1),
+    ("ASI", 1),
     ("DEU", 1),
-    ("CHN", 1),
     ("GLB", 1),
     ("JPN", 1),
-    ("ASI", 1),
 )
 _TURBO_RR_STATE: dict[str, int] = {"idx": 0}
 
@@ -1556,7 +1557,8 @@ def pop_triage_turbo_candidates(
                 "FROM ai_tuned_triage "
                 "WHERE tier IN ('A', 'B') AND region = ? AND delay = ? "
                 "  AND expression IS NOT NULL AND trim(expression) != '' "
-                "ORDER BY CASE WHEN tier = 'A' THEN 0 ELSE 1 END, ev_score DESC "
+                "ORDER BY CASE WHEN LENGTH(expression) <= 160 THEN 0 WHEN LENGTH(expression) <= 200 THEN 1 ELSE 2 END, "
+                "CASE WHEN tier = 'A' THEN 0 ELSE 1 END, ev_score DESC "
                 "LIMIT 400",
                 (reg, int(dly)),
             ).fetchall()

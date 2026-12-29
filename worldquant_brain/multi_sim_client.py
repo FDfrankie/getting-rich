@@ -1400,7 +1400,7 @@ def simulate_multi_alpha(
                     _cur_p = float(_cur_p_raw) if _cur_p_raw is not None else 0.0
                 except (TypeError, ValueError):
                     _cur_p = 0.0
-                _stall_grace_sec = 150.0 if len(items) >= 8 else 90.0
+                _stall_grace_sec = 210.0 if len(items) >= 8 else 120.0
                 if (
                     _now_m < _hard_cap
                     and float(max_wait_seconds) >= 30.0

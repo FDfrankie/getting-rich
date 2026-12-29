@@ -1341,7 +1341,8 @@ def _load_submitted_vault_alphas(db_path: Path, *, ttl_sec: float = 0.0) -> list
     now_m = time.monotonic()
     if ttl_sec > 0.0:
         hit = _SUBMITTED_VAULT_CACHE.get(key)
-        if hit is not None and (now_m - hit[0]) < ttl_sec:
+        eff_ttl = max(ttl_sec, 600.0)
+        if hit is not None and (now_m - hit[0]) < eff_ttl:
             return list(hit[1])
     rows: list[dict[str, Any]] = []
     if db_path.exists():
@@ -3296,7 +3297,7 @@ def run_headless_miner(
     except Exception:
         _p246_pacer = None
     _ra_probe_state: dict[str, float] = {"last_ts": 0.0, "idx": 0}
-    _bg_prescreen_state: dict[str, Any] = {"running": False, "last_ts": 0.0}
+    _bg_prescreen_state: dict[str, Any] = {"running": False, "last_ts": time.monotonic()}
     in_flight: list[Future[list[dict[str, Any]]]] = []
     in_flight_modes: dict[Future[list[dict[str, Any]]], str] = {}
     in_flight_started: dict[Future[list[dict[str, Any]]], float] = {}
@@ -3750,6 +3751,7 @@ def run_headless_miner(
         print(_rot_msg, flush=True)
         _logger.info(_rot_msg)
 
+    _dyn_alloc_cache: dict[str, Any] = {"ts": 0.0, "cap": 0, "alloc": {}, "targets": [], "port_budget": 1}
     with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="brain-multisim") as pool:
         try:
             while time.monotonic() < deadline and not auth_blocked:
@@ -4044,7 +4046,8 @@ def run_headless_miner(
                     and not os.getenv("PYTEST_CURRENT_TEST")
                     and get_bool_env("BRAIN_CONTINUOUS_LOCAL_PRESCREEN", default=True)
                     and not _bg_prescreen_state.get("running")
-                    and (time.monotonic() - float(_bg_prescreen_state.get("last_ts", 0.0))) >= max(15.0, float(os.getenv("BRAIN_LOCAL_PRESCREEN_INTERVAL_SEC", "180.0") or "180.0"))
+                    and len(in_flight) < max(2, eff_workers // 2)
+                    and (time.monotonic() - float(_bg_prescreen_state.get("last_ts", 0.0))) >= max(15.0, float(os.getenv("BRAIN_LOCAL_PRESCREEN_INTERVAL_SEC", "1800.0") or "1800.0"))
                 ):
                     _bg_prescreen_state["running"] = True
                     _bg_prescreen_state["last_ts"] = time.monotonic()
@@ -4100,32 +4103,45 @@ def run_headless_miner(
                     _dyn_alloc: dict[str, Any] = {}
                     _explore_targets: list[dict[str, Any]] = []
                     _port_budget = dispatch_cap
-                    if is_consultant_mode():
-                        try:
-                            from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation, load_live_gold_catalog, sanitize_regional_sim_settings
-                            _cat_live = load_live_gold_catalog()
-                            _unavail_live = {str(x).strip().upper() for x in (_cat_live.get("regions_unavailable") or ())}
-                            _live_regs = [
-                                str(x).strip().upper()
-                                for x in (_cat_live.get("regions_accessible") or _cat_live.get("regions_unlocked") or [])
-                                if str(x).strip().upper() not in _unavail_live
-                            ] or ["USA", "JPN", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN", "AMR"]
-                            _submitted_rows = _load_submitted_vault_alphas(Path(vault.db_path), ttl_sec=60.0)
-                            _dyn_alloc = compute_dynamic_slot_allocation(_submitted_rows, unlocked_regions=list(_live_regs), total_slots=max(2, dispatch_cap))
-                            _explore_targets = list(_dyn_alloc.get("exploration_slots") or [])
+                    if is_consultant_mode() and len(in_flight) < dispatch_cap:
+                        _now_da = time.monotonic()
+                        if _dyn_alloc_cache["ts"] > 0.0 and (_now_da - float(_dyn_alloc_cache["ts"])) < 120.0 and int(_dyn_alloc_cache["cap"]) == dispatch_cap:
+                            _dyn_alloc = dict(_dyn_alloc_cache["alloc"])
+                            _explore_targets = list(_dyn_alloc_cache["targets"])
+                            _port_budget = int(_dyn_alloc_cache["port_budget"])
+                        else:
                             try:
-                                from worldquant_brain.consultant_rules import is_cac_2026_active
-                                if is_cac_2026_active() and "CHN" in _live_regs:
-                                    _chn_slots = [t for t in _explore_targets if str(t.get("region") or "").upper() == "CHN"]
-                                    _other_slots = [t for t in _explore_targets if str(t.get("region") or "").upper() != "CHN"]
-                                    if not _chn_slots:
-                                        _chn_slots = [{"region": "CHN", "universe": "TOP2000U", "neutralization": "SUBINDUSTRY", "maxTrade": "ON"}]
-                                    _explore_targets = _chn_slots + _other_slots
-                            except Exception as _cac_exc:
-                                _logger.debug("CAC CHN slot prioritization skipped: %s", _cac_exc)
-                            _port_budget = max(1, int(_dyn_alloc.get("refinement_and_port_slot_count", 1) or 1))
-                        except Exception as _exc:
-                            _logger.debug('Suppressed non-fatal exception: %s', _exc)
+                                from worldquant_brain.consultant_rules import compute_dynamic_slot_allocation, load_live_gold_catalog, sanitize_regional_sim_settings
+                                _cat_live = load_live_gold_catalog()
+                                _unavail_live = {str(x).strip().upper() for x in (_cat_live.get("regions_unavailable") or ())}
+                                _live_regs = [
+                                    str(x).strip().upper()
+                                    for x in (_cat_live.get("regions_accessible") or _cat_live.get("regions_unlocked") or [])
+                                    if str(x).strip().upper() not in _unavail_live
+                                ] or ["USA", "JPN", "GBR", "EUR", "DEU", "ASI", "IND", "GLB", "CHN", "AMR"]
+                                _submitted_rows = _load_submitted_vault_alphas(Path(vault.db_path), ttl_sec=60.0)
+                                _dyn_alloc = compute_dynamic_slot_allocation(_submitted_rows, unlocked_regions=list(_live_regs), total_slots=max(2, dispatch_cap))
+                                _explore_targets = list(_dyn_alloc.get("exploration_slots") or [])
+                                try:
+                                    from worldquant_brain.consultant_rules import is_cac_2026_active
+                                    if is_cac_2026_active() and "CHN" in _live_regs:
+                                        _chn_slots = [t for t in _explore_targets if str(t.get("region") or "").upper() == "CHN"]
+                                        _other_slots = [t for t in _explore_targets if str(t.get("region") or "").upper() != "CHN"]
+                                        if not _chn_slots:
+                                            _chn_slots = [{"region": "CHN", "universe": "TOP2000U", "neutralization": "SUBINDUSTRY", "maxTrade": "ON"}]
+                                        _explore_targets = _chn_slots + _other_slots
+                                except Exception as _cac_exc:
+                                    _logger.debug("CAC CHN slot prioritization skipped: %s", _cac_exc)
+                                _port_budget = max(1, int(_dyn_alloc.get("refinement_and_port_slot_count", 1) or 1))
+                                _dyn_alloc_cache.update({
+                                    "ts": _now_da,
+                                    "cap": dispatch_cap,
+                                    "alloc": dict(_dyn_alloc),
+                                    "targets": list(_explore_targets),
+                                    "port_budget": _port_budget,
+                                })
+                            except Exception as _exc:
+                                _logger.debug('Suppressed non-fatal exception: %s', _exc)
                     _port_dispatched_cycle = 0
                     _empty_dispatch_streak = 0
                     while len(in_flight) < dispatch_cap and time.monotonic() < deadline:
@@ -4524,6 +4540,8 @@ def run_headless_miner(
                                                 if _p249_reg == "GLB":
                                                     _h_lim = min(_h_lim, max(4, min(10, int(os.getenv("BRAIN_GLB_BATCH_SIZE", "8") or "8"))))
                                                 _q_pad_cap = min(_q_pad_cap, _h_lim)
+                                            if _p249_reg in ("ASI", "JPN", "GLB") and str(batch[0].get("source") or "") == "AI_TUNED_TRIAGE_TURBO_P599":
+                                                _q_pad_cap = min(_q_pad_cap, 5)
                                             if len(batch) < _q_pad_cap:
                                                 try:
                                                     _orig_n = len(batch)
@@ -5206,6 +5224,8 @@ def run_headless_miner(
                             if _b0_pad_reg in ("IND", "ASI", "JPN") and (_b0_pad_mode == "FULL" or "RESERVE" in _b0_stage_u or "STAGE2" in _b0_stage_u):
                                 _heavy_cap = max(4, min(8, int(os.getenv("BRAIN_HEAVY_FULL_BATCH_CAP", "6") or "6")))
                                 _pad_cap = min(_pad_cap, _heavy_cap)
+                            if _b0_pad_reg in ("ASI", "JPN", "GLB") and str(batch[0].get("source") or "") == "AI_TUNED_TRIAGE_TURBO_P599":
+                                _pad_cap = min(_pad_cap, 5)
                             if len(batch) < _pad_cap:
                                 try:
                                     _uf_pad_excl = tuple(sorted(set(("KOR", "TWN", "HKG", "DEU", "GBR")) if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() not in ("1", "true", "yes") else {"DEU", "GBR"}))

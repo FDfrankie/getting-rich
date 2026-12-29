@@ -114,7 +114,7 @@ def test_p586_headless_crypto_heartbeat_resolves_local_state_dir():
 def test_p586_brain_timeout_grace_and_heavy_batch_cap():
     mc_src = Path("worldquant_brain/multi_sim_client.py").read_text(encoding="utf-8")
     ms_src = Path("worldquant_brain/miner_service.py").read_text(encoding="utf-8")
-    assert "_stall_grace_sec = 150.0 if len(items) >= 8 else 90.0" in mc_src
+    assert "_stall_grace_sec = 210.0 if len(items) >= 8 else 120.0" in mc_src
     assert "BRAIN_HEAVY_FULL_BATCH_CAP" in ms_src
 
 
