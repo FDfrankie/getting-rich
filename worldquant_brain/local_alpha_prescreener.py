@@ -2661,7 +2661,7 @@ def train_brain_surrogate_models(
         corr_cal["estimator_kind"] = corr_estimator_kind
         if corr_estimator_kind in ("xgb_prior_shift", "xgb_lr_smooth_eb"):
             corr_cal["calibrator_kind"] = "smooth_eb_prior_shift" if corr_estimator_kind == "xgb_lr_smooth_eb" else "causal_prior_shift"
-        elif corr_estimator_kind == "xgb_raw":
+        elif corr_estimator_kind in ("xgb_raw", "xgb_lr_blend_raw"):
             corr_cal["calibrator_kind"] = "none"
         elif corr_calibrator is not None:
             corr_cal["calibrator_kind"] = str(corr_calibrator.get("kind"))
@@ -2967,11 +2967,22 @@ def train_brain_surrogate_models(
                 and _no_reg_ece
                 and _no_reg_brier
             )
+            _prev_wr_raw = _prev_m.get("within_region_corr_auc")
+            _prev_wr = float(_prev_wr_raw) if _prev_wr_raw is not None else None
             _v5_upgrade = (
-                (not _prev_est or _prev_est == "xgb_prior_shift")
-                and corr_estimator_kind in ("xgb_prior_shift", "xgb_lr_smooth_eb")
+                _prev_est in ("", "xgb_prior_shift", "xgb_lr_smooth_eb")
+                and corr_estimator_kind in ("xgb_raw", "xgb_lr_blend_raw")
                 and float(corr_auc) >= _prev_auc - 0.04
-                and (_prev_ece is None or float(corr_ece) <= _prev_ece - 0.003)
+                and float(corr_ece) <= 0.10
+                and (_prev_brier is None or float(corr_brier) <= _prev_brier + 0.015)
+                and (
+                    (_prev_ece is None or float(corr_ece) <= _prev_ece - 0.003)
+                    or (
+                        _prev_wr is not None
+                        and corr_within_auc is not None
+                        and float(corr_within_auc) >= _prev_wr + 0.05
+                    )
+                )
             )
             if ((_prev_ece is None and _prev_brier is None) and float(corr_auc) >= _prev_auc - 0.01) or _v5_upgrade or _fresh_non_regress or ((_imp_ece or _imp_brier) and _no_reg_ece and _no_reg_brier):
                 corr_accept = True
@@ -2979,7 +2990,7 @@ def train_brain_surrogate_models(
                 corr_accept = False
 
     _use_pass_new = pass_accept or (not _prev_art.get("pass_model"))
-    _use_corr_new = corr_accept or (not _prev_art.get("corr_model"))
+    _use_corr_new = corr_accept
     _save_any = bool(pass_accept or corr_accept)
     if _save_any and (_use_pass_new or _use_corr_new):
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -3002,7 +3013,7 @@ def train_brain_surrogate_models(
         _eff_corr_brier = corr_brier if _use_corr_new else _prev_art.get("corr_brier", _prev_m.get("corr_brier"))
         _eff_corr_ece = corr_ece if _use_corr_new else _prev_art.get("corr_ece", _prev_m.get("corr_ece"))
         _eff_corr_cal = corr_cal if _use_corr_new else (_prev_art.get("corr_calibration") or _prev_m.get("corr_calibration") or corr_cal)
-        _eff_corr_thr = corr_cal["recommended_corr_threshold"] if _use_corr_new else (_prev_art.get("recommended_corr_threshold") or _prev_m.get("recommended_corr_threshold") or corr_cal["recommended_corr_threshold"])
+        _eff_corr_thr = corr_cal["recommended_corr_threshold"] if _use_corr_new else (_prev_art.get("recommended_corr_threshold") or _prev_m.get("recommended_corr_threshold"))
         _eff_corr_reg_m = corr_reg_metrics if _use_corr_new else (_prev_art.get("corr_regional_metrics") or (_prev_m.get("regional_metrics") or {}).get("corr") or corr_reg_metrics)
         _eff_corr_rd_m = corr_rd_metrics if _use_corr_new else (_prev_art.get("corr_region_delay_metrics") or _prev_m.get("regional_delay_metrics") or corr_rd_metrics)
         _eff_oof_c_auc = oof_corr_auc if _use_corr_new else float(_prev_art.get("oof_corr_auc") or _prev_m.get("oof_corr_auc") or 0.0)

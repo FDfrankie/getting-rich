@@ -287,7 +287,96 @@
         "strategy": "stat_arb",
         "reason": "LIVE_BLEEDING_NON_WHITELIST_DISABLED_P497"
       }
-    ]
+    ],
+    "p604_bnb_ablation_7534b_2x_fee": {
+      "decision": "KEEP_CORE5_TESTNET_LIVE_FALSE",
+      "reason": "CORE5 leads Sharpe/Sortino across FULL/180D/90D/60D; CORE4 lowers FULL PBO (0.2286 vs 0.3857) and MaxDD (15.72% vs 17.06%) but worsens 365D PBO (0.6571 vs 0.5714) and lags 180D/90D/60D; CORE5_BNB_HALF is middle ground (180D PBO 0.4286, FULL PBO 0.2857 > 0.25). Neither strictly dominates across all OOS + PBO gates.",
+      "params": {
+        "execution_mode": "CONTINUOUS_REBALANCE_MAKER",
+        "deadband": 0.05,
+        "emergency_atr_mult": 4.5,
+        "target_ann_vol": 0.25,
+        "lookback_bars": 240,
+        "vol_window_bars": 90,
+        "fee_multiplier": 2.0,
+        "aligned_days": 1256,
+        "grid": "4x3_cscv_8blocks"
+      },
+      "causal_exp_inv_vol": {
+        "CORE5": {
+          "weights": {"BTCUSDT": 0.1968, "ETHUSDT": 0.1938, "BNBUSDT": 0.2091, "LINKUSDT": 0.1889, "SUIUSDT": 0.2113},
+          "full_net_pct": 149.708,
+          "full_sharpe": 1.645,
+          "full_sortino": 2.612,
+          "full_max_dd_pct": 17.064,
+          "full_calmar": 1.785,
+          "turnover": 204.6869,
+          "ret_365d_pct": 37.854,
+          "sharpe_365d": 1.748,
+          "ret_180d_pct": 25.372,
+          "sharpe_180d": 2.414,
+          "ret_90d_pct": 12.13,
+          "sharpe_90d": 2.328,
+          "ret_60d_pct": 16.037,
+          "sharpe_60d": 4.111,
+          "pbo_full": 0.3857,
+          "pbo_365d": 0.5714,
+          "pbo_180d": 0.5571
+        },
+        "CORE4": {
+          "weights": {"BTCUSDT": 0.2489, "ETHUSDT": 0.2451, "LINKUSDT": 0.2387, "SUIUSDT": 0.2673},
+          "full_net_pct": 151.406,
+          "full_sharpe": 1.595,
+          "full_sortino": 2.512,
+          "full_max_dd_pct": 15.717,
+          "full_calmar": 1.955,
+          "turnover": 183.2177,
+          "ret_365d_pct": 39.744,
+          "sharpe_365d": 1.785,
+          "ret_180d_pct": 24.227,
+          "sharpe_180d": 2.356,
+          "ret_90d_pct": 10.898,
+          "sharpe_90d": 2.213,
+          "ret_60d_pct": 15.218,
+          "sharpe_60d": 4.062,
+          "pbo_full": 0.2286,
+          "pbo_365d": 0.6571,
+          "pbo_180d": 0.5429
+        },
+        "CORE5_BNB_HALF": {
+          "weights": {"BTCUSDT": 0.2198, "ETHUSDT": 0.2164, "BNBUSDT": 0.1168, "LINKUSDT": 0.2109, "SUIUSDT": 0.236},
+          "full_net_pct": 150.673,
+          "full_sharpe": 1.635,
+          "full_sortino": 2.582,
+          "full_max_dd_pct": 16.357,
+          "full_calmar": 1.871,
+          "turnover": 195.2099,
+          "ret_365d_pct": 38.72,
+          "sharpe_365d": 1.775,
+          "ret_180d_pct": 24.873,
+          "sharpe_180d": 2.398,
+          "ret_90d_pct": 11.586,
+          "sharpe_90d": 2.285,
+          "ret_60d_pct": 15.674,
+          "sharpe_60d": 4.094,
+          "pbo_full": 0.2857,
+          "pbo_365d": 0.6,
+          "pbo_180d": 0.4286
+        }
+      },
+      "fixed_full_inv_vol_pbo_full": {
+        "CORE5": 0.3429,
+        "CORE4": 0.2286,
+        "CORE5_BNB_HALF": 0.2857
+      },
+      "single_asset_pbo_12grid": {
+        "BTCUSDT": 0.6143,
+        "ETHUSDT": 0.3,
+        "BNBUSDT": 0.7429,
+        "LINKUSDT": 0.4571,
+        "SUIUSDT": 0.2714
+      }
+    }
   },
   "note": "P488: Demoted SOLUSDT_15m_fib_condprob_15m (failed 3500/5000 bars, n_trades=47<60, 2x fee -6.48%). Retained XRPUSDT_4h_vol_squeeze_funding_4h (passed all windows, n_trades=198, 2x fee +14.25%). Added research benchmark BASKET9_1d_vt_tsmom_60 (48.12% at 2x fee) in Risk-Parity only.",
   "demoted_profiles": [

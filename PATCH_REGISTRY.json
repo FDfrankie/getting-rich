@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-29T18:26:43.830337+00:00",
-  "head_applied_patch": "P603",
-  "next_patch_id": 604,
+  "updated_at_utc": "2026-12-29T19:17:09.475802+00:00",
+  "head_applied_patch": "P604",
+  "next_patch_id": 605,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -512,9 +512,20 @@
     "P600",
     "P601",
     "P602",
-    "P603"
+    "P603",
+    {
+      "patch_id": "P604",
+      "applied_at_utc": "2026-12-29T19:17:09.475802+00:00",
+      "summary": "CorrModel _v5_upgrade leak-free migration (xgb_raw live, within_region_corr_auc 0.5509->0.6623, corr_ece=0.0589), fixed continuous_feedback_engine build_osmosis_allocation_plan call (EUR_D1 active=10/ic_clean=8/gap_raw=0/gap_ic_clean=2), enqueued 10/10 lint+guard-passing minimal-perturbation rescues for 3qPV123Q & e7GQQ1Vz, confirmed RRz665zn REGULAR quota wait, recorded CORE5 vs CORE4 vs CORE5_BNB_HALF 2x-fee+CSCV PBO ablation (KEEP CORE5 Testnet, live=false), audited 3 legacy scripts (all actively referenced -> kept).",
+      "files": [
+        "worldquant_brain/local_alpha_prescreener.py",
+        "quant_core/continuous_feedback_engine.py",
+        "data_persistence/approved_crypto_profiles.json",
+        "tests/test_p604_corrmodel_upgrade_and_rescue.py"
+      ]
+    }
   ],
-  "latest_patch_id": "P603",
+  "latest_patch_id": "P604",
   "last_updated": "2026-12-29T18:26:43Z",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",

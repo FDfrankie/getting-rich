@@ -847,18 +847,78 @@ def run_continuous_feedback_cycle(
                 payload["brain"]["ast_genetic_evolution"] = {"ok": False, "error": str(_gen_exc)}
             if not dry_run:
                 try:
+                    import sqlite3 as _sq_osm
                     from worldquant_brain.osmosis_and_superalpha_optimizer import build_osmosis_allocation_plan
-                    _osm_plan = build_osmosis_allocation_plan(
-                        vault_db_path=st_dir / "alpha_vault.db",
-                        output_path=root / "data_persistence" / "osmosis_allocation_plan.json",
-                    )
-                    if isinstance(_osm_plan, Mapping):
-                        payload["brain"]["osmosis_plan"] = {
-                            "ok": bool(_osm_plan.get("ok")),
-                            "eligible_scope_count": int(_osm_plan.get("eligible_scope_count") or 0),
-                            "shortfall_scopes": int(_osm_plan.get("shortfall_scopes") or 0),
-                            "eur_d1_status": str(((_osm_plan.get("scopes") or {}).get("EUR_D1") or {}).get("status") or ""),
-                        }
+                    _osm_out_p = root / "data_persistence" / "osmosis_allocation_plan.json"
+                    _prev_ic_map: dict[str, float] = {}
+                    if _osm_out_p.is_file():
+                        try:
+                            _prev_osm = json.loads(_osm_out_p.read_text(encoding="utf-8"))
+                            for _sv in ((_prev_osm.get("scopes") or {}).values() if isinstance(_prev_osm, Mapping) else ()):
+                                if not isinstance(_sv, Mapping):
+                                    continue
+                                for _lst_k in ("excluded_ic60", "allocations"):
+                                    for _ent in (_sv.get(_lst_k) or ()):
+                                        if isinstance(_ent, Mapping) and _ent.get("alpha_id") and _ent.get("ic_sharpe") is not None:
+                                            _prev_ic_map[str(_ent["alpha_id"])] = float(_ent["ic_sharpe"])
+                        except Exception:
+                            _prev_ic_map = {}
+                    _osm_alphas: list[dict[str, Any]] = []
+                    _osm_pnl: dict[str, list[float]] = {}
+                    _v_db_osm = st_dir / "alpha_vault.db"
+                    if _v_db_osm.is_file():
+                        _conn_osm = _sq_osm.connect(f"file:{_v_db_osm}?mode=ro", uri=True, timeout=10.0)
+                        try:
+                            _rows_osm = _conn_osm.execute(
+                                "SELECT c.alpha_id, c.region, c.delay, c.pnl_diffs_json, q.sharpe, q.fitness, q.turnover "
+                                "FROM active_alpha_pnl_cache c "
+                                "LEFT JOIN qualified_alpha_archive q ON c.alpha_id = q.alpha_id"
+                            ).fetchall()
+                            for _aid, _reg, _dly, _pnl_j, _sh, _fit, _to in _rows_osm:
+                                _aid_s = str(_aid or "").strip()
+                                if not _aid_s:
+                                    continue
+                                _row_d: dict[str, Any] = {
+                                    "alpha_id": _aid_s,
+                                    "region": str(_reg or "").strip().upper(),
+                                    "delay": int(_dly) if _dly is not None else 1,
+                                    "sharpe": float(_sh or 0.0),
+                                    "fitness": float(_fit or 0.0),
+                                    "turnover": float(_to or 0.0),
+                                }
+                                if _aid_s in _prev_ic_map:
+                                    _row_d["ic_sharpe"] = _prev_ic_map[_aid_s]
+                                _osm_alphas.append(_row_d)
+                                if _pnl_j:
+                                    try:
+                                        _arr_p = json.loads(_pnl_j)
+                                        if isinstance(_arr_p, list):
+                                            _osm_pnl[_aid_s] = [float(x) for x in _arr_p]
+                                    except Exception:
+                                        continue
+                        finally:
+                            _conn_osm.close()
+                    if _osm_alphas:
+                        _osm_plan = build_osmosis_allocation_plan(
+                            _osm_alphas,
+                            pnl_cache=_osm_pnl or None,
+                            output_path=_osm_out_p,
+                        )
+                        if isinstance(_osm_plan, Mapping):
+                            _eur_sv = ((_osm_plan.get("scopes") or {}).get("EUR_D1") or {})
+                            payload["brain"]["osmosis_plan"] = {
+                                "ok": bool(_osm_plan.get("ok")),
+                                "active_total": len(_osm_alphas),
+                                "eligible_scope_count": int(_osm_plan.get("eligible_scope_count") or 0),
+                                "shortfall_scopes": int(_osm_plan.get("shortfall_scopes") or 0),
+                                "eur_d1_status": str(_eur_sv.get("status") or ""),
+                                "eur_d1_active_count": int(_eur_sv.get("active_count") or 0),
+                                "eur_d1_ic_clean_count": int(_eur_sv.get("ic_clean_count") or 0),
+                                "eur_d1_gap_raw": int(_eur_sv.get("gap_raw") or 0),
+                                "eur_d1_gap_ic_clean": int(_eur_sv.get("gap_ic_clean") or 0),
+                            }
+                    else:
+                        payload["brain"]["osmosis_plan"] = {"ok": False, "error": "EMPTY_ACTIVE_ALPHA_PNL_CACHE"}
                 except Exception as _osm_exc:
                     payload["brain"]["osmosis_plan"] = {"ok": False, "error": str(_osm_exc)}
             try:
