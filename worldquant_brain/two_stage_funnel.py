@@ -926,8 +926,17 @@ def classify_verdict(
             eff_max_turnover = min(eff_max_turnover, 0.40 if reg == "IND" else 0.30)
         cons_min_sharpe = max(cons_min_sharpe, 1.58)
 
-    eff_min_sharpe = (3.49 if reg == "CHN" else 2.69) if delay == 0 else cons_min_sharpe
-    eff_min_fitness = 1.50 if delay == 0 else float(min_fitness)
+    eff_min_sharpe = cons_min_sharpe
+    eff_min_fitness = float(min_fitness)
+    if is_cons or delay == 0:
+        try:
+            from worldquant_brain.consultant_rules import get_delay_submission_thresholds as _tsf_get_thr
+            _thr_sh, _thr_fit = _tsf_get_thr(reg, delay)
+            eff_min_sharpe = float(_thr_sh)
+            eff_min_fitness = float(_thr_fit)
+        except Exception:
+            eff_min_sharpe = (3.49 if reg == "CHN" else 2.69) if delay == 0 else cons_min_sharpe
+            eff_min_fitness = 1.50 if delay == 0 else float(min_fitness)
     eff_nm_sharpe = max(float(near_miss_sharpe), 1.80) if delay == 0 else float(near_miss_sharpe)
 
     sh = float(sharpe)
@@ -981,6 +990,9 @@ def classify_verdict(
                 margin=norm_margin,
                 region=reg,
                 delay=delay,
+                self_correlation=result.get("self_correlation"),
+                prod_correlation=result.get("prod_correlation"),
+                power_pool_correlation=result.get("power_pool_correlation"),
             )
         except Exception:
             _pp_trk = {}

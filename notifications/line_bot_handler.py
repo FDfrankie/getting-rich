@@ -2235,14 +2235,27 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     _tca = crypto_st.get("tca") if isinstance(crypto_st, dict) else {}
     if isinstance(_tca, dict) and _tca.get("ok"):
         _hb_is_bps = None
+        _hb_fills_n = 0
         _dt_qm_usdt = None
+        _cum_is_bps = None
         try:
             _hb_snap = _load_status_snapshot(root, state_dir, "crypto_bot_heartbeat.json")
             _eq_hb = _hb_snap.get("execution_quality") if isinstance(_hb_snap, dict) else {}
-            if isinstance(_eq_hb, dict) and _eq_hb.get("mean_is_bps") is not None:
-                _hb_is_bps = _num_or(_eq_hb.get("mean_is_bps"), 0.0)
+            if isinstance(_eq_hb, dict):
+                _hb_fills_n = int(_eq_hb.get("maker_fills") or 0) + int(_eq_hb.get("taker_fills") or 0) + int(_eq_hb.get("ioc_fills") or 0)
+                if _eq_hb.get("mean_is_bps") is not None:
+                    _hb_is_bps = _num_or(_eq_hb.get("mean_is_bps"), 0.0)
         except Exception:
             _hb_is_bps = None
+        if _hb_fills_n == 0:
+            try:
+                _ed_snap = _load_status_snapshot(root, state_dir, "execution_drift_report.json")
+                if isinstance(_ed_snap, dict):
+                    _ed_val = _ed_snap.get("mean_is_bps") if _ed_snap.get("mean_is_bps") is not None else (_ed_snap.get("summary") or {}).get("mean_is_bps")
+                    if _ed_val is not None:
+                        _cum_is_bps = _num_or(_ed_val, 0.0)
+            except Exception as _ed_exc:
+                _logger.debug("execution_drift_report IS fallback skipped: %s", _ed_exc)
         try:
             _dt_snap = _load_status_snapshot(root, state_dir, "crypto_digital_twin_report.json")
             _dt_fdc = _dt_snap.get("five_drift_components") if isinstance(_dt_snap, dict) else {}
@@ -2251,10 +2264,15 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
                 _dt_qm_usdt = _num_or(_dt_qm.get("usdt"), 0.0)
         except Exception:
             _dt_qm_usdt = None
-        _is_bit = f"｜IS {_hb_is_bps:.2f}bps" if _hb_is_bps is not None else ""
+        if _hb_fills_n > 0 and _hb_is_bps is not None:
+            _is_bit = f"｜IS {_hb_is_bps:.2f}bps"
+        elif _cum_is_bps is not None:
+            _is_bit = f"｜IS(累計) {_cum_is_bps:.2f}bps"
+        else:
+            _is_bit = "｜IS(本輪0筆)"
         try:
             _mv_ioc = _eq_hb.get("maker_vs_ioc_is_bps") if isinstance(_eq_hb, dict) else None
-            if isinstance(_mv_ioc, dict) and (float(_mv_ioc.get("maker_mean_is_bps") or 0.0) != 0.0 or float(_mv_ioc.get("ioc_mean_is_bps") or 0.0) != 0.0):
+            if _hb_fills_n > 0 and isinstance(_mv_ioc, dict) and (float(_mv_ioc.get("maker_mean_is_bps") or 0.0) != 0.0 or float(_mv_ioc.get("ioc_mean_is_bps") or 0.0) != 0.0):
                 _is_bit += f"(M:{_num_or(_mv_ioc.get('maker_mean_is_bps'), 0.0):.1f}/I:{_num_or(_mv_ioc.get('ioc_mean_is_bps'), 0.0):.1f})"
         except Exception as _mv_exc:
             _logger.debug("maker_vs_ioc_is_bps format skipped: %s", _mv_exc)

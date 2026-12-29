@@ -586,9 +586,10 @@ class TelemetryReaderMixin:
 
     def get_gold_consultant_war_room(self) -> dict[str, Any]:
         now_m = time.monotonic()
-        cache = getattr(self, "_war_room_cache", None)
-        if isinstance(cache, tuple) and len(cache) == 2 and (now_m - cache[0]) < 15.0:
-            return cache[1]
+        with self._TELEMETRY_CACHE_LOCK:
+            cache = getattr(self, "_war_room_cache", None)
+            if isinstance(cache, tuple) and len(cache) == 2 and (now_m - cache[0]) < 15.0:
+                return cache[1]
 
         root = Path(__file__).resolve().parent.parent
         dp = root / "data_persistence"
@@ -837,7 +838,7 @@ class TelemetryReaderMixin:
             },
         }
         with self._TELEMETRY_CACHE_LOCK:
-            self._war_room_cache = (now_m, payload)
+            self._war_room_cache = (time.monotonic(), payload)
         return payload
 
     def get_srm_system_health(self, *, cache_ttl_sec: float = 8.0) -> dict[str, Any]:
@@ -1659,10 +1660,10 @@ class TelemetryReaderMixin:
                     "last_rebalance_action": str(_sr.get("last_rebalance_action") or ""),
                     "emergency_stop_pct": _sr.get("emergency_stop_pct"),
                 })
-        _pnl_st_path = dp / "crypto_pnl_status.json"
-        _pnl_st_raw = self._read_json_file_safe(_pnl_st_path) if _pnl_st_path.is_file() else {}
-        _hb_raw = self._read_json_file_safe(dp / "crypto_bot_heartbeat.json")
+        _pnl_st_raw = pnl_st if isinstance(pnl_st, dict) else {}
+        _hb_raw = hb_raw if isinstance(hb_raw, dict) else {}
         _lat_bd = _hb_raw.get("latency_breakdown_ms") if isinstance(_hb_raw.get("latency_breakdown_ms"), dict) else {}
+        _eq_raw = _hb_raw.get("execution_quality") if isinstance(_hb_raw.get("execution_quality"), dict) else {}
         payload_out = {
             "success": True,
             "live_order_entry_approved": bool(approved.get("live_order_entry_approved", False)),
@@ -1676,7 +1677,7 @@ class TelemetryReaderMixin:
             "fetch_ms": _lat_bd.get("fetch_ms", _hb_raw.get("fetch_ms")),
             "compute_ms": _lat_bd.get("compute_ms", _hb_raw.get("compute_ms")),
             "exec_ms": _lat_bd.get("exec_ms", _hb_raw.get("exec_ms")),
-            "ioc_fills": _hb_raw.get("ioc_fills"),
+            "ioc_fills": _eq_raw.get("ioc_fills", _hb_raw.get("ioc_fills")),
             "continuous_rebalance": cont_reb,
             "orphan_positions": {
                 "orphan_count": len(orphan_syms),

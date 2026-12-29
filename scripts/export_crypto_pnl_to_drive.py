@@ -1406,26 +1406,55 @@ def export_crypto_pnl_to_drive(
         if not _p596_db.is_file():
             _p596_db = _resolve_data_dir() / "system_state.db"
         if _p596_db.is_file():
-            _p596_sql_ts = _p596_since.replace("T", " ").replace("Z", "")[:19]
+            def _parse_utc_dt_596(raw_ts: Any) -> datetime | None:
+                s = str(raw_ts or "").strip()
+                if not s:
+                    return None
+                s_norm = s.replace("Z", "+00:00").replace(" ", "T", 1)
+                try:
+                    dt_v = datetime.fromisoformat(s_norm)
+                    if dt_v.tzinfo is None:
+                        dt_v = dt_v.replace(tzinfo=timezone.utc)
+                    return dt_v.astimezone(timezone.utc)
+                except ValueError:
+                    return None
+            _p596_since_dt = _parse_utc_dt_596(_p596_since) or datetime(2026, 12, 28, 13, 0, tzinfo=timezone.utc)
             _c596 = sqlite3.connect(f"file:{_p596_db.as_posix()}?mode=ro", uri=True, timeout=3.0)
             try:
-                _cl596 = _c596.execute(
-                    "SELECT pnl FROM trade_logs WHERE UPPER(action) = 'CLOSE' AND timestamp >= ?",
-                    (_p596_sql_ts,),
-                ).fetchall()
+                _cl596 = [
+                    r for r in _c596.execute(
+                        "SELECT timestamp, pnl FROM trade_logs WHERE UPPER(action) = 'CLOSE'"
+                    ).fetchall()
+                    if (_parse_utc_dt_596(r[0]) or datetime.min.replace(tzinfo=timezone.utc)) >= _p596_since_dt
+                ]
                 _n596 = len(_cl596)
-                _w596 = sum(1 for r in _cl596 if float(r[0] or 0.0) > 0.0)
-                _rpnl596 = round(sum(float(r[0] or 0.0) for r in _cl596), 4)
+                _w596 = sum(1 for r in _cl596 if float(r[1] or 0.0) > 0.0)
+                _rpnl596 = round(sum(float(r[1] or 0.0) for r in _cl596), 4)
                 _mk596, _tk596 = 0, 0
                 if _c596.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='orders'").fetchone():
                     _o_cols = {str(r[1]).lower() for r in _c596.execute("PRAGMA table_info(orders)").fetchall()}
                     if "timestamp" in _o_cols and "order_type" in _o_cols:
-                        for _ot, _os in _c596.execute(
-                            "SELECT UPPER(COALESCE(order_type,'')), UPPER(COALESCE(status,'')) FROM orders WHERE timestamp >= ?",
-                            (_p596_sql_ts,),
-                        ).fetchall():
+                        _extra_sel = []
+                        for _ec in ("time_in_force", "client_order_id", "tag", "client_tag"):
+                            _extra_sel.append(f"COALESCE({_ec},'')" if _ec in _o_cols else "''")
+                        _o_sql = (
+                            "SELECT timestamp, UPPER(COALESCE(order_type,'')), UPPER(COALESCE(status,'')), "
+                            + ", ".join(_extra_sel)
+                            + " FROM orders"
+                        )
+                        for _ots, _ot, _os, _otif, _ocid, _otag, _octag in _c596.execute(_o_sql).fetchall():
+                            _odt = _parse_utc_dt_596(_ots)
+                            if _odt is None or _odt < _p596_since_dt:
+                                continue
                             if _os in ("FILLED", "CLOSED", "PARTIALLY_FILLED"):
-                                if "LIMIT" in _ot:
+                                _is_ioc_ord = (
+                                    "IOC" in str(_otif or "").upper()
+                                    or "IOC" in str(_ot or "").upper()
+                                    or "ioc" in str(_ocid or "").lower()
+                                    or "ioc" in str(_otag or "").lower()
+                                    or "ioc" in str(_octag or "").lower()
+                                )
+                                if "LIMIT" in _ot and (not _is_ioc_ord):
                                     _mk596 += 1
                                 else:
                                     _tk596 += 1

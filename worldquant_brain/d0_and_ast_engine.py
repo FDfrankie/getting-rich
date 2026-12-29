@@ -1063,7 +1063,7 @@ class SQLiteEVPriorityQueue:
     ) -> List[Dict[str, Any]]:
         n_slots = max(1, int(n_slots))
         max_per_region = max(1, int(max_per_region))
-        scan_limit = max(n_slots * 20, 600)
+        scan_limit = max(n_slots * 20, 2000)
         excl_set = {str(x).strip().upper() for x in (exclude_regions or ()) if str(x).strip()}
         if excl_set:
             placeholders = ",".join("?" for _ in excl_set)
@@ -1073,10 +1073,7 @@ class SQLiteEVPriorityQueue:
                        corr_risk_prob, estimated_sec, source, skeleton_hash, payload_json
                 FROM ev_priority_queue
                 WHERE status = 'PENDING'
-                  AND (
-                      UPPER(COALESCE(region, 'USA')) NOT IN ({placeholders})
-                      OR (UPPER(COALESCE(region, '')) = 'USA' AND COALESCE(delay, 1) = 0)
-                  )
+                  AND UPPER(COALESCE(region, 'USA')) NOT IN ({placeholders})
                 ORDER BY ev_per_sec DESC
                 LIMIT ?
             """
@@ -1152,11 +1149,11 @@ class SQLiteEVPriorityQueue:
                 elif b_reg in ("JPN", "ASI", "EUR", "IND", "GBR"):
                     eff_slots = min(eff_slots, heavy_cap)
                 top_slice = b_items[:eff_slots]
-                total_ev = sum(max(0.01, float(item[0]["ev_per_sec"] or 0.01)) for item in top_slice)
+                mean_ev = sum(max(0.01, float(item[0]["ev_per_sec"] or 0.01)) for item in top_slice) / max(1, len(top_slice))
                 if b_reg == "USA" and b_dly == 0:
-                    total_ev *= 1.15
-                if total_ev > best_score:
-                    best_score = total_ev
+                    mean_ev *= 1.15
+                if mean_ev > best_score:
+                    best_score = mean_ev
                     best_key = b_key
                     best_cap = eff_slots
 

@@ -766,12 +766,20 @@ def post_recipes_to_ingest(
                 parsed["spool_remaining"] = rp["remaining"]
             return parsed
         except urllib.error.HTTPError as exc:
+            http_code = int(getattr(exc, "code", 0) or 0)
             err_txt = ""
             try:
                 err_txt = exc.read().decode("utf-8", errors="replace")[:300]
             except Exception as _srm_exc:
                 _logger.debug("Suppressed %s at labs_ocr_bridge.py:%d: %s", type(_srm_exc).__name__, 466, _srm_exc)
-            return {"ok": False, "status_code": int(getattr(exc, "code", 0)), "error": err_txt or str(exc)}
+            if http_code in (408, 429) or http_code >= 500:
+                last_exc = RuntimeError(f"HTTP {http_code}: {err_txt or exc}")
+                if attempt < max_retries:
+                    delay = min(2.0, float(backoff_sec) * (2 ** attempt))
+                    if delay > 0:
+                        time.sleep(delay)
+                continue
+            return {"ok": False, "status_code": http_code, "error": err_txt or str(exc)}
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last_exc = exc
             if attempt < max_retries:

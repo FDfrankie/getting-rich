@@ -269,14 +269,18 @@
         "strategy": "vol_target_tsmom_4h",
         "net_2x_pct": 110.34,
         "pbo": 0.3571,
-        "reason": "CSCV_PBO_ABOVE_0.25"
+        "reason": "CSCV_PBO_ABOVE_0.25",
+        "p603_reconciled": "TESTNET_CORE5_DIVERSIFIER_ONLY_7534B_PBO_0.6571_LIVE_FALSE",
+        "p603_cscv_pbo_7534b": 0.6571
       },
       {
         "symbol": "BTCUSDT",
         "strategy": "vol_target_tsmom_4h",
         "net_2x_pct": 48.32,
         "pbo": 0.4571,
-        "reason": "CSCV_PBO_ABOVE_0.25"
+        "reason": "CSCV_PBO_ABOVE_0.25",
+        "p603_reconciled": "PASS_7534B_CSCV_PBO_0.1857_TESTNET_CORE5_LIVE_STILL_FALSE",
+        "p603_cscv_pbo_7534b": 0.1857
       },
       {
         "symbol": "CrossSectionalStatArbRunner",
@@ -393,7 +397,56 @@
           "sharpe": 3.48,
           "net_pct": 15.4
         }
-      }
+      },
+      "execution_mode": "CONTINUOUS_REBALANCE_MAKER",
+      "target_ann_vol": 0.25,
+      "max_leverage_scale": 1.0,
+      "lookback_bars": 240,
+      "vol_window_bars": 90,
+      "emergency_atr_mult": 4.5,
+      "deadband": 0.05,
+      "p603_metrics_2x_fee_cscv": {
+        "fee_model": "2x_fee_continuous_rebalance",
+        "full_7534b": {
+          "net_pct": 128.678,
+          "sharpe": 1.161,
+          "max_dd_pct": 24.636,
+          "folds_pos": 4,
+          "cscv_pbo_12grid_8blk": 0.6571
+        },
+        "full_4400b": {
+          "net_pct": 85.878,
+          "sharpe": 1.429,
+          "max_dd_pct": 15.949,
+          "folds_pos": 3,
+          "cscv_pbo_12grid_8blk": 0.7143
+        },
+        "w3500b": {
+          "net_pct": 78.301,
+          "sharpe": 1.628,
+          "max_dd_pct": 15.949,
+          "folds_pos": 3
+        },
+        "w2000b": {
+          "net_pct": 25.826,
+          "sharpe": 1.18,
+          "max_dd_pct": 11.574,
+          "folds_pos": 3
+        },
+        "rec_1000b": {
+          "net_pct": 21.182,
+          "sharpe": 1.945,
+          "max_dd_pct": 11.574,
+          "folds_pos": 3
+        },
+        "rec_400b": {
+          "net_pct": 7.734,
+          "sharpe": 2.293,
+          "max_dd_pct": 2.859,
+          "folds_pos": 1
+        }
+      },
+      "note": "P603: Restored CONTINUOUS_REBALANCE_MAKER params to eliminate blank-mode 1.5% stop fallback. Positive all 6 windows @2x fee; Testnet-only (CSCV PBO=0.6571 on 7534b 12-grid)."
     },
     {
       "symbol": "BTCUSDT",
@@ -418,7 +471,56 @@
           "sharpe": 1.72,
           "net_pct": 5.5
         }
-      }
+      },
+      "execution_mode": "CONTINUOUS_REBALANCE_MAKER",
+      "target_ann_vol": 0.25,
+      "max_leverage_scale": 1.0,
+      "lookback_bars": 240,
+      "vol_window_bars": 90,
+      "emergency_atr_mult": 4.5,
+      "deadband": 0.05,
+      "p603_metrics_2x_fee_cscv": {
+        "fee_model": "2x_fee_continuous_rebalance",
+        "full_7534b": {
+          "net_pct": 109.836,
+          "sharpe": 1.054,
+          "max_dd_pct": 25.804,
+          "folds_pos": 4,
+          "cscv_pbo_12grid_8blk": 0.1857
+        },
+        "full_4400b": {
+          "net_pct": 52.177,
+          "sharpe": 1.024,
+          "max_dd_pct": 15.482,
+          "folds_pos": 4,
+          "cscv_pbo_12grid_8blk": 0.4
+        },
+        "w3500b": {
+          "net_pct": 42.557,
+          "sharpe": 1.092,
+          "max_dd_pct": 15.482,
+          "folds_pos": 4
+        },
+        "w2000b": {
+          "net_pct": 36.804,
+          "sharpe": 1.721,
+          "max_dd_pct": 11.159,
+          "folds_pos": 3
+        },
+        "rec_1000b": {
+          "net_pct": 24.756,
+          "sharpe": 2.39,
+          "max_dd_pct": 8.151,
+          "folds_pos": 4
+        },
+        "rec_400b": {
+          "net_pct": 7.096,
+          "sharpe": 2.318,
+          "max_dd_pct": 3.82,
+          "folds_pos": 1
+        }
+      },
+      "note": "P603: Restored CONTINUOUS_REBALANCE_MAKER params to eliminate blank-mode 1.5% stop fallback. Positive all 6 windows @2x fee; passes CSCV PBO=0.1857 (<0.25) on 7534b 12-grid."
     }
   ],
   "p595_research_conclusions": {

@@ -25,7 +25,7 @@ DEFAULT_SYMBOL_TIMEFRAMES: dict[str, str] = {
     "ETH/USDT": "4h",
     "XRP/USDT": "4h",
 }
-TREND_SLEEVE_SYMBOLS: tuple[str, ...] = ("ETH/USDT", "SUI/USDT", "LINK/USDT")
+TREND_SLEEVE_SYMBOLS: tuple[str, ...] = ("ETH/USDT", "BNB/USDT", "LINK/USDT", "SUI/USDT", "BTC/USDT")
 TREND_SLEEVE_DEFAULT_WEIGHT: float = 0.75
 VSF_ANCHOR_SYMBOL: str = "XRP/USDT"
 
@@ -839,17 +839,17 @@ class MultiSymbolBotManager:
                     _out_d: dict[tuple[str, int], Any] = {}
                     try:
                         if hasattr(_ldr, "fetch_ohlcv_result"):
-                            _re = _ldr.fetch_ohlcv_result(limit=_f_lim, timeframe=_tf_e, allow_synthetic=_allow_syn_pf, allow_cache=True)
+                            _re = _ldr.fetch_ohlcv_result(limit=_f_lim, timeframe=_tf_e, allow_synthetic=_allow_syn_pf, allow_cache=_allow_syn_pf)
                             _se = getattr(getattr(_re, "source", None), "value", str(getattr(_re, "source", "")))
-                            if _allow_syn_pf or ((not getattr(_re, "is_synthetic", False)) and _se in ("LIVE", "EXCHANGE", "CACHE")):
+                            if _allow_syn_pf or ((not getattr(_re, "is_synthetic", False)) and _se in ("LIVE", "EXCHANGE")):
                                 _out_d[(_tf_e, _f_lim)] = _re.df
                                 _bt._cached_exec_ts = _now_1h_m
                             else:
                                 return (_bt, None)
                             if _need_1h:
-                                _rh = _ldr.fetch_ohlcv_result(limit=_h_lim, timeframe="1h", allow_synthetic=_allow_syn_pf, allow_cache=True)
+                                _rh = _ldr.fetch_ohlcv_result(limit=_h_lim, timeframe="1h", allow_synthetic=_allow_syn_pf, allow_cache=_allow_syn_pf)
                                 _sh = getattr(getattr(_rh, "source", None), "value", str(getattr(_rh, "source", "")))
-                                if _allow_syn_pf or ((not getattr(_rh, "is_synthetic", False)) and _sh in ("LIVE", "EXCHANGE", "CACHE")):
+                                if _allow_syn_pf or ((not getattr(_rh, "is_synthetic", False)) and _sh in ("LIVE", "EXCHANGE")):
                                     _h_df = _rh.df
                                     if _h_lim == 5 and _cached_1h is not None and _h_df is not None and not getattr(_h_df, "empty", False):
                                         _h_df = pd.concat([_cached_1h, _h_df])
@@ -921,6 +921,9 @@ class MultiSymbolBotManager:
                             for _bt_o in self.bots.values():
                                 _sk_o = str(getattr(_bt_o, "symbol", "") or "").split(":", 1)[0].replace("/", "").upper()
                                 _bt_o._cycle_ticker_override = _tkr_map.get(_sk_o)
+                        else:
+                            for _bt_o in self.bots.values():
+                                _bt_o._cycle_ticker_override = None
                 _oo_bots = [
                     _bo for _bo in self.bots.values()
                     if getattr(_bo, "pending_limit_order", None) is not None
@@ -1436,7 +1439,7 @@ class MultiSymbolBotManager:
                         _c_norm = close_panel_df.apply(pd.to_numeric, errors="coerce").copy()
                         _c_norm.columns = [_normalize_usdt_symbol(str(c)) for c in _c_norm.columns]
                         _r1 = _c_norm.pct_change().fillna(0.0)
-                        _sa_cols = [c for c in ("ETH/USDT", "LINK/USDT", "SUI/USDT") if c in _c_norm.columns]
+                        _sa_cols = [c for c in ("ETH/USDT", "BNB/USDT", "LINK/USDT", "SUI/USDT", "BTC/USDT") if c in _c_norm.columns]
                         if _sa_cols:
                             _sa_d = (_c_norm[_sa_cols].pct_change(20).shift(1).apply(np.sign).fillna(0.0) * _r1[_sa_cols]).mean(axis=1)
                         else:

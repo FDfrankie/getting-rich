@@ -1460,7 +1460,7 @@ def compute_dynamic_slot_allocation(
     selected_regions: set[str] = set()
     _d0_reserve = 0
     if usa_d0_gap and explore_cnt > 0:
-        _d0_reserve = min(2 if explore_cnt >= 5 else 2, explore_cnt)
+        _d0_reserve = min(2, explore_cnt)
         _d0_sorted = sorted(
             usa_d0_gap,
             key=lambda x: (0 if str(x.get("category") or "").lower() == "pv" else 1),
@@ -1545,6 +1545,8 @@ def compute_dynamic_slot_allocation(
         )
         _chn_lo, _chn_hi = _chn_prof.recommended_decay_range
         for _ci in range(_chn_target_slots):
+            if len(exploration_slots) >= explore_cnt:
+                break
             _c_ds = _chn_prof.priority_datasets[_ci % len(_chn_prof.priority_datasets)] if _chn_prof.priority_datasets else "pv1"
             exploration_slots.append({
                 "region": "CHN",

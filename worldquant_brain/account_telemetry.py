@@ -32,6 +32,17 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     atomic_write_json(path, payload, indent=2, ensure_ascii=False, fsync=False, max_retries=8)
 
 
+def _norm_theme_cat(raw_cat: Any) -> str:
+    s = str(raw_cat or "").strip().lower()
+    if not s:
+        return "other"
+    try:
+        from worldquant_brain.consultant_rules import _infer_pyramid_category
+        return str(_infer_pyramid_category({"category": s, "dataset_id": s}) or s).strip().lower()
+    except Exception:
+        return s
+
+
 def _safe_int(val: Any, default: int = 0) -> int:
     try:
         if val is None or isinstance(val, bool):
@@ -84,7 +95,7 @@ def _parse_pyramid_counts(pyr_alphas: Any, pyr_mults: Any, pending_snap: dict[st
                     for _rg, _dl, _pc, _st in _cat_conn.execute(
                         "SELECT region, delay, pyramid_category, COALESCE(UPPER(submission_type), 'REGULAR') FROM brain_daily_submissions"
                     ).fetchall():
-                        _k_at = (str(_rg or "USA").upper(), _safe_int(_dl, 1), str(_pc or "other").lower())
+                        _k_at = (str(_rg or "USA").upper(), _safe_int(_dl, 1), _norm_theme_cat(_pc))
                         _rec_at = local_sub_counts.setdefault(_k_at, {"total": 0, "pp_pure": 0})
                         _rec_at["total"] += 1
                         if str(_st or "").upper() == "POWER_POOL_PURE":
@@ -106,7 +117,7 @@ def _parse_pyramid_counts(pyr_alphas: Any, pyr_mults: Any, pending_snap: dict[st
                 cat_name = cat.get("id") if isinstance(cat, dict) else str(cat or item.get("name") or "")
                 reg = str(item.get("region") or "").upper()
                 dly = _safe_int(item.get("delay"), 1)
-                _lc = local_sub_counts.get((reg, dly, cat_name.lower()))
+                _lc = local_sub_counts.get((reg, dly, _norm_theme_cat(cat_name)))
                 if _lc and _lc.get("total", 0) > 0:
                     _pp_tag = f",PP={_lc['pp_pure']}" if _lc.get("pp_pure", 0) > 0 else ""
                     label = f"{reg} D{dly} {cat_name}({_lc['total']}/3{_pp_tag})".strip()
@@ -677,7 +688,7 @@ def compute_telemetry_submission_bonus(
     tel = telemetry if isinstance(telemetry, dict) else {}
     reg = str(region or "").strip().upper()
     dly = _safe_int(delay, 1)
-    cat = str(category or "").strip().lower()
+    cat = _norm_theme_cat(category) if str(category or "").strip() else ""
     shortlist_bonus = 0.0
     track_bonus = 0.0
     pyramid_gap_hit = False
@@ -696,7 +707,7 @@ def compute_telemetry_submission_bonus(
             reg_match = reg.lower() in toks
             dly_match = (f"d{dly}" in toks) or (not any(t.startswith("d") and t[1:].isdigit() for t in toks))
             cat_toks = [t for t in toks if t != reg.lower() and not (t.startswith("d") and t[1:].isdigit())]
-            cat_match = bool(cat) and (cat in cat_toks)
+            cat_match = bool(cat) and any(_norm_theme_cat(ct) == cat or ct == cat for ct in cat_toks)
             if reg_match and dly_match and cat_match:
                 pyramid_gap_hit = True
                 shortlist_bonus += 1.20

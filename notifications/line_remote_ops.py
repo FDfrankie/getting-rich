@@ -833,9 +833,18 @@ def handle_remote_ops_command(
                     _PATCH_RUN_ACTIVE = False
 
         if async_exec:
-            if progress_timer is not None:
-                progress_timer.start()
-            threading.Thread(target=_exec_and_push, daemon=True).start()
+            try:
+                if progress_timer is not None:
+                    progress_timer.start()
+                threading.Thread(target=_exec_and_push, daemon=True).start()
+            except Exception as exc:
+                if progress_timer is not None:
+                    progress_timer.cancel()
+                with _PATCH_RUN_LOCK:
+                    _PATCH_RUN_ACTIVE = False
+                if reply_token:
+                    replier(reply_token, [f"❌ 補包執行緒啟動失敗：{exc}"])
+                return {"ok": False, "action": "APPLY_PATCH_FAILED", "error": str(exc)}
             return {
                 "ok": True,
                 "action": "APPLY_PATCH_DISPATCHED",
@@ -921,6 +930,8 @@ def handle_remote_ops_command(
                     test_timer.cancel()
                 with _PATCH_RUN_LOCK:
                     _PATCH_RUN_ACTIVE = False
+                if reply_token:
+                    replier(reply_token, [f"❌ 測試執行緒啟動失敗：{exc}"])
                 return {"ok": False, "action": "RUN_TESTS_FAILED", "error": str(exc)}
             return {"ok": True, "action": "RUN_TESTS_DISPATCHED"}
         res = _run_tests_and_push()
@@ -1018,6 +1029,8 @@ def handle_remote_ops_command(
                     tp_timer.cancel()
                 with _PATCH_RUN_LOCK:
                     _PATCH_RUN_ACTIVE = False
+                if reply_token:
+                    replier(reply_token, [f"❌ 測試推送執行緒啟動失敗：{exc}"])
                 return {"ok": False, "action": "PYTEST_AND_PUSH_FAILED", "error": str(exc)}
             return {"ok": True, "action": "PYTEST_AND_PUSH_DISPATCHED"}
         res = _run_pytest_and_git_push()
@@ -1035,7 +1048,9 @@ def handle_remote_ops_command(
             append_to_owner_inbox(proj_root, task, body)
         except TypeError:
             try:
-                _rebuild_owner_inbox_md(proj_root)
+                _q_data_ib = _load_json(proj_root / "data_persistence" / "line_task_queue.json", {"next_id": 1, "tasks": []})
+                _all_tasks_ib = [t for t in (_q_data_ib.get("tasks") or []) if isinstance(t, dict)]
+                _rebuild_owner_inbox_md(proj_root, _all_tasks_ib)
             except Exception as _ib2_exc:
                 _logger.debug("OWNER_INBOX.md rebuild skipped: %s", _ib2_exc)
         except Exception as _ib_exc:

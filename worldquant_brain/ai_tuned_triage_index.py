@@ -648,6 +648,7 @@ def build_ai_tuned_triage_index(
                 item=item,
                 batch_size=batch_n,
             )
+            _apply_triage_turnover_floor(expr, sett)
             reg_u = str(sett.get("region") or "USA").strip().upper() or "USA"
             dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
             ds_id = str(item.get("dataset_id") or "ai_tuned_pool").strip().lower() or "ai_tuned_pool"
@@ -704,14 +705,8 @@ def build_ai_tuned_triage_index(
                             code_txt = str(first_e).split(":", 1)[0].strip()
                     code_clean = re.sub(r"[^A-Za-z0-9_]+", "_", code_txt)[:24] or "FAIL"
                     x_reason = f"X:LINT_{code_clean.upper()}"
-            try:
-                from worldquant_brain.ai_tuned_pool_loader import _apply_turnover_floor_if_raw_pv as _tf_floor_fn
-            except Exception:
-                _tf_floor_fn = None
-            if _tf_floor_fn is not None:
-                _toks_tf = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
-                _tf_floor_fn(expr, sett, _toks_tf)
-                chash = _candidate_hash(reg_u, expr, int(sett["decay"]), str(sett["neutralization"]), float(sett["truncation"]))
+            _apply_triage_turnover_floor(expr, sett)
+            chash = _candidate_hash(reg_u, expr, int(sett["decay"]), str(sett["neutralization"]), float(sett["truncation"]))
             if not x_reason and reg_u == "USA" and dly == 0:
                 d0_chk = validate_usa_d0_expression(expr, sett)
                 if not d0_chk.get("ok", False):
@@ -749,6 +744,8 @@ def build_ai_tuned_triage_index(
                 "delay": dly,
                 "dataset_id": ds_id,
                 "neut": neut_u,
+                "decay": int(sett.get("decay") or 0),
+                "truncation": float(sett.get("truncation") or 0.0),
                 "fresh_decay": fresh_decay,
                 "win_score": win_score,
                 "fc_jacc": fc_jacc,
@@ -794,29 +791,20 @@ def build_ai_tuned_triage_index(
             _ds_vs_meta = None
         ev_score = float(compute_eiv_priority_score(p_pass, p_corr, cand["fresh_decay"], gap_w))
 
-        if surrogate_art is not None and p_corr >= eff_thr:
-            tier, reason = "C", "C:CORR_MODEL_HIGH"
-        elif surrogate_art is not None and p_corr >= 0.70 and fc_jacc >= 0.50:
-            tier, reason = "C", "C:CORR_AND_FAILED_OVERLAP"
-        elif fc_jacc >= 0.75:
-            tier, reason = "C", "C:FAILED_CORR_FIELD_OVERLAP"
-        elif reg_u == "USA" and dly == 0 and ds_id in _USA_D0_DEAD_DATASETS and p_corr >= 0.45:
-            tier, reason = "C", "C:USA_D0_DEAD_DATASET"
-        elif (
-            isinstance(_ds_vs_meta, dict)
-            and float(_ds_vs_meta.get("value_score") or 0.0) >= 4.0
-            and float(_ds_vs_meta.get("alphas_per_field") or 999.0) < 10.0
-            and p_corr < 0.55
-        ):
-            tier, reason = "A", "A:HIGH_VALUE_BLUE_OCEAN"
-        elif reg_u == "USA" and dly == 0 and ds_id not in _USA_D0_DEAD_DATASETS and p_corr < 0.65:
-            tier, reason = "A", "A:EXPERT_USA_D0_GAP"
-        elif reg_u in _DEFICIT_REGIONS and p_corr < 0.55 and (p_pass >= 0.08 or ev_score >= 0.12) and (reg_u not in ("JPN", "GLB") or cand["expression"].count("(") <= 8):
-            tier, reason = "A", "A:BLUE_OCEAN_GOLD"
-        elif p_corr < 0.45 and win_score >= 3 and p_pass >= 0.22:
-            tier, reason = "A", "A:WINNING_STRUCTURE_GOLD"
-        else:
-            tier, reason = "B", "B:STANDARD_RESERVE"
+        tier, reason = _classify_triage_tier(
+            reg_u=reg_u,
+            dly=dly,
+            ds_id=ds_id,
+            expr=cand["expression"],
+            p_corr=p_corr,
+            p_pass=p_pass,
+            ev_score=ev_score,
+            thr=eff_thr,
+            fc_jacc=fc_jacc,
+            win_score=win_score,
+            has_surrogate=(surrogate_art is not None),
+            ds_vs_meta=_ds_vs_meta if isinstance(_ds_vs_meta, Mapping) else None,
+        )
 
         all_rows.append((
             cand["chash"],
@@ -832,6 +820,9 @@ def build_ai_tuned_triage_index(
             now_iso,
             cand["canon_norm"],
             cand["expression"],
+            int(cand.get("decay") or 0),
+            str(cand.get("neut") or ""),
+            float(cand.get("truncation") or 0.0),
         ))
 
     target_index.parent.mkdir(parents=True, exist_ok=True)
@@ -862,7 +853,10 @@ def build_ai_tuned_triage_index(
                     batch_file TEXT NOT NULL,
                     indexed_at_utc TEXT NOT NULL,
                     canon_norm TEXT,
-                    expression TEXT
+                    expression TEXT,
+                    decay INTEGER,
+                    neutralization TEXT,
+                    truncation REAL
                 )
                 """
             )
@@ -877,10 +871,10 @@ def build_ai_tuned_triage_index(
             conn.executemany(
                 """
                 INSERT OR REPLACE INTO ai_tuned_triage
-                    (candidate_hash, tier, reason, region, delay, dataset_id, ev_score, corr_risk, pass_prob, batch_file, indexed_at_utc, canon_norm, expression)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (candidate_hash, tier, reason, region, delay, dataset_id, ev_score, corr_risk, pass_prob, batch_file, indexed_at_utc, canon_norm, expression, decay, neutralization, truncation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                all_rows,
+                [r + (None, None, None) if len(r) == 13 else r for r in all_rows],
             )
             conn.executemany(
                 "INSERT OR REPLACE INTO triage_meta (key, value) VALUES (?, ?)",
@@ -913,7 +907,8 @@ def build_ai_tuned_triage_index(
     c_reasons: Counter[str] = Counter()
     a_reasons: Counter[str] = Counter()
 
-    for _ch, tier, reason, reg_u, dly, _ds, _ev, _cr, _pp, _bf, _ts, _cn, _ex in all_rows:
+    for _row_s in all_rows:
+        _ch, tier, reason, reg_u, dly = _row_s[:5]
         tier_counts[tier] += 1
         r_d = tier_by_region.setdefault(reg_u, {"A": 0, "B": 0, "C": 0, "X": 0})
         r_d[tier] = r_d.get(tier, 0) + 1
@@ -963,6 +958,83 @@ def _resolve_batch_file_path(pool_dir: Path, bf_name: str) -> Path | None:
     return None
 
 
+def _classify_triage_tier(
+    *,
+    reg_u: str,
+    dly: int,
+    ds_id: str,
+    expr: str,
+    p_corr: float,
+    p_pass: float,
+    ev_score: float,
+    thr: float,
+    fc_jacc: float,
+    win_score: int = 0,
+    has_surrogate: bool = False,
+    ds_vs_meta: Mapping[str, Any] | None = None,
+    quarantined_datasets: set[tuple[str, str]] | None = None,
+) -> tuple[str, str]:
+    ds_l = str(ds_id or "").strip().lower()
+    if quarantined_datasets and ((reg_u, ds_l) in quarantined_datasets or ("ALL", ds_l) in quarantined_datasets):
+        return "C", "C:QUARANTINED_DATASET"
+    if reg_u == "USA" and dly == 0 and ds_l in _USA_D0_DEAD_DATASETS:
+        return "C", "C:USA_D0_DEAD_DATASET"
+    if has_surrogate and p_corr >= thr:
+        return "C", "C:CORR_MODEL_HIGH"
+    if has_surrogate and p_corr >= 0.70 and fc_jacc >= 0.50:
+        return "C", "C:CORR_AND_FAILED_OVERLAP"
+    if fc_jacc >= 0.75:
+        return "C", "C:FAILED_CORR_FIELD_OVERLAP"
+    if (
+        isinstance(ds_vs_meta, Mapping)
+        and float(ds_vs_meta.get("value_score") or 0.0) >= 4.0
+        and float(ds_vs_meta.get("alphas_per_field") or 999.0) < 10.0
+        and p_corr < 0.55
+        and (p_pass >= 0.08 or ev_score >= 0.12)
+        and (reg_u not in ("JPN", "GLB") or expr.count("(") <= 8)
+    ):
+        return "A", "A:HIGH_VALUE_BLUE_OCEAN"
+    if reg_u == "USA" and dly == 0 and ds_l not in _USA_D0_DEAD_DATASETS and p_corr < 0.65:
+        return "A", "A:EXPERT_USA_D0_GAP"
+    if reg_u in _DEFICIT_REGIONS and p_corr < 0.55 and (p_pass >= 0.08 or ev_score >= 0.12) and (reg_u not in ("JPN", "GLB") or expr.count("(") <= 8):
+        return "A", "A:BLUE_OCEAN_GOLD"
+    if p_corr < 0.45 and win_score >= 3 and p_pass >= 0.22:
+        return "A", "A:WINNING_STRUCTURE_GOLD"
+    return "B", "B:STANDARD_RESERVE"
+
+
+def _apply_triage_turnover_floor(expr: str, sett: dict[str, Any]) -> None:
+    try:
+        from worldquant_brain.ai_tuned_pool_loader import _apply_turnover_floor_if_raw_pv as _tf_floor_fn
+    except Exception:
+        _tf_floor_fn = None
+    if _tf_floor_fn is not None:
+        _toks_tf = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
+        _tf_floor_fn(expr, sett, _toks_tf)
+
+
+def _load_triage_quarantined_datasets(vault_db_path: Path | None) -> set[tuple[str, str]]:
+    out: set[tuple[str, str]] = set()
+    if vault_db_path is None or not Path(vault_db_path).is_file():
+        return out
+    try:
+        with closing(sqlite3.connect(f"file:{Path(vault_db_path).as_posix()}?mode=ro", uri=True, timeout=5.0)) as conn:
+            tbls = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() if r and r[0]}
+            if "afv2_quarantine" in tbls:
+                qcols = [str(r[1]) for r in conn.execute("PRAGMA table_info(afv2_quarantine)").fetchall() if len(r) > 1]
+                qcol = next((c for c in ("field_name", "key", "quarantine_key") if c in qcols), None)
+                if qcol:
+                    for (qk,) in conn.execute(f"SELECT {qcol} FROM afv2_quarantine WHERE {qcol} LIKE 'ds:%'").fetchall():
+                        parts = str(qk or "").split(":", 2)
+                        if len(parts) == 3 and parts[1] and parts[2]:
+                            out.add((parts[1].strip().upper(), parts[2].strip().lower()))
+                        elif len(parts) == 2 and parts[1]:
+                            out.add(("ALL", parts[1].strip().lower()))
+    except Exception as exc:
+        _logger.debug("triage quarantined datasets load skipped: %s", exc)
+    return out
+
+
 def _load_batch_hash_map(pool_dir: Path, bf_names: set[str]) -> dict[str, tuple[str, str, str]]:
     out: dict[str, tuple[str, str, str]] = {}
     for bf_name in sorted(bf_names):
@@ -985,6 +1057,7 @@ def _load_batch_hash_map(pool_dir: Path, bf_names: set[str]) -> dict[str, tuple[
                 item=item,
                 batch_size=batch_n,
             )
+            _apply_triage_turnover_floor(expr, sett)
             reg_u = str(sett.get("region") or "USA").strip().upper() or "USA"
             chash = _candidate_hash(
                 reg_u,
@@ -1040,6 +1113,12 @@ def update_ai_tuned_triage_incremental(
             conn.execute("ALTER TABLE ai_tuned_triage ADD COLUMN expression TEXT")
         if "last_eval_at_utc" not in tcols:
             conn.execute("ALTER TABLE ai_tuned_triage ADD COLUMN last_eval_at_utc TEXT")
+        if "decay" not in tcols:
+            conn.execute("ALTER TABLE ai_tuned_triage ADD COLUMN decay INTEGER")
+        if "neutralization" not in tcols:
+            conn.execute("ALTER TABLE ai_tuned_triage ADD COLUMN neutralization TEXT")
+        if "truncation" not in tcols:
+            conn.execute("ALTER TABLE ai_tuned_triage ADD COLUMN truncation REAL")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_triage_reg_dly_norm ON ai_tuned_triage (region, delay, canon_norm)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_triage_tier_reg_dly_ev ON ai_tuned_triage (tier, region, delay, ev_score DESC)")
         conn.execute(
@@ -1196,6 +1275,7 @@ def update_ai_tuned_triage_incremental(
                     item=item,
                     batch_size=batch_n,
                 )
+                _apply_triage_turnover_floor(expr, sett)
                 reg_u = str(sett.get("region") or "USA").strip().upper() or "USA"
                 dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
                 ds_id = str(item.get("dataset_id") or "ai_tuned_pool").strip().lower() or "ai_tuned_pool"
@@ -1243,6 +1323,8 @@ def update_ai_tuned_triage_incremental(
                     "delay": dly,
                     "dataset_id": ds_id,
                     "neut": neut_u,
+                    "decay": int(sett.get("decay") or 0),
+                    "truncation": float(sett.get("truncation") or 0.0),
                     "fresh_decay": fresh_decay,
                     "win_score": win_score,
                     "fc_jacc": failed_idx.max_field_jaccard(reg_u, dly, field_set) if failed_idx is not None else 0.0,
@@ -1254,17 +1336,25 @@ def update_ai_tuned_triage_incremental(
             p_pass, p_corr, thr = float(pass_p[i]), float(corr_r[i]), float(eff_t[i])
             gap_w = 3.0 if (reg_u == "USA" and dly == 0) else (1.8 if reg_u in _UNCOVERED_PYRAMID_REGIONS else 1.0)
             ev_s = float(compute_eiv_priority_score(p_pass, p_corr, cand["fresh_decay"], gap_w))
-            if surrogate_art is not None and p_corr >= thr:
-                tier, reason = "C", "C:CORR_MODEL_HIGH"
-            elif cand["fc_jacc"] >= 0.75:
-                tier, reason = "C", "C:FAILED_CORR_FIELD_OVERLAP"
-            elif reg_u == "USA" and dly == 0 and ds_id not in _USA_D0_DEAD_DATASETS and p_corr < 0.65:
-                tier, reason = "A", "A:EXPERT_USA_D0_GAP"
-            elif reg_u in _DEFICIT_REGIONS and p_corr < 0.55 and (p_pass >= 0.08 or ev_s >= 0.12) and (reg_u not in ("JPN", "GLB") or (cand["expression"].count("(") <= 8)):
-                tier, reason = "A", "A:BLUE_OCEAN_GOLD"
-            else:
-                tier, reason = "B", "B:STANDARD_RESERVE"
-            new_rows_added.append((cand["chash"], tier, reason, reg_u, dly, ds_id, round(ev_s, 5), round(p_corr, 5), round(p_pass, 5), cand["batch_file"], now_iso, cand["canon_norm"], cand["expression"]))
+            tier, reason = _classify_triage_tier(
+                reg_u=reg_u,
+                dly=dly,
+                ds_id=ds_id,
+                expr=cand["expression"],
+                p_corr=p_corr,
+                p_pass=p_pass,
+                ev_score=ev_s,
+                thr=thr,
+                fc_jacc=cand["fc_jacc"],
+                win_score=cand["win_score"],
+                has_surrogate=(surrogate_art is not None),
+            )
+            new_rows_added.append((
+                cand["chash"], tier, reason, reg_u, dly, ds_id,
+                round(ev_s, 5), round(p_corr, 5), round(p_pass, 5),
+                cand["batch_file"], now_iso, cand["canon_norm"], cand["expression"],
+                int(cand.get("decay") or 0), str(cand.get("neut") or ""), float(cand.get("truncation") or 0.0),
+            ))
 
     c_promo_updates: list[tuple[str, str, float, float, float, str, str, str, str]] = []
     c_score_updates: list[tuple[float, float, float, str, str]] = []
@@ -1362,10 +1452,10 @@ def update_ai_tuned_triage_incremental(
             conn.executemany(
                 """
                 INSERT OR IGNORE INTO ai_tuned_triage
-                    (candidate_hash, tier, reason, region, delay, dataset_id, ev_score, corr_risk, pass_prob, batch_file, indexed_at_utc, canon_norm, expression)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (candidate_hash, tier, reason, region, delay, dataset_id, ev_score, corr_risk, pass_prob, batch_file, indexed_at_utc, canon_norm, expression, decay, neutralization, truncation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                new_rows_added,
+                [r + (None, None, None) if len(r) == 13 else r for r in new_rows_added],
             )
         if cur_model_mtime > 0.0:
             conn.execute(
@@ -1581,6 +1671,7 @@ def pop_triage_turbo_candidates(
     exclude_canon_norms: set[str] | None = None,
     field_index: Mapping[str, Any] | None = None,
     quarantined_fields: set[tuple[str, str]] | None = None,
+    quarantined_datasets: set[tuple[str, str]] | None = None,
     last_region: str = "",
     prefer_quick_only: bool = False,
     force_quick_d1: bool = True,
@@ -1628,6 +1719,10 @@ def pop_triage_turbo_candidates(
         _logger.debug("pop_triage_turbo_candidates open failed: %s", exc)
         return []
     with closing(conn):
+        _t_cols_ro = {str(r[1]).lower() for r in conn.execute("PRAGMA table_info(ai_tuned_triage)").fetchall() if len(r) > 1}
+        _sel_dec = "decay" if "decay" in _t_cols_ro else "NULL"
+        _sel_neut = "neutralization" if "neutralization" in _t_cols_ro else "NULL"
+        _sel_trunc = "truncation" if "truncation" in _t_cols_ro else "NULL"
         for reg, dly in candidate_order:
             if _is_region_locked(reg):
                 continue
@@ -1644,7 +1739,7 @@ def pop_triage_turbo_candidates(
                 sim_mode = "FULL"
                 test_period = "P0Y0M"
             rows = conn.execute(
-                "SELECT candidate_hash, tier, dataset_id, ev_score, corr_risk, pass_prob, batch_file, expression "
+                f"SELECT candidate_hash, tier, dataset_id, ev_score, corr_risk, pass_prob, batch_file, expression, {_sel_dec}, {_sel_neut}, {_sel_trunc} "
                 "FROM ai_tuned_triage "
                 "WHERE tier IN ('A', 'B') AND region = ? AND delay = ? "
                 "  AND expression IS NOT NULL AND trim(expression) != '' "
@@ -1666,11 +1761,18 @@ def pop_triage_turbo_candidates(
             except Exception:
                 _cvm_ti = None
                 _osmo_boost = 1.0
-            pool_target = min(80, reg_limit * 8)
+            pool_target = min(160, reg_limit * 16)
             clusters: dict[str, list[dict[str, Any]]] = {}
             total_pool = 0
             local_norms: set[str] = set()
-            for chash_t, tier_t, ds_id_t, ev_t, corr_t, pass_t, bf_t, expr_t in rows:
+            for _row_t in rows:
+                chash_t, tier_t, ds_id_t, ev_t, corr_t, pass_t, bf_t, expr_t = _row_t[:8]
+                _row_dec = _row_t[8] if len(_row_t) > 8 else None
+                _row_neut = _row_t[9] if len(_row_t) > 9 else None
+                _row_trunc = _row_t[10] if len(_row_t) > 10 else None
+                eff_decay = int(_row_dec) if _row_dec is not None else int(decay)
+                eff_neut = str(_row_neut).strip().upper() if (_row_neut is not None and str(_row_neut).strip()) else neut
+                eff_trunc = float(_row_trunc) if _row_trunc is not None else float(trunc)
                 ch_t = str(chash_t or "").strip()
                 expr = str(expr_t or "").strip()
                 if not ch_t or not expr or ch_t in seen_hashes:
@@ -1679,9 +1781,9 @@ def pop_triage_turbo_candidates(
                 if reg == "GLB" and any(pat in expr_l for pat in _GLB_OOM_VECTOR_PATTERNS):
                     continue
                 norm = _canon_norm(expr)
-                if norm in local_norms or (exclude_canon_norms and norm in exclude_canon_norms):
+                if norm in local_norms or (exclude_canon_norms and (norm in exclude_canon_norms or (reg, int(dly), norm) in exclude_canon_norms)):
                     continue
-                comp_h = _candidate_hash(reg, expr, decay, neut, trunc)
+                comp_h = _candidate_hash(reg, expr, eff_decay, eff_neut, eff_trunc)
                 if comp_h in seen_hashes:
                     continue
                 if not _is_gold_safe_expression(expr) or has_nested_turnover_wrapper(expr):
@@ -1690,6 +1792,9 @@ def pop_triage_turbo_candidates(
                     _q_toks = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)
                     if any((reg, _qt.lower()) in quarantined_fields or ("ALL", _qt.lower()) in quarantined_fields for _qt in _q_toks):
                         continue
+                raw_ds = str(ds_id_t or "").strip().lower()
+                if quarantined_datasets and ((reg, raw_ds) in quarantined_datasets or ("ALL", raw_ds) in quarantined_datasets):
+                    continue
                 if field_index is not None:
                     from worldquant_brain.corr_immune import is_expression_region_compatible as _turbo_reg_compat
                     if not _turbo_reg_compat(reg, expr, field_index)[0]:
@@ -1699,9 +1804,9 @@ def pop_triage_turbo_candidates(
                     "region": reg,
                     "universe": univ,
                     "delay": int(dly),
-                    "decay": int(decay),
-                    "neutralization": neut,
-                    "truncation": float(trunc),
+                    "decay": int(eff_decay),
+                    "neutralization": eff_neut,
+                    "truncation": float(eff_trunc),
                     "pasteurization": "ON",
                     "unitHandling": "VERIFY",
                     "nanHandling": "ON",
@@ -1713,8 +1818,9 @@ def pop_triage_turbo_candidates(
                 }
                 if not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
                     continue
-                raw_ds = str(ds_id_t or "").strip().lower()
                 cluster_key = _infer_expr_dataset_cluster(expr, raw_ds)
+                if quarantined_datasets and ((reg, cluster_key) in quarantined_datasets or ("ALL", cluster_key) in quarantined_datasets):
+                    continue
                 eff_ds = str(ds_id_t or "").strip() if raw_ds not in _GENERIC_DATASET_IDS else cluster_key
                 _val_mult = 1.0
                 if callable(_cvm_ti):
@@ -1735,7 +1841,7 @@ def pop_triage_turbo_candidates(
                         _val_mult = 1.0
                 _ev_f = float(ev_t or 0.0)
                 _cr_f = max(0.0, min(1.0, float(corr_t or 0.0)))
-                _rank_score = _ev_f * max(0.25, 1.0 - 0.35 * _cr_f) * _osmo_boost * _val_mult
+                _rank_score = _ev_f * _osmo_boost * _val_mult
                 local_norms.add(norm)
                 cand_obj = {
                     "expression": expr,

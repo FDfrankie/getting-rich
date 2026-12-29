@@ -1047,6 +1047,7 @@ def wait_in_auth_standby(
     if _ck_path.exists() and target_dt is not None:
         _woke_entry, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
         if _woke_entry:
+            _reset_msc_auth_fail_ts(client)
             _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected before standby; resuming immediately!"
             print(_hot_msg, flush=True)
             _logger.info(_hot_msg)
@@ -1088,6 +1089,7 @@ def wait_in_auth_standby(
                         if hasattr(client, "_clear_auth_429_block"):
                             client._clear_auth_429_block()
                         client.authenticated = True
+                        _reset_msc_auth_fail_ts(client)
                         _pr_msg = "[AUTH_STANDBY_SESSION_PROBE_OK] Persisted session validated via GET /users/self == 200; resuming immediately!"
                         print(_pr_msg, flush=True)
                         _logger.info(_pr_msg)
@@ -1125,6 +1127,7 @@ def wait_in_auth_standby(
         if callable(standby_prescreen_fn):
             _woke_pre, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
             if _woke_pre:
+                _reset_msc_auth_fail_ts(client)
                 _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"
                 print(_hot_msg, flush=True)
                 _logger.info(_hot_msg)
@@ -1135,6 +1138,7 @@ def wait_in_auth_standby(
                 _logger.debug("standby_prescreen_fn skipped: %s", _ps_exc)
             _woke_post, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
             if _woke_post:
+                _reset_msc_auth_fail_ts(client)
                 _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"
                 print(_hot_msg, flush=True)
                 _logger.info(_hot_msg)
@@ -1155,6 +1159,7 @@ def wait_in_auth_standby(
                 _slept += _chunk
                 _woke, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
                 if _woke:
+                    _reset_msc_auth_fail_ts(client)
                     _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"
                     print(_hot_msg, flush=True)
                     _logger.info(_hot_msg)
@@ -1163,11 +1168,30 @@ def wait_in_auth_standby(
             sleep_fn(step)
             _woke, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
             if _woke:
+                _reset_msc_auth_fail_ts(client)
                 _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"
                 print(_hot_msg, flush=True)
                 _logger.info(_hot_msg)
                 return True
         cycles += 1
+
+
+def _reset_msc_auth_fail_ts(client: Any) -> None:
+    try:
+        import worldquant_brain.multi_sim_client as _msc_rst
+        _msc_rst._LAST_AUTH_FAIL_TS = 0.0
+        _msc_rst._LAST_AUTH_FAIL_WALL_TS = 0.0
+    except Exception as _rst_exc:
+        _logger.debug("reset multi_sim_client auth fail ts skipped: %s", _rst_exc)
+    if client is not None:
+        try:
+            setattr(client, "_multi_sim_last_auth_fail_ts", 0.0)
+        except Exception as _clr_exc:
+            _logger.debug("reset client auth fail ts skipped: %s", _clr_exc)
+
+
+def _wait_in_auth_standby_noop_marker() -> None:
+    return None
 
 
 def _maybe_sync_consultant_capabilities(client: Any, *, cap_path: Path | None = None) -> bool:
@@ -2444,6 +2468,7 @@ def run_headless_miner(
 
         batch_completed = 0
         batch_failed = 0
+        _batch_hit_rl = False
         sample_error = ""
         for r in fwer_results:
             if reserve_retest_engine is not None and r.get("job_id"):
@@ -2506,11 +2531,16 @@ def run_headless_miner(
                 if err_s and not sample_error:
                     sample_error = err_s[:140]
                 _st_u = str(r.get("status") or "").strip().upper()
-                if _st_u in ("AUTH_FAILED", "AUTH_STANDBY", "AUTH_REQUIRED", "UNAUTHENTICATED") or "BIOMETRICS_PERSONA_REQUIRED" in err_s.upper() or "PERSONA_BIOMETRICS_REQUIRED" in err_s.upper():
+                if _st_u == "AUTH_STANDBY":
+                    stats["auth_standby"] = int(stats.get("auth_standby", 0)) + 1
+                    hit_cooldown = True
+                elif _st_u in ("AUTH_FAILED", "AUTH_REQUIRED", "UNAUTHENTICATED") or "BIOMETRICS_PERSONA_REQUIRED" in err_s.upper() or "PERSONA_BIOMETRICS_REQUIRED" in err_s.upper():
                     stats["auth_failed"] = int(stats.get("auth_failed", 0)) + 1
                     hit_cooldown = True
                 elif _is_rate_or_auth_cooldown(err_s) or _st_u in ("RATE_LIMITED", "OFFLINE"):
                     stats["rate_limited_failed"] = int(stats.get("rate_limited_failed", 0)) + 1
+                    stats["rate_limited_items"] = int(stats.get("rate_limited_items", 0)) + 1
+                    _batch_hit_rl = True
                     hit_cooldown = True
                 continue
             stats["completed"] += 1
@@ -2874,6 +2904,8 @@ def run_headless_miner(
             f"completed={stats['completed']} failed={stats['failed']} qf={int(stats.get('quota_free_sims', 0))} "
             f"accepted={stats['accepted']} submitted={stats['submitted']}{err_suffix}"
         )
+        if _batch_hit_rl:
+            stats["rate_limited_batches"] = int(stats.get("rate_limited_batches", 0)) + 1
         print(_batch_msg)
         _logger.info(_batch_msg)
         all_rate_limited = (
@@ -3793,16 +3825,28 @@ def run_headless_miner(
         print(_rot_msg, flush=True)
         _logger.info(_rot_msg)
 
+    import queue as _ra_queue_mod
+    _ra_result_queue: _ra_queue_mod.Queue[dict[str, Any]] = _ra_queue_mod.Queue()
     _dyn_alloc_cache: dict[str, Any] = {"ts": 0.0, "cap": 0, "alloc": {}, "targets": [], "port_budget": 1}
     with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="brain-multisim") as pool:
         try:
             while time.monotonic() < deadline and not auth_blocked:
+                while not _ra_result_queue.empty():
+                    try:
+                        _ra_item_q = _ra_result_queue.get_nowait()
+                        _handle_batch_results([_ra_item_q])
+                    except _ra_queue_mod.Empty:
+                        break
+                    except Exception as _ra_dr_exc:
+                        _logger.debug("drain _ra_result_queue skipped: %s", _ra_dr_exc)
                 _check_and_apply_hot_cookie_wakeup()
                 still_running: list[Future[list[dict[str, Any]]]] = []
                 for fut in in_flight:
                     _fut_mode = in_flight_modes.get(fut, "QUICK")
                     _fut_start = float(in_flight_started.get(fut, time.monotonic()))
-                    _fut_wall_cap = float(get_int_env("BRAIN_SIM_TIMEOUT_SEC", 360) if _fut_mode == "FULL" else get_int_env("BRAIN_QUICK_SIM_TIMEOUT_SEC", 300)) + 180.0
+                    _split_rescue_on = os.getenv("BRAIN_MULTI_SIM_SPLIT_RESCUE", "1").strip().lower() not in ("0", "false", "no", "off")
+                    _wall_buf = 360.0 if _split_rescue_on else 240.0
+                    _fut_wall_cap = float(get_int_env("BRAIN_SIM_TIMEOUT_SEC", 360) if _fut_mode == "FULL" else get_int_env("BRAIN_QUICK_SIM_TIMEOUT_SEC", 300)) + _wall_buf
                     if (not fut.done()) and ((time.monotonic() - _fut_start) > _fut_wall_cap):
                         in_flight_modes.pop(fut, None)
                         in_flight_started.pop(fut, None)
@@ -3934,7 +3978,7 @@ def run_headless_miner(
                         _timeout_backoff_regions.clear()
                         _consec_zero["count"] = 0
                         _last_session_keepalive_ts = time.monotonic()
-                    if not _check_and_apply_hot_cookie_wakeup():
+                    if not _check_and_apply_hot_cookie_wakeup() and not getattr(client, "is_authenticated", False):
                         if hasattr(client, "_clear_auth_429_block") and _can_clear_auth_block(client):
                             client._clear_auth_429_block()
                         if hasattr(client, "_load_persisted_cookies"):
@@ -4057,7 +4101,7 @@ def run_headless_miner(
                                 _timeout_backoff_regions.clear()
                                 _consec_zero["count"] = 0
                                 _last_session_keepalive_ts = time.monotonic()
-                        if not _check_and_apply_hot_cookie_wakeup():
+                        if not _check_and_apply_hot_cookie_wakeup() and not getattr(client, "is_authenticated", False):
                             cooldown_until = max(cooldown_until, time.monotonic() + 120.0)
 
                 _ka_interval = max(120.0, float(os.getenv("BRAIN_SESSION_KEEPALIVE_SEC", "900") or "900"))
@@ -4138,7 +4182,7 @@ def run_headless_miner(
                                     if isinstance(_ra_res, dict) and _ra_res.get("alpha_id"):
                                         _ra_res.setdefault("stage", "STAGE1")
                                         _ra_res.setdefault("dataset_id", "region_agnostic_pv")
-                                        _handle_batch_results([_ra_res])
+                                        _ra_result_queue.put(_ra_res)
                                 except Exception as _ra_exc:
                                     _logger.debug("run_region_agnostic_probe skipped: %s", _ra_exc)
                                 finally:
@@ -5225,11 +5269,11 @@ def run_headless_miner(
                                 _b0_mode = str(_b0_s.get("simulationMode") or "QUICK").strip().upper()
                                 _safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
                                 _target_lim = min(eff_batch, _safe_cap)
-                                if _b0_reg in ("GLB", "JPN", "ASI", "EUR") and _b0_mode == "QUICK":
+                                if _b0_reg in ("GLB", "JPN", "ASI") and _b0_mode == "QUICK":
                                     _p356_tu = "P356_GLB_TOPUP_TIMEOUT_CAP"
-                                    _heavy_lim = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "8") or "8")))
+                                    _heavy_lim = max(2, min(10, int(os.getenv("BRAIN_HEAVY_REGION_BATCH_SIZE", "10") or "10")))
                                     if _b0_reg == "GLB":
-                                        _heavy_lim = min(_heavy_lim, max(2, min(10, int(os.getenv("BRAIN_GLB_BATCH_SIZE", "6") or "6"))))
+                                        _heavy_lim = min(_heavy_lim, max(2, min(10, int(os.getenv("BRAIN_GLB_BATCH_SIZE", "8") or "8"))))
                                     _target_lim = min(_target_lim, _heavy_lim)
                                     _ = _p356_tu
                                 if len(batch) < _target_lim:

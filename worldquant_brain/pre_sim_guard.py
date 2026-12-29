@@ -215,13 +215,14 @@ class PreSimSevenGateGuard:
                         codes = {str(c or "").strip().upper() for c in codes_raw}
                         raw_rsn = str(item.get("raw_reason") or "").upper()
                         core = extract_core_fields(expr)
-                        if not core:
+                        non_base_core = frozenset(core - _BASE_PV_FIELDS)
+                        if not non_base_core:
                             continue
                         if "SELF_CORRELATION" in codes or "SELF_CORR" in raw_rsn:
-                            self_fields.setdefault((reg, dly), set()).update(core)
+                            self_fields.setdefault((reg, dly), set()).update(non_base_core)
                         if "PROD_CORRELATION" in codes or "PROD_CORR" in raw_rsn or "CLUSTER_TEST" in codes or "CLUSTER_TEST" in raw_rsn:
                             cnt = prod_counts.setdefault((reg, dly), Counter())
-                            for fld in core:
+                            for fld in non_base_core:
                                 cnt[fld] += 1
             except Exception as exc:
                 _logger.debug("PreSimSevenGateGuard feedback load skipped: %s", exc)
@@ -250,8 +251,9 @@ class PreSimSevenGateGuard:
         try:
             from worldquant_brain.corr_immune import has_outer_orthogonalization_ast
             has_outer_ortho = bool(has_outer_orthogonalization_ast(expr))
-        except Exception:
-            has_outer_ortho = bool(ops & _ORTHO_OPS)
+        except Exception as _ho_exc:
+            _logger.debug("has_outer_orthogonalization_ast unavailable: %s", _ho_exc)
+            has_outer_ortho = False
         penalty = 0
         occ = self.self_corr_fields.get((reg, dly))
         if core and occ:
@@ -306,7 +308,12 @@ class PreSimSevenGateGuard:
                 "penalty": 0,
             }
 
-        from worldquant_brain.fastexpr_linter import _extract_func_calls, _split_top_args
+        try:
+            from worldquant_brain.fastexpr_linter import _extract_func_calls, _split_top_args
+        except ImportError as _fl_imp_exc:
+            _logger.debug("fastexpr_linter helpers unavailable: %s", _fl_imp_exc)
+            _extract_func_calls = lambda _e, _op: []
+            _split_top_args = lambda _s: []
 
         _has_short_delta = bool(_TS_DELTA_SHORT_RE.search(expr))
         if not _has_short_delta:

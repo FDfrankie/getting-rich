@@ -54,9 +54,12 @@ def _is_auth_rate_or_captcha_error(text: str) -> bool:
     return "captcha" in low or "authentication" in low or "unauthorized" in low
 
 
+_LAST_AUTH_FAIL_WALL_TS: float = 0.0
+
+
 def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
     """Serialize authentication/refresh under _AUTH_LOCK with a 30s failure cooldown."""
-    global _LAST_AUTH_FAIL_TS
+    global _LAST_AUTH_FAIL_TS, _LAST_AUTH_FAIL_WALL_TS
     with _AUTH_LOCK:
         now = time.monotonic()
         fail_ts = max(
@@ -64,7 +67,23 @@ def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
             float(_LAST_AUTH_FAIL_TS or 0.0),
         )
         if fail_ts > 0.0 and (now - fail_ts) < _AUTH_FAIL_COOLDOWN_SEC:
-            return False
+            _ck_newer = False
+            try:
+                _ck_fn = getattr(client, "_effective_cookie_file", None)
+                _ck_p = Path(_ck_fn()) if callable(_ck_fn) and _ck_fn() else Path(os.getenv("BRAIN_SESSION_COOKIES_PATH", r"C:\quant_envs\state\brain_session_cookies.json"))
+                if _ck_p.is_file() and _LAST_AUTH_FAIL_WALL_TS > 0.0 and float(_ck_p.stat().st_mtime) > _LAST_AUTH_FAIL_WALL_TS:
+                    _ck_newer = True
+            except Exception as _ck_exc:
+                logger.debug("worldquant_brain/multi_sim_client.py:cookie mtime check skipped: %s", _ck_exc)
+            if getattr(client, "is_authenticated", False) or _ck_newer:
+                _LAST_AUTH_FAIL_TS = 0.0
+                _LAST_AUTH_FAIL_WALL_TS = 0.0
+                try:
+                    setattr(client, "_multi_sim_last_auth_fail_ts", 0.0)
+                except Exception as _clr_exc:
+                    logger.debug("worldquant_brain/multi_sim_client.py:fail_ts clear skipped: %s", _clr_exc)
+            else:
+                return False
 
         ok_ts = float(getattr(client, "_multi_sim_last_auth_ok_ts", 0.0) or 0.0)
         if getattr(client, "is_authenticated", False):
@@ -106,6 +125,7 @@ def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
         except Exception as _auth_exc:
             if getattr(_auth_exc, "reason", "") == "LOCAL_SIGNIN_COOLDOWN" or "LOCAL_SIGNIN_COOLDOWN" in str(_auth_exc).upper():
                 _LAST_AUTH_FAIL_TS = time.monotonic()
+                _LAST_AUTH_FAIL_WALL_TS = time.time()
                 try:
                     setattr(client, "last_auth_error", str(_auth_exc)[:240])
                     setattr(client, "_multi_sim_last_auth_fail_ts", _LAST_AUTH_FAIL_TS)
@@ -116,6 +136,7 @@ def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
         now_after = time.monotonic()
         if ok:
             _LAST_AUTH_FAIL_TS = 0.0
+            _LAST_AUTH_FAIL_WALL_TS = 0.0
             try:
                 setattr(client, "_multi_sim_last_auth_fail_ts", 0.0)
                 setattr(client, "_multi_sim_last_auth_ok_ts", now_after)
@@ -124,6 +145,7 @@ def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
             return True
 
         _LAST_AUTH_FAIL_TS = now_after
+        _LAST_AUTH_FAIL_WALL_TS = time.time()
         try:
             setattr(client, "_multi_sim_last_auth_fail_ts", now_after)
         except Exception as _silent_exc:
@@ -608,16 +630,20 @@ def _request_with_retry(
         _net_excs: tuple[type[BaseException], ...] = (OSError, TimeoutError, _req_mod.RequestException)
     except Exception:
         _net_excs = (OSError, TimeoutError)
-    for attempt in range(max_retries + 1):
+    refreshed_401 = False
+    attempt = 0
+    while True:
         try:
             resp = client.session.request(method, url, json=json_body, params=params, timeout=timeout)
         except _net_excs:
             if attempt < max_retries:
                 time.sleep(min(1.0 * (2**attempt), min(15.0, _sleep_cap)))
+                attempt += 1
                 continue
             raise
         code = int(getattr(resp, "status_code", 0) or 0)
-        if code == 401 and attempt == 0:
+        if code == 401 and not refreshed_401:
+            refreshed_401 = True
             if _ensure_authenticated(client, force_refresh=True):
                 continue
             return resp
@@ -636,13 +662,17 @@ def _request_with_retry(
             if (not retry_on_429) or _is_auth_rate_or_captcha_error(resp_text) or attempt >= max_retries:
                 return resp
             time.sleep(min(max(1.0, retry_after), _sleep_cap))
+            attempt += 1
             continue
         if code in (500, 502, 503, 504) and attempt < max_retries:
             time.sleep(min(2.0 * (2**attempt), min(30.0, _sleep_cap)))
+            attempt += 1
             continue
         if 200 <= code < 300:
             if str(method or "").upper() == "POST" and str(url or "").rstrip("/").endswith("/simulations"):
                 _SIM_TOKEN_BUCKET.record_success()
+            return resp
+        return resp
         return resp
     return resp
 
@@ -857,16 +887,46 @@ def is_non_numeric_metadata_field(field_id: str) -> bool:
 _GLOBAL_SIM_LOCK = threading.Lock()
 _GLOBAL_SIM_SEM_CAP: int = 0
 _GLOBAL_SIM_SEM: threading.BoundedSemaphore | None = None
+_GLOBAL_SIM_SEM_HOLDERS: int = 0
 _GLOBAL_POST_PACE_LOCK = threading.Lock()
 _GLOBAL_LAST_POST_TS: float = 0.0
 
 
-def _get_global_sim_semaphore() -> threading.BoundedSemaphore:
+class _TrackedSimSemaphore:
+    def __init__(self, inner: threading.BoundedSemaphore) -> None:
+        self._inner = inner
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        global _GLOBAL_SIM_SEM_HOLDERS
+        ok = self._inner.acquire(blocking=blocking, timeout=timeout)
+        if ok:
+            with _GLOBAL_SIM_LOCK:
+                _GLOBAL_SIM_SEM_HOLDERS += 1
+        return bool(ok)
+
+    def release(self) -> None:
+        global _GLOBAL_SIM_SEM_HOLDERS
+        try:
+            self._inner.release()
+        finally:
+            with _GLOBAL_SIM_LOCK:
+                _GLOBAL_SIM_SEM_HOLDERS = max(0, _GLOBAL_SIM_SEM_HOLDERS - 1)
+
+    def __enter__(self) -> _TrackedSimSemaphore:
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        self.release()
+        return False
+
+
+def _get_global_sim_semaphore() -> Any:
     global _GLOBAL_SIM_SEM, _GLOBAL_SIM_SEM_CAP
     cap = bronze_max_concurrent_sims()
     with _GLOBAL_SIM_LOCK:
-        if _GLOBAL_SIM_SEM is None or _GLOBAL_SIM_SEM_CAP != cap:
-            _GLOBAL_SIM_SEM = threading.BoundedSemaphore(cap)
+        if _GLOBAL_SIM_SEM is None or (_GLOBAL_SIM_SEM_CAP != cap and _GLOBAL_SIM_SEM_HOLDERS == 0):
+            _GLOBAL_SIM_SEM = _TrackedSimSemaphore(threading.BoundedSemaphore(cap))
             _GLOBAL_SIM_SEM_CAP = cap
         return _GLOBAL_SIM_SEM
 
@@ -1029,8 +1089,9 @@ def _simulate_single_fallback(
             is_auth_blk = status_text == "AUTH_FAILED" or _is_auth_rate_or_captcha_error(err_text)
             is_rl_blk = (not is_auth_blk) and (status_text == "RATE_LIMITED" or _is_rate_limit_error(err_text))
             if is_auth_blk or is_rl_blk:
-                abort_info["status"] = "AUTH_FAILED" if is_auth_blk else "RATE_LIMITED"
-                abort_info["error"] = err_text or ("Authentication blocked" if is_auth_blk else "429 rate-limited during single-sim fallback")
+                with neut_lock:
+                    abort_info["status"] = "AUTH_FAILED" if is_auth_blk else "RATE_LIMITED"
+                    abort_info["error"] = err_text or ("Authentication blocked" if is_auth_blk else "429 rate-limited during single-sim fallback")
                 abort_event.set()
             return out
         except Exception as exc:
@@ -1042,8 +1103,9 @@ def _simulate_single_fallback(
             is_rl = (not is_auth) and _is_rate_limit_error(err_text)
             fail_status = "AUTH_FAILED" if is_auth else ("RATE_LIMITED" if is_rl else "FAILED")
             if is_auth or is_rl:
-                abort_info["status"] = fail_status
-                abort_info["error"] = err_text
+                with neut_lock:
+                    abort_info["status"] = fail_status
+                    abort_info["error"] = err_text
                 abort_event.set()
             return {
                 "success": False,
@@ -1319,12 +1381,13 @@ def simulate_multi_alpha(
             _r_txt = str(getattr(resp, "text", "") or "")
             if _is_auth_rate_or_captcha_error(_r_txt):
                 break
-            _raw_ra = resp.headers.get("Retry-After") if resp is not None else None
-            try:
-                _ra_s = float(_raw_ra) if _raw_ra else (3.0 * (2**_post_att))
-            except (TypeError, ValueError):
-                _ra_s = 3.0 * (2**_post_att)
-            time.sleep(min(max(1.0, _ra_s), 30.0))
+            if fallback_item_delay <= 0:
+                _raw_ra = resp.headers.get("Retry-After") if resp is not None else None
+                try:
+                    _ra_s = float(_raw_ra) if _raw_ra else (3.0 * (2**_post_att))
+                except (TypeError, ValueError):
+                    _ra_s = 3.0 * (2**_post_att)
+                time.sleep(min(max(1.0, _ra_s), 30.0))
             continue
         if code in (500, 502, 503, 504) and _post_att < 3:
             time.sleep(min(2.0 * (2**_post_att), 30.0))

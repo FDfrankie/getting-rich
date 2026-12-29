@@ -140,13 +140,15 @@ def build_failure_repair_mutations(
         s2["neutralization"] = _pick_supported_neutralization(reg, _neut_cands, exclude=orig_neut)
         s2["truncation"] = 0.03
         s2["decay"] = _clamp_repair_decay(reg, dly, 6, s2.get("decay"))
-        muts.append(("FIX_CORR_ORTHO_CROWDING", ortho, s2))
+        if ortho != expr:
+            muts.append(("FIX_CORR_ORTHO_CROWDING", ortho, s2))
         if not has_semicolon:
             _vneut_expr = ortho if (_has_wrapper(ortho, "vector_neut") or _heavy_cnt >= 5) else f"vector_neut(winsorize(zscore({expr}), std=3.0), rank(ts_mean(returns, 20)))"
             s2b = dict(s2)
             s2b["neutralization"] = _pick_supported_neutralization(reg, ("STATISTICAL", "SLOW_AND_FAST", "SECTOR", "INDUSTRY", "SUBINDUSTRY"), exclude=s2["neutralization"])
             s2b["decay"] = _clamp_repair_decay(reg, dly, 8, s2b.get("decay"))
-            muts.append(("FIX_CORR_ORTHO_VNEUT_L2", _vneut_expr, s2b))
+            if _vneut_expr != expr:
+                muts.append(("FIX_CORR_ORTHO_VNEUT_L2", _vneut_expr, s2b))
             if _heavy_cnt < 5 and not _has_wrapper(expr, "vector_neut") and not _has_wrapper(expr, "group_neutralize"):
                 _ortho_vol = f"group_neutralize(winsorize(vector_neut(zscore({_replace_short_window(expr, min_win=40)}), rank(ts_std_dev(returns, 20))), std=3.0), subindustry)"
                 s2v = dict(s2)
@@ -422,6 +424,9 @@ def run_post_mortem_auto_repair(
                         "expression": _ex_fb,
                         "settings": dict(row.get("settings") or {"region": row.get("region") or "USA", "delay": 1}),
                         "failed_codes": list(row.get("failed_codes") or []),
+                        "dataset_id": str(row.get("dataset_id") or (row.get("settings") or {}).get("dataset_id") or "post_mortem_repair"),
+                        "prod_corr": row.get("prod_corr") if row.get("prod_corr") is not None else row.get("prod_correlation"),
+                        "self_corr": row.get("self_corr") if row.get("self_corr") is not None else row.get("self_correlation"),
                         "tier_prio": 0,
                     })
 
@@ -575,7 +580,7 @@ def run_post_mortem_auto_repair(
     seen_keys: set[str] = set()
 
     try:
-        existing_qids = queue.existing_queue_ids(cooldown_hours=24.0) if hasattr(queue, "existing_queue_ids") else set()
+        existing_qids = queue.existing_queue_ids(cooldown_hours=168.0) if hasattr(queue, "existing_queue_ids") else set()
         neg_hyp_ids: set[str] = set()
         exhausted_alpha_ids: set[str] = set()
         try:
@@ -607,14 +612,43 @@ def run_post_mortem_auto_repair(
                 reject_counts["PARENT_PREFILTER_FE04_FE19_FE22"] += 1
                 continue
             muts = build_failure_repair_mutations(src["expression"], src["settings"], src["failed_codes"], bank)
+            _src_pc = float(src.get("prod_corr") or 0.0) if src.get("prod_corr") is not None else 0.0
+            _src_sc = float(src.get("self_corr") or 0.0) if src.get("self_corr") is not None else 0.0
+            _src_ds_l = str(src.get("dataset_id") or "").strip().lower()
+            _src_core_flds: set[str] = set()
+            try:
+                from worldquant_brain.pre_sim_guard import extract_core_fields as _pm_ecf_s
+                _src_core_flds = set(_pm_ecf_s(src["expression"]))
+            except Exception as _scf_exc:
+                import logging as _pm_scf_lg
+                _pm_scf_lg.getLogger(__name__).debug("src core fields skipped: %s", _scf_exc)
             for tag, m_expr, m_sett in muts:
                 if len(survivors) >= int(max_repairs):
                     break
+                if (_src_pc >= 0.80 or _src_sc >= 0.80) and tag != "FIX_OLD_SIM_REFRESH":
+                    _mut_ds_l = str(m_sett.get("dataset_id") or _src_ds_l).strip().lower()
+                    _mut_core_flds = set(_src_core_flds)
+                    try:
+                        from worldquant_brain.pre_sim_guard import extract_core_fields as _pm_ecf_m
+                        _mut_core_flds = set(_pm_ecf_m(m_expr))
+                    except Exception as _mcf_exc:
+                        import logging as _pm_mcf_lg
+                        _pm_mcf_lg.getLogger(__name__).debug("mut core fields skipped: %s", _mcf_exc)
+                    if _mut_ds_l == _src_ds_l and _mut_core_flds == _src_core_flds:
+                        reject_counts["HARD_CORR_80_NO_DS_SWAP"] += 1
+                        continue
                 reg = str(m_sett.get("region") or "USA").upper()
                 dly = int(m_sett.get("delay") if m_sett.get("delay") is not None else 1)
+                _skel_dedup = extract_expression_skeleton(m_expr) if "extract_expression_skeleton" in globals() else m_expr
+                _flds_dedup = ",".join(sorted(_pm_ecf_m(m_expr))) if " _pm_ecf_m" in globals() else ""
+                try:
+                    from worldquant_brain.pre_sim_guard import extract_core_fields as _pm_ecf_d
+                    _flds_dedup = ",".join(sorted(_pm_ecf_d(m_expr)))
+                except Exception:
+                    _flds_dedup = ""
                 key = (
                     f"{reg}|{dly}|{m_sett.get('neutralization', '')}|{m_sett.get('decay', '')}|"
-                    f"{m_sett.get('truncation', '')}|{m_sett.get('simulationMode', '')}|{m_expr}"
+                    f"{m_sett.get('truncation', '')}|{m_sett.get('simulationMode', '')}|{_skel_dedup}|{_flds_dedup}"
                 )
                 if key in seen_keys:
                     reject_counts["DUPLICATE"] += 1

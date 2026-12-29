@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-29T09:10:22.734554+00:00",
-  "head_applied_patch": "P602",
-  "next_patch_id": 603,
+  "updated_at_utc": "2026-12-29T18:26:43.830337+00:00",
+  "head_applied_patch": "P603",
+  "next_patch_id": 604,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -442,187 +442,56 @@
     "P602"
   ],
   "pending_upgrade": null,
-  "notes": "Consolidated P245-P287 + child-cancel split retry + gaussian/2X variants + pending pyramid tags + Crypto 20x leg USD SL & tail-vol guard + v230/v454/v675/v687 + Crypto v67 KB.",
+  "notes": "Consolidated P245-P287 + child-cancel split retry + gaussian/2X variants + pending pyramid tags + Crypto 20x leg USD SL & tail-vol guard + v230/v783 + Crypto v67 KB.",
   "applied_patches": [
+    "P299",
+    "P300",
+    "P301",
+    "P304",
+    "P305",
     "P307",
     "P308",
-    "P305",
-    "P304",
-    "P301",
-    "P300",
-    "P299",
     "P344",
     "P345",
-    "P348",
     "P346",
-    "P349",
     "P347",
+    "P348",
+    "P349",
     "P350",
     "P351",
     "P352",
-    {
-      "id": "P353",
-      "summary": "Survey-driven GP evolution: inject 3,781 Power-Pool kb_runtime_seeds as Gen-0 parents, add 4 Survey grammar motifs (Signal-in-Sync, Dual-Horizon, Vol-Regime-Gated, Size-Residual-Winsor), enforce Survey risk-handled neutralizations (FAST/CROWDING/SLOW_AND_FAST/REVERSION_AND_MOMENTUM), TWN/KOR anti-sign-flip & APAC maxTrade/truncation=0.05 guardrails.",
-      "files": [
-        "worldquant_brain/gp_alpha_synthesizer.py",
-        "worldquant_brain/alpha_factory_v2.py",
-        "tests/test_p353_survey_driven_gp_evolution_and_risk_neut.py"
-      ]
-    },
-    {
-      "id": "P354",
-      "summary": "Prefer free LINE replyToken over monthly-capped Push API for patch apply and health tests: hold replyToken until background worker finishes (<20s fast path replies final result directly with 0 Push quota; >20s slow path sends progress via replyToken and falls back to push on completion).",
-      "files": [
-        "notifications/line_remote_ops.py",
-        "tests/test_p349_apply_all_patches_and_auto_smooth_restart.py",
-        "tests/test_p354_prefer_free_reply_token_for_line_ops.py"
-      ]
-    },
-    {
-      "id": "P377",
-      "name": "line_remote_ops_missing_os_import",
-      "applied_at_utc": "2026-12-16T16:41:05.641482+00:00"
-    },
-    {
-      "id": "P378",
-      "summary": "Daily consolidation & upgrades: apply P373-P377, prune v429-v446 & redundant survey snapshots, consolidate docs into AGENTS.md + docs/QUANT_OPS_RUNBOOK.md, unify scripts/quant_ops_cli.py, extract worldquant_brain/shared_constants.py, upgrade KB v759 + 6,057-entry survey (100,991 docs), add tail/vec_avg/scarce-dataset templates & USA D0 lane, and upgrade Crypto Maker Post-Only fee-ratio gate + EWMA/GARCH vol targeting & Funding/OI crowding deleveraging.",
-      "files": [
-        "AGENTS.md",
-        "CLAUDE.md",
-        "GEMINI.md",
-        "README.md",
-        "docs/QUANT_OPS_RUNBOOK.md",
-        "scripts/quant_ops_cli.py",
-        "scripts/kb_pipeline.py",
-        "scripts/line_ops_cli.py",
-        "worldquant_brain/shared_constants.py",
-        "worldquant_brain/alpha_factory_v2.py",
-        "worldquant_brain/fastexpr_linter.py",
-        "worldquant_brain/throughput_and_prescreen.py",
-        "worldquant_brain/multi_sim_client.py",
-        "crypto_trading/execution_cost_filter.py",
-        "crypto_trading/order_execution_service.py",
-        "crypto_trading/risk_manager.py",
-        "crypto_trading/bot_runner.py",
-        "tests/test_p378_daily_consolidation_and_upgrades.py"
-      ]
-    },
-    {
-      "id": "P392",
-      "name": "miner_quarantine_persist_and_dead_batch_burn_fix",
-      "applied_at_utc": "2026-12-17T06:06:56.166971+00:00"
-    },
-    {
-      "id": "P393",
-      "name": "fix_daily_stats_reset_hour_zero_wipe",
-      "applied_at_utc": "2026-12-17T06:11:40.585675+00:00"
-    },
-    {
-      "id": "P394",
-      "name": "unblock_submit_resim_and_1k_throughput",
-      "summary": "Unblock 2/2 daily submission quota (lower Slot2 buffer 5->2, allow USA high-Sharpe elites in Slot2, park 42 stale sub-1.58 pending zombies -> LOW_VF_STANDBY, tighten archive backfill to >=1.58 & <=6d, auto-requeue OLD_SIMULATION elites into ReserveRetestEngine), enable immediate startup flush + 60s fast retry, raise Multi-Sim batch cap 6->10 & AlphaFactoryV2 target_usable_per_day 100->1000, expand USA D0 pv/fundamental Expert-gap templates, add double-orthogonal PROD_CORR/CLUSTER_TEST/OLD_SIMULATION rescue mutators, and add idempotent scripts/recompile_kb_runtime_seeds.py.",
-      "applied_at_utc": "2026-12-17T06:43:15.316765+00:00",
-      "files": [
-        "worldquant_brain/submit_api.py",
-        "worldquant_brain/miner_service.py",
-        "worldquant_brain/alpha_factory_v2.py",
-        "worldquant_brain/near_miss_rescuer.py",
-        "scripts/recompile_kb_runtime_seeds.py",
-        "tests/test_p394_unblock_submit_resim_and_1k_throughput.py"
-      ]
-    },
-    {
-      "id": "P396",
-      "name": "lifo_10batch_and_zombie_purge",
-      "summary": "Enforce strict LIFO early-exit in ai_tuned_pool_loader.py (1-2 newest batch files scanned instead of all same-day files, exact 10000-bf_idx freshness rank), remove all 7 hardcoded min(eff_batch, 6) caps in miner_service.py to unlock full 10/10 Multi-Sim batches and raise ai_streak cap 2->3, and add atomic immediate_write SQL zombie purge in submit_api.py to cleanly park stale sub-1.58/sub-1.00 PENDING rows into LOW_VF_STANDBY.",
-      "applied_at_utc": "2026-12-17T07:32:39.992545+00:00",
-      "files": [
-        "worldquant_brain/ai_tuned_pool_loader.py",
-        "worldquant_brain/miner_service.py",
-        "worldquant_brain/submit_api.py",
-        "tests/test_p396_lifo_10batch_and_zombie_purge.py"
-      ]
-    },
+    "P353",
+    "P354",
+    "P377",
+    "P378",
+    "P392",
+    "P393",
+    "P394",
+    "P396",
     "P397",
-    {
-      "id": "P398",
-      "name": "gold_throughput_sweet_spot",
-      "applied_at_utc": "2026-12-17T09:29:51.589361+00:00"
-    },
+    "P398",
     "P399",
     "P400",
     "P401",
     "P402",
     "P403",
     "P404",
-    {
-      "id": "P405",
-      "name": "kb_v759_operator_gates_survey_dedup_crypto_wiring",
-      "applied_at_utc": "2026-12-17T16:15:00.000000+00:00"
-    },
+    "P405",
     "P406",
     "P407",
     "P408",
-    {
-      "id": "P409",
-      "name": "usa_d0_priority_seed_crypto_level0_sl_cap_and_ai_delta",
-      "applied_at_utc": "2026-12-17T18:50:00.000000+00:00"
-    },
-    {
-      "id": "P410",
-      "name": "crypto_profitability_statarb_deriv_and_lossless_survey_digest",
-      "applied_at_utc": "2026-12-17T19:12:00.000000+00:00"
-    },
-    {
-      "id": "P411",
-      "name": "quant_core_numeric_guards_and_survey_sync",
-      "applied_at_utc": "2026-12-17T19:40:00.000000+00:00"
-    },
-    {
-      "id": "P412",
-      "name": "brain_dispatch_stall_sqlite_indexes_lru_and_amr_unblock",
-      "applied_at_utc": "2026-12-17T19:45:00.000000+00:00"
-    },
-    {
-      "id": "P413",
-      "name": "line_bot_natural_replies_biometrics_notice_dedup_and_prescreen_fix",
-      "applied_at_utc": "2026-12-17T20:15:00.000000+00:00"
-    },
-    {
-      "id": "P441",
-      "name": "maker_fill_sl_floor_init",
-      "applied_at_utc": "2026-12-18T21:24:00.000000+00:00"
-    },
-    {
-      "id": "P442",
-      "name": "kb_v782_survey_14353_consolidation_fnd6_oancf_d0_ind_rebalance_old_sim_queue",
-      "applied_at_utc": "2026-12-18T21:33:30.000000+00:00"
-    },
-    {
-      "id": "P446",
-      "name": "webui_gold_war_room_usdt_guardrails_kb_fts5_unified_shards_and_ai_pool_master",
-      "applied_at_utc": "2026-12-18T22:35:00.000000+00:00"
-    },
-    {
-      "id": "P450",
-      "name": "crypto_ablation_ledger_reconciliation_brain_replay_gdoc_cleanup_silent_excepts_and_test_reconcile",
-      "applied_at_utc": "2026-12-18T23:36:00.000000+00:00"
-    },
-    {
-      "id": "P468",
-      "name": "line_zero_quota_inbox_service_health_pool_consolidator_brain_ladder_and_crypto_partial_fill_fix",
-      "applied_at_utc": "2026-12-19T08:40:00.000000+00:00"
-    },
-    {
-      "id": "P473",
-      "name": "adaptive_pyramid_feedback_scheduler_vol_squeeze_funding_reconcile_cli_webui_forensics_and_line_diag",
-      "applied_at_utc": "2026-12-19T11:48:00.000000+00:00"
-    },
-    {
-      "id": "P479",
-      "name": "sol_drift_audit_purged_meta_labeling_rl_overlay_risk_parity_and_brain_surrogate",
-      "applied_at_utc": "2026-12-19T13:40:00.000000+00:00"
-    },
+    "P409",
+    "P410",
+    "P411",
+    "P412",
+    "P413",
+    "P441",
+    "P442",
+    "P446",
+    "P450",
+    "P468",
+    "P473",
+    "P479",
     "P583",
     "P584",
     "P585",
@@ -634,11 +503,19 @@
     "P591",
     "P592",
     "P593",
+    "P594",
+    "P595",
+    "P596",
+    "P597",
+    "P598",
+    "P599",
+    "P600",
     "P601",
-    "P602"
+    "P602",
+    "P603"
   ],
-  "latest_patch_id": "P602",
-  "last_updated": "2026-12-29T09:10:22Z",
+  "latest_patch_id": "P603",
+  "last_updated": "2026-12-29T18:26:43Z",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "patch_notes": {
@@ -751,7 +628,7 @@
     "P601": "P601: BRAIN single-dataset clustering, per-region timeout backoff, OOM dataset bans & SQLite lock contention fix: (1) ai_tuned_triage_index: _infer_expr_dataset_cluster() + GLB OOM vector filter (relation_strength_/entity_connection_type_) + SQL LIMIT 800 single-dataset clustering (fallback merge top-2, ASI/JPN/GLB cap=5 preserved; live smoke test 7/8 pure single-dataset, avg 138.8 chars). (2) miner_service: _timeout_backoff_regions set (preserving _timeout_backoff dict contract) gating backoff cap per region + auto-quarantine hook calling _underutil_producer.quarantine_dataset() on >=50% too-much-resource/MULTI_SIM_TIMEOUT. (3) underutilized_free_track: banned (GLB,event_relation), (JPN,pattern_scores), (IND,pv106), (EUR,multifactor_return_pred); added runtime quarantine_dataset() + _runtime_banned_ds in next_batch()/next_padding_items(); reordered _ONE_SLOT_PRIORITY_TARGETS (80% fast clean regions while keeping USA D0==1, EUR D1==4, GLB/JPN D1 present). (4) submit_api & continuous_feedback_engine: busy_timeout=10000 + timeout=10.0 on P594/P595 backfills + 3x locked retry on P595 PP pure backfill + mode=ro reads on alpha_vault.db/trade_logs. Live 24.84m sustained PID 3580 (zero competing pytest): headless_miner.log 215 done (ok=174, fail=41, qf=77, base=138, acc=2) = 519.3/hr (12,462/day; base 7,999, extra 4,463; ok-only 10,085/day); brain_pending_status 488.1/hr (proj24 total 11,714; base 7,833, extra 3,881, ai_tuned_sims_today=118); true alpha_vault.db 25m 427.2/hr (proj24 10,253; base 6,970, extra 3,283, PASSED=2) & 15m 552.0/hr (proj24 13,248; base 8,928, extra 4,320); live [P601_UF_QUARANTINE] caught (EUR,D1,model354) 10/10; 0 unknown_field, 0 too_much_resource, 0 401/PERSONA, timeout 7.3% ex-model354 (11.6% incl.). Crypto BINANCE_TESTNET PID 18452 (cycle=429, err.log=0 B, live_order_entry_approved=false): equity 4,660.31 USDT (peak 4,674.84), upnl +34.58 USDT, post_p596_cohort realized +26.71 USDT (8/13 = 61.54% WR, 20/21 = 95.2% Maker).",
     "P602": "P602 (builds on P601 4df48bc): BRAIN throughput/hit-rate recovery, Osmosis EUR_D1 deadline sprint, CorrModel unstick, Crypto 21s->low-latency & P596+ alpha fix, Ops hardening: (1) ai_tuned_triage_index: quality-first SQL ordering (tier A, ROUND(ev_score,2) DESC, corr_risk ASC, length tie-break), cluster EV*corr*osmosis*value scoring, EUR D1 3/12 tilt. (2) miner_service: defined/loaded _ai_cooled_regs & _ai_cooled_rd (fixes NameError), fixed P392_POST_FILTER_AFV2_TOPUP sanitize/lint/dedup/homogeneous append, reset multi_sim_client._LAST_AUTH_FAIL_TS on hot-cookie wakeup & async flush/SA. (3) multi_sim_client: isolated GET/alpha 429 from global POST _SIM_TOKEN_BUCKET, released _GLOBAL_SIM_SEM before retry sleep (fixed indent after loop break), widened _metric_waits (0.5,1.5,3.0,4.5,5.5). (4) consultant_rules/ai_tuned_pool_loader/d0_and_ast_engine: reserved 1-2 EUR D1 slots before 2027-01-03 (keeping USA D0>=2), raised scan cap 120->240 & unified EV sort, added EVQ recompute_pending_ev_scores() (recomputed 608 rows, EUR_D1=34) & LIMIT 600. (5) submit_api/account_telemetry/post_mortem_repair: LOW_SUB_UNIVERSE_SHARPE -> NEEDS_REPAIR + prefilter, preserved sub_universe_sharpe on PRE_SUBMIT, PRAGMA guard for self_correlation, EUR D1 Osmosis tier 5 & SLOT2 exemption, PP max_sc 0.50, strip-before-split parenthetical theme normalization, exclude=orig_neut + top-level FIX_D0_SUBUNIV_*. (6) local_alpha_prescreener/pre_sim_guard/continuous_feedback_engine: kept post-PS auc intact (raw_auc separate), non-zero fallback on untrusted corr gate (corr_fallback_applied=True), low-sample smooth_eb mr boost, pure-PV core field fallback + has_outer_orthogonalization_ast(), per-scope EUR_D1<15 whitespace trigger, #893 filter before seen_close_keys. (7) multi_symbol_runner/bot_runner/order_execution_service/headless_crypto_bot/export_crypto_pnl_to_drive: incremental BTC/4h/1d/1h caches (matched prefetch keys), timestamped _cycle_ticker_override used at all 5 sites, parallel fetch_open_orders prefetch, _apply_protected_stop_loss() ratchet across HOLD/SOFT_UNWIND/REBALANCE, SOFT_UNWIND latch on _su_ok only, CROSS_IOC pre/post-cancel remaining check, OrderIntent IOC/TIF, fixed post_p596_cohort.alpha_pnl_usdt (0.0 -> +34.8273 USDT). (8) line_remote_ops/line_ops_cli/labs_ocr_bridge/telemetry_reader: PYTEST_AND_PUSH thread-start guard, tunnel recycle 90s->150s, removed lockfile unlink TOCTOU, exposed projected_24h/post_p596/latency/ioc fields. (9) Cleaned 3 stale _staging scripts & 6.11 MB root .tmp."
   },
-  "updated_at_taipei": "2026-12-29 17:10:22+08:00",
+  "updated_at_taipei": "2026-12-30 02:26:43+08:00",
   "patches": [
     {
       "patch_id": "P471",

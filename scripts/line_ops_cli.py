@@ -536,6 +536,7 @@ def run_tunnel() -> int:
 
     def _public_liveness_loop() -> None:
         consec_fails = 0
+        unverified_since = 0.0
         while True:
             with _STATE_LOCK:
                 cur_ok_pre = bool(_TUNNEL_STATE.get("ok"))
@@ -550,14 +551,17 @@ def run_tunnel() -> int:
                 cur_url = str(_TUNNEL_STATE.get("tunnel_url") or "")
                 cur_ok = bool(_TUNNEL_STATE.get("ok"))
                 updated_ep = float(_TUNNEL_STATE.get("updated_at_epoch") or 0.0)
-            ref_ep = updated_ep if updated_ep > 0 else spawn_epoch_box[0]
-            age_s = time.time() - ref_ep if ref_ep > 0 else 0.0
             if not cur_ok:
-                if ref_ep > 0 and age_s >= 150.0:
+                if unverified_since <= 0.0:
+                    unverified_since = spawn_epoch_box[0] if spawn_epoch_box[0] > 0 else time.time()
+                age_s = time.time() - unverified_since
+                if age_s >= 150.0:
                     print("[LINE_TUNNEL] Tunnel unverified >150s; recycling tunnel process...", flush=True)
                     _terminate_child(child)
                     consec_fails = 0
+                    unverified_since = 0.0
                 continue
+            unverified_since = 0.0
             ok_pub, err_pub = _probe_public_health(cur_url, timeout_s=10.0)
             if ok_pub:
                 consec_fails = 0

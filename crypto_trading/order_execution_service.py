@@ -150,17 +150,20 @@ class OrderExecutionService:
             "client_tag": intent.client_tag,
             "reduce_only": bool(intent.reduce_only),
         }
-        if intent.is_ioc or str(intent.time_in_force or "").strip().upper() == "IOC":
+        _want_ioc = (norm_otype == "LIMIT") and (intent.is_ioc or str(intent.time_in_force or "").strip().upper() == "IOC")
+        if _want_ioc:
             exec_kwargs["post_only"] = False
             exec_kwargs["time_in_force"] = "IOC"
         elif eff_post_only:
             exec_kwargs["post_only"] = True
             exec_kwargs["time_in_force"] = "GTX"
-        elif intent.time_in_force:
+        elif norm_otype == "LIMIT" and intent.time_in_force:
             exec_kwargs["time_in_force"] = str(intent.time_in_force).strip().upper()
         try:
             return self.order_manager.execute_with_idempotency(**exec_kwargs)
         except TypeError:
+            if _want_ioc:
+                raise
             exec_kwargs.pop("post_only", None)
             exec_kwargs.pop("time_in_force", None)
             return self.order_manager.execute_with_idempotency(**exec_kwargs)
@@ -261,6 +264,7 @@ def build_binance_futures_order_params(
     hedge_mode: bool = False,
     closing_position_side: str | None = None,
     post_only: bool = False,
+    time_in_force: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Return (endpoint_path, params) compliant with Binance USD-M 2025-12+ Algo Order & Hedge Mode rules."""
     if isinstance(quantity, bool):
@@ -299,7 +303,11 @@ def build_binance_futures_order_params(
         if not (math.isfinite(px_f) and px_f > 0.0):
             raise ValueError(f"{otype} order requires finite positive price, got {price!r}")
         params["price"] = px_f
-        params["timeInForce"] = "GTX" if (post_only and otype == "LIMIT") else "GTC"
+        _req_tif = str(time_in_force or "").strip().upper()
+        if otype == "LIMIT" and _req_tif in ("IOC", "FOK", "GTX", "GTC"):
+            params["timeInForce"] = _req_tif
+        else:
+            params["timeInForce"] = "GTX" if (post_only and otype == "LIMIT") else "GTC"
     if hedge_mode:
         if closing_position_side is not None and str(closing_position_side).strip():
             pos_side = str(closing_position_side).strip().upper()

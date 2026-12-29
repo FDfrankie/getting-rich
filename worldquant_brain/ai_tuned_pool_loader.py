@@ -612,17 +612,32 @@ def load_ai_tuned_pool_batch(
                         else:
                             _excl_cn = set()
                             try:
+                                from worldquant_brain.ai_tuned_triage_index import _canon_norm as _cn_norm_fn
+                            except Exception:
+                                _cn_norm_fn = lambda s: " ".join(str(s or "").strip().split()).lower()
+                            try:
                                 _vtbls = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() if r and r[0]}
                                 if "funnel_reference_db" in _vtbls:
-                                    for (_ve,) in conn.execute("SELECT expression FROM funnel_reference_db ORDER BY rowid DESC LIMIT 4000").fetchall():
-                                        _vn = " ".join(str(_ve or "").strip().split())
-                                        if _vn:
-                                            _excl_cn.add(_vn)
+                                    for (_ve, _vsj) in conn.execute("SELECT expression, settings_json FROM funnel_reference_db ORDER BY rowid DESC LIMIT 4000").fetchall():
+                                        _vn = _cn_norm_fn(str(_ve or ""))
+                                        if not _vn:
+                                            continue
+                                        _vr = "USA"
+                                        _vd = 1
+                                        if _vsj:
+                                            try:
+                                                _vp = json.loads(str(_vsj))
+                                                if isinstance(_vp, dict):
+                                                    _vr = str(_vp.get("region") or "USA").strip().upper() or "USA"
+                                                    _vd = int(_vp.get("delay") if _vp.get("delay") is not None else 1)
+                                            except Exception:
+                                                _vr, _vd = "USA", 1
+                                        _excl_cn.add((_vr, _vd, _vn))
                                 if "alphas" in _vtbls:
-                                    for (_ae,) in conn.execute("SELECT expression FROM alphas ORDER BY rowid DESC LIMIT 1000").fetchall():
-                                        _an = " ".join(str(_ae or "").strip().split())
+                                    for (_ae, _ar, _ad) in conn.execute("SELECT expression, COALESCE(UPPER(region),'USA'), COALESCE(delay,1) FROM alphas ORDER BY rowid DESC LIMIT 1000").fetchall():
+                                        _an = _cn_norm_fn(str(_ae or ""))
                                         if _an:
-                                            _excl_cn.add(_an)
+                                            _excl_cn.add((str(_ar or "USA").strip().upper() or "USA", int(_ad if _ad is not None else 1), _an))
                             except Exception as _cn_exc:
                                 _logger.debug("vault canon norms preload skipped: %s", _cn_exc)
                             _VAULT_CANON_NORMS_CACHE[_db_cache_k] = (_now_cn, _excl_cn)
@@ -642,8 +657,10 @@ def load_ai_tuned_pool_batch(
                                 _t_fidx = None
                             try:
                                 _tq_hit = _QUARANTINED_FIELDS_CACHE.get(_db_cache_k)
+                                _t_qdatasets: set[tuple[str, str]] = set()
                                 if _tq_hit is not None and (_now_cn - _tq_hit[0]) < 180.0:
                                     _t_qfields = _tq_hit[1]
+                                    _t_qdatasets = _tq_hit[2] if len(_tq_hit) >= 3 else set()
                                 else:
                                     _t_qfields = set()
                                     _tqtbls = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() if r and r[0]}
@@ -651,14 +668,29 @@ def load_ai_tuned_pool_batch(
                                         _tqcols = [str(r[1]) for r in conn.execute("PRAGMA table_info(afv2_quarantine)").fetchall() if len(r) > 1]
                                         _tqcol = next((c for c in ("field_name", "key", "quarantine_key") if c in _tqcols), None)
                                         if _tqcol:
-                                            for (_tqk,) in conn.execute(f"SELECT {_tqcol} FROM afv2_quarantine WHERE {_tqcol} LIKE 'fld:%'").fetchall():
-                                                _tqp = str(_tqk or "").split(":", 2)
-                                                if len(_tqp) == 3 and _tqp[1] and _tqp[2]:
+                                            for (_tqk,) in conn.execute(f"SELECT {_tqcol} FROM afv2_quarantine WHERE {_tqcol} LIKE 'fld:%' OR {_tqcol} LIKE 'ds:%'").fetchall():
+                                                _tqk_s = str(_tqk or "")
+                                                _tqp = _tqk_s.split(":", 2)
+                                                if _tqk_s.startswith("fld:") and len(_tqp) == 3 and _tqp[1] and _tqp[2]:
                                                     _t_qfields.add((_tqp[1].strip().upper(), _tqp[2].strip().lower()))
-                                    _QUARANTINED_FIELDS_CACHE[_db_cache_k] = (_now_cn, _t_qfields)
+                                                elif _tqk_s.startswith("ds:") and len(_tqp) == 3 and _tqp[1] and _tqp[2]:
+                                                    _t_qdatasets.add((_tqp[1].strip().upper(), _tqp[2].strip().lower()))
+                                                elif _tqk_s.startswith("ds:") and len(_tqp) == 2 and _tqp[1]:
+                                                    _t_qdatasets.add(("ALL", _tqp[1].strip().lower()))
+                                    try:
+                                        from worldquant_brain.alpha_factory_v2 import _load_empirical_dead_datasets as _load_emp_dead
+                                        for _ed_item in (_load_emp_dead(db_p) or ()):
+                                            if isinstance(_ed_item, tuple) and len(_ed_item) == 2:
+                                                _t_qdatasets.add((str(_ed_item[0]).strip().upper(), str(_ed_item[1]).strip().lower()))
+                                            elif isinstance(_ed_item, str) and _ed_item.strip():
+                                                _t_qdatasets.add(("ALL", _ed_item.strip().lower()))
+                                    except Exception as _emp_exc:
+                                        _logger.debug("empirical dead datasets load skipped: %s", _emp_exc)
+                                    _QUARANTINED_FIELDS_CACHE[_db_cache_k] = (_now_cn, _t_qfields, _t_qdatasets)
                             except Exception as _tq_exc:
                                 _logger.debug("turbo quarantine load skipped: %s", _tq_exc)
                                 _t_qfields = None
+                                _t_qdatasets = set()
                         _turbo_items = _pop_t_turbo(
                             _t_idx_p,
                             seen_hashes,
@@ -668,6 +700,7 @@ def load_ai_tuned_pool_batch(
                             exclude_canon_norms=_excl_cn,
                             field_index=_t_fidx,
                             quarantined_fields=_t_qfields,
+                            quarantined_datasets=_t_qdatasets,
                             last_region=_LAST_DISPATCHED_REG_BY_DB.get(_db_cache_k, ""),
                             prefer_quick_only=prefer_quick_only,
                             force_quick_d1=force_quick_d1,

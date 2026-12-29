@@ -235,4 +235,4 @@ def test_p602_miner_service_and_ops_static_contracts() -> None:
 
     br = (root / "crypto_trading" / "bot_runner.py").read_text(encoding="utf-8")
     assert "def _apply_protected_stop_loss(" in br
-    assert "if _su_ok:" in br
+    assert "if _su_ok" in br

@@ -274,7 +274,7 @@ def run_brain_feedback_cycle(
                 retrained = bool(res.get("saved"))
                 pass_saved = bool(res.get("pass_saved", retrained))
                 corr_saved = bool(res.get("corr_saved", retrained))
-                if retrained:
+                if retrained or pass_saved or corr_saved:
                     _persisted_meta = _read_json_dict(meta_path) if meta_path.is_file() else {}
                     if _persisted_meta:
                         model_summary = dict(_persisted_meta)
@@ -295,8 +295,30 @@ def run_brain_feedback_cycle(
                             _logger.debug("last_retrain_attempt metadata write skipped: %s", _mu_exc)
                     if not model_summary:
                         model_summary = res
+            else:
+                last_attempt_rows = total_rows
+                last_attempt_utc = datetime.now(timezone.utc).isoformat()
+                train_error = str(res.get("error") or res.get("reason") or "RETRAIN_NOT_OK")
+                if meta_path.is_file() and prev_meta:
+                    try:
+                        _meta_upd = dict(prev_meta)
+                        _meta_upd["last_retrain_attempt_total_rows"] = last_attempt_rows
+                        _meta_upd["last_retrain_attempt_utc"] = last_attempt_utc
+                        atomic_write_json(meta_path, _meta_upd, indent=2, ensure_ascii=False, allow_nan=False)
+                    except Exception as _mu_exc:
+                        _logger.debug("last_retrain_attempt metadata write skipped: %s", _mu_exc)
         except Exception as _tr_exc:
+            last_attempt_rows = total_rows
+            last_attempt_utc = datetime.now(timezone.utc).isoformat()
             train_error = f"{type(_tr_exc).__name__}: {_tr_exc}"
+            if meta_path.is_file() and prev_meta:
+                try:
+                    _meta_upd = dict(prev_meta)
+                    _meta_upd["last_retrain_attempt_total_rows"] = last_attempt_rows
+                    _meta_upd["last_retrain_attempt_utc"] = last_attempt_utc
+                    atomic_write_json(meta_path, _meta_upd, indent=2, ensure_ascii=False, allow_nan=False)
+                except Exception as _mu_exc:
+                    _logger.debug("last_retrain_attempt metadata write skipped: %s", _mu_exc)
             _logger.warning("train_brain_surrogate_models failed; keeping prev_meta: %s", train_error)
 
     prior_shift_refreshed = False
@@ -504,7 +526,7 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path, *, min_boost_prof
         mult = 1.0
         if nsym == top_rp_sym and port_sharpe > 0.50:
             prof_tr = profile_trades_by_sym.get(nsym)
-            if prof_tr is None or prof_tr >= min_tr:
+            if prof_tr is not None and prof_tr >= min_tr:
                 mult += 0.10
             else:
                 low_sample_blocked.append(nsym)
@@ -796,14 +818,23 @@ def run_continuous_feedback_cycle(
                         max_pairs_other=30,
                         seed=int(datetime.now(timezone.utc).strftime("%Y%m%d%H")),
                     )
-                    payload["brain"]["last_genetic_run_utc"] = now_utc
-                    payload["brain"]["ast_genetic_evolution"] = {
-                        "ok": True,
-                        "skipped": False,
-                        "new_elites_appended": int(_gen_res.get("new_elites_appended") or 0),
-                        "total_rolling_count": int(_gen_res.get("total_rolling_count") or 0),
-                        "elapsed_seconds": _gen_res.get("elapsed_seconds"),
-                    }
+                    _gen_ok = bool(isinstance(_gen_res, Mapping) and _gen_res.get("ok", True) and not _gen_res.get("error"))
+                    if _gen_ok:
+                        payload["brain"]["last_genetic_run_utc"] = now_utc
+                        payload["brain"]["ast_genetic_evolution"] = {
+                            "ok": True,
+                            "skipped": False,
+                            "new_elites_appended": int(_gen_res.get("new_elites_appended") or 0),
+                            "total_rolling_count": int(_gen_res.get("total_rolling_count") or 0),
+                            "elapsed_seconds": _gen_res.get("elapsed_seconds"),
+                        }
+                    else:
+                        payload["brain"]["last_genetic_run_utc"] = _last_gen_utc
+                        payload["brain"]["ast_genetic_evolution"] = {
+                            "ok": False,
+                            "skipped": False,
+                            "error": str((_gen_res or {}).get("error") if isinstance(_gen_res, Mapping) else "GENETIC_SYNTH_FAILED"),
+                        }
                 else:
                     payload["brain"]["last_genetic_run_utc"] = _last_gen_utc
                     payload["brain"]["ast_genetic_evolution"] = {
@@ -814,6 +845,22 @@ def run_continuous_feedback_cycle(
                     }
             except Exception as _gen_exc:
                 payload["brain"]["ast_genetic_evolution"] = {"ok": False, "error": str(_gen_exc)}
+            if not dry_run:
+                try:
+                    from worldquant_brain.osmosis_and_superalpha_optimizer import build_osmosis_allocation_plan
+                    _osm_plan = build_osmosis_allocation_plan(
+                        vault_db_path=st_dir / "alpha_vault.db",
+                        output_path=root / "data_persistence" / "osmosis_allocation_plan.json",
+                    )
+                    if isinstance(_osm_plan, Mapping):
+                        payload["brain"]["osmosis_plan"] = {
+                            "ok": bool(_osm_plan.get("ok")),
+                            "eligible_scope_count": int(_osm_plan.get("eligible_scope_count") or 0),
+                            "shortfall_scopes": int(_osm_plan.get("shortfall_scopes") or 0),
+                            "eur_d1_status": str(((_osm_plan.get("scopes") or {}).get("EUR_D1") or {}).get("status") or ""),
+                        }
+                except Exception as _osm_exc:
+                    payload["brain"]["osmosis_plan"] = {"ok": False, "error": str(_osm_exc)}
             try:
                 from worldquant_brain.ai_tuned_triage_index import update_ai_tuned_triage_incremental
 

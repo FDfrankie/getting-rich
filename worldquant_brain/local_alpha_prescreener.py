@@ -400,13 +400,13 @@ def is_pure_pv_fastexpr(expression: str, available_fields: set[str] | frozenset[
         tree = validate_fastexpr_ast(expression)
     except Exception:
         return False
-    call_func_ids = {
-        node.func.id for node in ast.walk(tree)
+    call_func_node_ids = {
+        id(node.func) for node in ast.walk(tree)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     }
     for node in ast.walk(tree):
         if isinstance(node, ast.Name):
-            if node.id in call_func_ids:
+            if id(node) in call_func_node_ids:
                 continue
             if node.id.lower() not in allowed_ids:
                 return False
@@ -853,7 +853,7 @@ def prescreen_candidates(
         if eh in _pre_seen:
             continue
         _pre_seen.add(eh)
-        if bypass_non_pv and not is_pure_pv_fastexpr(norm, available_fields=PURE_PV_FIELDS):
+        if bypass_non_pv and not is_pure_pv_fastexpr(norm, available_fields=panel_fields):
             if _pre_bypass < max_bypass_count:
                 _pre_bypass += 1
             continue
@@ -1578,6 +1578,27 @@ def _compute_corr_sample_weights(
     mean_w = float(np.mean(w))
     if mean_w > 1e-12:
         w = w / mean_w
+    w = np.maximum(w, 0.05)
+    min_ess = max(120.0, 0.15 * float(n)) if n >= 200 else 0.0
+    if min_ess > 0.0 and sw_hl > 0.0 and sw_hl < 1e9:
+        cur_hl = float(sw_hl)
+        for _ in range(4):
+            sw_sum = float(np.sum(w))
+            sw_sq = float(np.sum(w * w))
+            ess = (sw_sum * sw_sum) / max(1e-12, sw_sq)
+            if ess >= min_ess:
+                break
+            cur_hl *= 2.0
+            w_soft = np.exp(-np.log(2.0) * (float(n - 1) - np.arange(n, dtype=np.float64)) / cur_hl)
+            if reg_alpha > 0.0:
+                w_soft = w_soft * rw
+            if core_pow > 0.0:
+                w_soft = w_soft * cw
+            mw_s = float(np.mean(w_soft))
+            w = np.maximum(w_soft / mw_s if mw_s > 1e-12 else w_soft, 0.05)
+    mean_w_final = float(np.mean(w))
+    if mean_w_final > 1e-12:
+        w = w / mean_w_final
     return w
 
 
@@ -2089,8 +2110,17 @@ def train_brain_surrogate_models(
         c_tok7_prior_w = 10.0
         n_chk = len(X_chk_raw)
         c_cut = max(40, min(n_chk - 20, int(n_chk * float(train_frac))))
+        chk_ts_vals = [_parse_corr_ts(r[6]) for r in X_chk_raw]
         purge_gap = max(0, min(10, n_chk // 150)) if n_chk >= 200 else 0
         c_tr_end = max(40, c_cut - purge_gap)
+        if c_cut < n_chk and chk_ts_vals[c_cut] > 0.0:
+            _t_va0 = chk_ts_vals[c_cut]
+            _t_end = c_cut
+            while _t_end > 40 and chk_ts_vals[_t_end - 1] > 0.0 and (_t_va0 - chk_ts_vals[_t_end - 1]) < 86400.0:
+                _t_end -= 1
+            if _t_end < c_tr_end:
+                c_tr_end = _t_end
+                purge_gap = c_cut - c_tr_end
 
         chk_feat_dicts = [feat_rows[i] for i, m in enumerate(checked_arr) if m]
         chk_tok_sets = [tok_sets[i] for i, m in enumerate(checked_arr) if m]
@@ -2102,7 +2132,6 @@ def train_brain_surrogate_models(
             float(len(chk_tok_sets[j])) / max(1.0, float(len({t for t in _SURROGATE_TOKEN_RE.findall(str(X_chk_raw[j][0] or "").lower()) if t not in _stop_toks and len(t) >= 3})))
             for j in range(n_chk)
         ]
-        chk_ts_vals = [_parse_corr_ts(r[6]) for r in X_chk_raw]
 
         def _build_corr_split_matrices(tr_stop: int, va_start: int, va_stop: int) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
             c_reg_f: _Counter[str] = _Counter()
@@ -2142,22 +2171,19 @@ def train_brain_surrogate_models(
                     ta_mean = float(np.mean(ta_rates))
                     ta_max = float(max(ta_rates))
                     ta_max_cnt = float(max(tok_all_a[(reg_cu, tk_e)] for tk_e in toks_c))
-                    if frozen_max_ts is not None and ts_c > 0.0 and frozen_max_ts > 0.0 and (ts_c - frozen_max_ts) > (7.0 * 86400.0):
-                        t7_mean = ta_mean
-                        t7_max = ta_max
-                    else:
-                        t7_f_loc: _Counter[str] = _Counter()
-                        t7_a_loc: _Counter[str] = _Counter()
-                        if ts_c > 0.0:
-                            cut_7d = ts_c - 7.0 * 86400.0
-                            for ev_ts, ev_reg, ev_toks, ev_y in c_recent_events:
-                                if ev_reg == reg_cu and ev_ts >= cut_7d:
-                                    for tk_e in ev_toks:
-                                        t7_a_loc[tk_e] += 1.0
-                                        t7_f_loc[tk_e] += ev_y
-                        t7_rates = [(t7_f_loc[tk_e] + c_tok7_prior_w * rr_c) / (t7_a_loc[tk_e] + c_tok7_prior_w) for tk_e in toks_c]
-                        t7_mean = float(np.mean(t7_rates))
-                        t7_max = float(max(t7_rates))
+                    ref_ts = min(ts_c, frozen_max_ts) if (frozen_max_ts is not None and frozen_max_ts > 0.0 and ts_c > 0.0) else ts_c
+                    t7_f_loc: _Counter[str] = _Counter()
+                    t7_a_loc: _Counter[str] = _Counter()
+                    if ref_ts > 0.0:
+                        cut_7d = ref_ts - 7.0 * 86400.0
+                        for ev_ts, ev_reg, ev_toks, ev_y in c_recent_events:
+                            if ev_reg == reg_cu and ev_ts >= cut_7d:
+                                for tk_e in ev_toks:
+                                    t7_a_loc[tk_e] += 1.0
+                                    t7_f_loc[tk_e] += ev_y
+                    t7_rates = [(t7_f_loc[tk_e] + c_tok7_prior_w * rr_c) / (t7_a_loc[tk_e] + c_tok7_prior_w) for tk_e in toks_c]
+                    t7_mean = float(np.mean(t7_rates))
+                    t7_max = float(max(t7_rates))
                 else:
                     t7_mean = rr_c
                     t7_max = rr_c
@@ -2179,9 +2205,10 @@ def train_brain_surrogate_models(
                 _r30_a = 0.0
                 _rd7_f = 0.0
                 _rd7_a = 0.0
-                if ts_c > 0.0 and (frozen_max_ts is None or frozen_max_ts <= 0.0 or (ts_c - frozen_max_ts) <= (30.0 * 86400.0)):
-                    _c7 = ts_c - 7.0 * 86400.0
-                    _c30 = ts_c - 30.0 * 86400.0
+                _ref_ts_r = min(ts_c, frozen_max_ts) if (frozen_max_ts is not None and frozen_max_ts > 0.0 and ts_c > 0.0) else ts_c
+                if _ref_ts_r > 0.0:
+                    _c7 = _ref_ts_r - 7.0 * 86400.0
+                    _c30 = _ref_ts_r - 30.0 * 86400.0
                     for _ets, _ereg, _edly, _eds, _ey in c_rdd_events:
                         if _ereg == reg_cu and _edly == _di_v and _eds == ds_cl and _ets >= _c30:
                             _r30_a += 1.0
@@ -2321,7 +2348,7 @@ def train_brain_surrogate_models(
         yc_tr, yc_va = yc_chk[:c_tr_end], yc_chk[c_cut:]
         reg_c_va = reg_chk[c_cut:]
         dly_c_va = chk_dly_list[c_cut:]
-        sw_hl = 400.0
+        sw_hl = max(400.0, 0.25 * float(len(yc_tr)))
         corr_reg_alpha = 0.15
         corr_core_pow = 0.50
         corr_lr_c = 0.02
@@ -2540,11 +2567,19 @@ def train_brain_surrogate_models(
                 _logger.debug("CorrModel calibration skipped: %s", _cal_exc)
                 corr_calibrator = {"kind": "temperature", "temperature": 1.0}
 
+        def _safe_roc_auc(y_t: np.ndarray, y_p: np.ndarray) -> float:
+            try:
+                if len(np.unique(y_t)) < 2:
+                    return 0.5
+                return float(roc_auc_score(y_t, y_p))
+            except Exception:
+                return 0.5
+
         corr_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
         corr_clf.fit(Xc_tr, yc_tr, logisticregression__sample_weight=sw_c)
         corr_probs_raw_va = np.asarray(corr_clf.predict_proba(Xc_va)[:, 1], dtype=np.float64)
         lr_probs_va = _apply_calibrator(corr_probs_raw_va, corr_calibrator)
-        lr_auc = round(float(roc_auc_score(yc_va, lr_probs_va)), 4)
+        lr_auc = round(_safe_roc_auc(yc_va, lr_probs_va), 4)
         lr_brier, lr_ece = _compute_brier_and_ece(yc_va, lr_probs_va)
         corr_candidates_report["logistic_calibrated"] = {
             "auc": lr_auc,
@@ -2560,64 +2595,26 @@ def train_brain_surrogate_models(
             try:
                 xgb_va_clf.fit(Xc_tr, yc_tr, sample_weight=sw_c)
                 xgb_raw_va = np.asarray(xgb_va_clf.predict_proba(Xc_va)[:, 1], dtype=np.float64)
-                xgb_raw_auc = round(float(roc_auc_score(yc_va, xgb_raw_va)), 4)
+                xgb_raw_auc = round(_safe_roc_auc(yc_va, xgb_raw_va), 4)
                 xgb_raw_brier, xgb_raw_ece = _compute_brier_and_ece(yc_va, xgb_raw_va)
                 corr_candidates_report["xgb_raw"] = {
                     "auc": xgb_raw_auc,
                     "brier": round(float(xgb_raw_brier), 4),
                     "ece": round(float(xgb_raw_ece), 4),
                 }
-                _tr_prior_v = float(np.average(yc_tr, weights=sw_c)) if float(np.sum(sw_c)) > 0.0 else float(np.mean(yc_tr))
-                _seed_ps_tr = _build_prior_shift_state(
-                    [int(v) for v in yc_tr],
-                    reg_chk[:c_tr_end],
-                    enabled=True,
-                    estimator_kind="xgb_prior_shift",
-                    sample_weights=sw_c,
-                )
-                xgb_ps_va = _apply_causal_prior_shift_series(
-                    xgb_raw_va,
-                    yc_va,
-                    reg_c_va,
-                    train_prior=_tr_prior_v,
-                    seed_global=_seed_ps_tr["recent_labels_global"],
-                    seed_by_region=_seed_ps_tr["recent_labels_by_region"],
-                    smooth_eb=False,
-                )
-                xgb_ps_auc = round(float(roc_auc_score(yc_va, xgb_ps_va)), 4)
-                xgb_ps_brier, xgb_ps_ece = _compute_brier_and_ece(yc_va, xgb_ps_va)
-                corr_candidates_report["xgb_prior_shift"] = {
-                    "auc": xgb_ps_auc,
-                    "brier": round(float(xgb_ps_brier), 4),
-                    "ece": round(float(xgb_ps_ece), 4),
-                }
                 lr_blend_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.02, random_state=42))
                 lr_blend_clf.fit(Xc_tr, yc_tr, logisticregression__sample_weight=sw_c)
                 blend_obj = {"xgb": xgb_va_clf, "lr": lr_blend_clf, "w_xgb": 0.5}
                 blend_raw_va = _predict_corr_estimator_proba(blend_obj, Xc_va)
-                blend_eb_va = _apply_causal_prior_shift_series(
-                    blend_raw_va,
-                    yc_va,
-                    reg_c_va,
-                    train_prior=_tr_prior_v,
-                    seed_global=_seed_ps_tr["recent_labels_global"],
-                    seed_by_region=_seed_ps_tr["recent_labels_by_region"],
-                    alpha_struct=0.60,
-                    damp=0.75,
-                    window=35,
-                    m_glob=6.0,
-                    m_reg=10.0,
-                    smooth_eb=True,
-                )
-                blend_eb_auc = round(float(roc_auc_score(yc_va, blend_eb_va)), 4)
-                blend_eb_brier, blend_eb_ece = _compute_brier_and_ece(yc_va, blend_eb_va)
-                corr_candidates_report["xgb_lr_smooth_eb"] = {
-                    "auc": blend_eb_auc,
-                    "brier": round(float(blend_eb_brier), 4),
-                    "ece": round(float(blend_eb_ece), 4),
+                blend_raw_auc = round(_safe_roc_auc(yc_va, blend_raw_va), 4)
+                blend_raw_brier, blend_raw_ece = _compute_brier_and_ece(yc_va, blend_raw_va)
+                corr_candidates_report["xgb_lr_blend_raw"] = {
+                    "auc": blend_raw_auc,
+                    "brier": round(float(blend_raw_brier), 4),
+                    "ece": round(float(blend_raw_ece), 4),
                 }
                 def _cand_obj(brier_v: float, ece_v: float, auc_v: float) -> float:
-                    return float(brier_v) + 1.5 * float(ece_v) - 0.25 * float(auc_v)
+                    return float(brier_v) + 0.75 * float(ece_v) - 0.55 * float(auc_v)
                 best_obj = _cand_obj(lr_brier, lr_ece, lr_auc)
                 selected_raw_probs_va = corr_probs_raw_va
                 if _cand_obj(xgb_raw_brier, xgb_raw_ece, xgb_raw_auc) < best_obj - 1e-4:
@@ -2627,28 +2624,21 @@ def train_brain_surrogate_models(
                     selected_raw_probs_va = xgb_raw_va
                     selected_model_obj = xgb_va_clf
                     selected_cal_obj = None
-                if _cand_obj(xgb_ps_brier, xgb_ps_ece, xgb_ps_auc) < best_obj - 1e-4:
-                    best_obj = _cand_obj(xgb_ps_brier, xgb_ps_ece, xgb_ps_auc)
-                    selected_kind = "xgb_prior_shift"
-                    corr_probs_va = xgb_ps_va
-                    selected_raw_probs_va = xgb_raw_va
-                    selected_model_obj = xgb_va_clf
-                    selected_cal_obj = None
-                if _cand_obj(blend_eb_brier, blend_eb_ece, blend_eb_auc) < best_obj - 1e-4:
-                    best_obj = _cand_obj(blend_eb_brier, blend_eb_ece, blend_eb_auc)
-                    selected_kind = "xgb_lr_smooth_eb"
-                    corr_probs_va = blend_eb_va
+                if _cand_obj(blend_raw_brier, blend_raw_ece, blend_raw_auc) < best_obj - 1e-4:
+                    best_obj = _cand_obj(blend_raw_brier, blend_raw_ece, blend_raw_auc)
+                    selected_kind = "xgb_lr_blend_raw"
+                    corr_probs_va = blend_raw_va
                     selected_raw_probs_va = blend_raw_va
                     selected_model_obj = blend_obj
                     selected_cal_obj = None
             except Exception as _xgb_fit_exc:
-                _logger.debug("XGB_PRIOR_SHIFT corr training skipped: %s", _xgb_fit_exc)
+                _logger.debug("XGB corr training skipped: %s", _xgb_fit_exc)
         else:
             selected_raw_probs_va = corr_probs_raw_va
         corr_estimator_kind = selected_kind
         corr_clf = selected_model_obj
         corr_calibrator = selected_cal_obj
-        corr_auc = round(float(roc_auc_score(yc_va, corr_probs_va)), 4)
+        corr_auc = round(_safe_roc_auc(yc_va, corr_probs_va), 4)
         corr_p20 = _precision_at_k(yc_va, corr_probs_va, 20)
         corr_p50 = _precision_at_k(yc_va, corr_probs_va, 50)
         if isinstance(corr_clf, dict) and corr_clf.get("xgb") is not None and hasattr(corr_clf["xgb"], "feature_importances_"):
@@ -2914,7 +2904,8 @@ def train_brain_surrogate_models(
         corr_cal = _calibrate_corr_threshold(yp_va, yc_va_f, corr_probs_va)
         corr_brier, corr_ece = _compute_brier_and_ece(yc_va_f, corr_probs_va)
         corr_reg_metrics = _regional_metrics(yc_va_f, corr_probs_va, reg_va)
-        corr_rd_metrics = _regional_delay_metrics(yc_va_f, corr_probs_va, reg_va, dly_va) if 'dly_va' in locals() else {}
+        dly_va = [int(r[3] if r[3] is not None else 1) for r in X_raw[cut:]]
+        corr_rd_metrics = _regional_delay_metrics(yc_va_f, corr_probs_va, reg_va, dly_va)
         _wr_m_f = compute_weighted_within_region_metrics(corr_rd_metrics)
         corr_within_auc = _wr_m_f["within_region_corr_auc"]
         corr_within_ece = _wr_m_f["within_region_corr_ece"]
@@ -2990,10 +2981,6 @@ def train_brain_surrogate_models(
     _use_pass_new = pass_accept or (not _prev_art.get("pass_model"))
     _use_corr_new = corr_accept or (not _prev_art.get("corr_model"))
     _save_any = bool(pass_accept or corr_accept)
-    if corr_conditional_used and (not corr_accept) and _prev_m:
-        _prev_auc_guard = float(_prev_m.get("corr_auc") or 0.0)
-        if float(corr_auc) < _prev_auc_guard - 0.01:
-            _save_any = False
     if _save_any and (_use_pass_new or _use_corr_new):
         out_dir.mkdir(parents=True, exist_ok=True)
         _eff_pass_model = pass_clf if _use_pass_new else _prev_art.get("pass_model")
@@ -3151,6 +3138,8 @@ def train_brain_surrogate_models(
             "corr": corr_reg_metrics,
         },
         "regional_delay_metrics": corr_rd_metrics,
+        "within_region_corr_auc": corr_within_auc,
+        "within_region_corr_ece": corr_within_ece,
         "top_features_pass": pass_imp,
         "top_features_corr": corr_imp,
     }

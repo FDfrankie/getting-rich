@@ -372,17 +372,17 @@ def build_osmosis_allocation_plan(
             sum_pts = sum(pts_list)
             for r, pts in zip(selected, pts_list):
                 wt = pts / float(scope_budget_points)
-                proxy_ic_sharpe += wt * float(r["ic_sharpe"])
+                proxy_ic_sharpe += wt * _finite_float(r.get("ic_sharpe"), 0.0)
                 allocations.append(
                     {
                         "alpha_id": r["alpha_id"],
                         "points": int(pts),
-                        "weight_pct": round(wt * 100.0, 2),
-                        "sharpe": r["sharpe"],
-                        "ic_sharpe": r["ic_sharpe"],
-                        "ic_drop_pct": r["ic_drop_pct"],
-                        "fitness": r["fitness"],
-                        "turnover": r["turnover"],
+                        "weight_pct": round(_finite_float(wt * 100.0, 0.0), 2),
+                        "sharpe": _finite_float(r.get("sharpe"), 0.0),
+                        "ic_sharpe": _finite_float(r.get("ic_sharpe"), 0.0),
+                        "ic_drop_pct": _finite_float(r.get("ic_drop_pct"), 0.0),
+                        "fitness": _finite_float(r.get("fitness"), 0.0),
+                        "turnover": _finite_float(r.get("turnover"), 0.0),
                         "category": r["category"],
                     }
                 )
@@ -397,9 +397,14 @@ def build_osmosis_allocation_plan(
             "gap_raw": gap_raw,
             "gap_ic_clean": gap_clean,
             "sum_points": int(sum_pts),
-            "proxy_ic_sharpe": round(proxy_ic_sharpe, 4),
+            "proxy_ic_sharpe": round(_finite_float(proxy_ic_sharpe, 0.0), 4),
             "excluded_ic60": [
-                {"alpha_id": r["alpha_id"], "sharpe": r["sharpe"], "ic_sharpe": r["ic_sharpe"], "ic_drop_pct": r["ic_drop_pct"]}
+                {
+                    "alpha_id": r["alpha_id"],
+                    "sharpe": _finite_float(r.get("sharpe"), 0.0),
+                    "ic_sharpe": _finite_float(r.get("ic_sharpe"), 0.0),
+                    "ic_drop_pct": _finite_float(r.get("ic_drop_pct"), 0.0),
+                }
                 for r in excluded
             ],
             "allocations": allocations,
@@ -426,9 +431,8 @@ def build_osmosis_allocation_plan(
         "scopes": scopes_out,
     }
     if output_path is not None:
-        import json as _json_osm
         from pathlib import Path as _Path_osm
+        from quant_core.io_utils import atomic_write_json as _awj_osm
         out_p = _Path_osm(output_path)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_bytes((_json_osm.dumps(plan, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+        _awj_osm(out_p, plan, indent=2, ensure_ascii=False, allow_nan=False)
     return plan

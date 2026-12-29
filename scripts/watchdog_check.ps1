@@ -57,7 +57,13 @@ function Write-JsonAtomic([string]$path, $obj) {
 
 function Send-WebhookAlert([string]$title, [string]$content) {
     if ($isDryRun) { return }
-    $alertKey = ($title + "|" + $content).GetHashCode()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($title)
+        $alertKey = ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace("-", "").Substring(0, 16)
+    } finally {
+        $sha.Dispose()
+    }
     $dedupFile = Join-Path $localStateDir "watchdog_alert_dedup.json"
     $nowUtc = [DateTimeOffset]::UtcNow
     try {
@@ -305,18 +311,28 @@ try {
             if (-not $brainCooldownActive) {
                 $minerUptimeSec = ((Get-Date) - $activeProc.CreationDate).TotalSeconds
                 if ($brainStatusAge -gt 1800 -and $minerUptimeSec -gt 600) {
-                    Write-Audit "P462_STALE_BRAIN_MINER brain_pending_status.json (age=$([int]$brainStatusAge)s > 1800s, uptime=$([int]$minerUptimeSec)s) -> recycling hung Quant_BrainMiner"
-                    $minerProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-                    Start-Sleep -Seconds 2
-                    $remMiners = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' })
-                    if ($remMiners.Count -eq 0) {
-                        Start-ScheduledTask -TaskName "Quant_BrainMiner" -ErrorAction SilentlyContinue
-                        Start-Sleep -Seconds 2
-                        $newMiners = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' })
-                        Write-Audit "RESTARTED Quant_BrainMiner (P462 stale heartbeat recovery, alive=$($newMiners.Count))"
-                        Send-WebhookAlert "[WARN] WATCHDOG_BRAIN_RECYCLE" "Quant_BrainMiner recycled (stale $([int]$brainStatusAge)s > 1800s, alive=$($newMiners.Count))"
+                    $p462CdFile = Join-Path $localStateDir "p462_recycle_cooldown.txt"
+                    $p462CdOk = $true
+                    if (Test-Path $p462CdFile) {
+                        if ((((Get-Date) - (Get-Item $p462CdFile).LastWriteTime).TotalMinutes) -lt 30) { $p462CdOk = $false }
+                    }
+                    if (-not $p462CdOk) {
+                        Write-Audit "SKIPPED P462_STALE_BRAIN_MINER recycle: cooldown (<30m)"
                     } else {
-                        Write-Audit "WARN P462 recycle skipped restart: $($remMiners.Count) stale miner PID(s) still exiting"
+                        Write-Audit "P462_STALE_BRAIN_MINER brain_pending_status.json (age=$([int]$brainStatusAge)s > 1800s, uptime=$([int]$minerUptimeSec)s) -> recycling hung Quant_BrainMiner"
+                        $minerProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+                        Start-Sleep -Seconds 2
+                        $remMiners = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' })
+                        if ($remMiners.Count -eq 0) {
+                            Start-ScheduledTask -TaskName "Quant_BrainMiner" -ErrorAction SilentlyContinue
+                            Start-Sleep -Seconds 2
+                            $newMiners = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' })
+                            Write-Audit "RESTARTED Quant_BrainMiner (P462 stale heartbeat recovery, alive=$($newMiners.Count))"
+                            Send-WebhookAlert "[WARN] WATCHDOG_BRAIN_RECYCLE" "Quant_BrainMiner recycled (stale $([int]$brainStatusAge)s > 1800s, alive=$($newMiners.Count))"
+                            Set-Content -Path $p462CdFile -Value ([DateTimeOffset]::UtcNow.ToString("o")) -Encoding UTF8 -Force
+                        } else {
+                            Write-Audit "WARN P462 recycle skipped restart: $($remMiners.Count) stale miner PID(s) still exiting"
+                        }
                     }
                 }
             }
@@ -630,12 +646,20 @@ if (-not $isDryRun) {
     if ((Test-Path $quantOpsCli) -and ((-not (Test-Path $fbStatePath)) -or (((Get-Date) - (Get-Item $fbStatePath).LastWriteTime).TotalMinutes -ge 60))) {
         try {
             $fbProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match 'quant_ops_cli\.py.*feedback-loop' })
+            $fbCdFile = Join-Path $localStateDir "feedback_loop_trigger_cooldown.txt"
+            $fbCdOk = $true
+            if (Test-Path $fbCdFile) {
+                if ((((Get-Date) - (Get-Item $fbCdFile).LastWriteTime).TotalMinutes) -lt 60) { $fbCdOk = $false }
+            }
             if ($fbProcs.Count -gt 0) {
                 Write-Audit "SKIPPED hourly feedback-loop trigger: already running (count=$($fbProcs.Count))"
+            } elseif (-not $fbCdOk) {
+                Write-Audit "SKIPPED hourly feedback-loop trigger: cooldown (<60m)"
             } else {
                 $fbOut = Join-Path $localLogsDir "continuous_feedback.out.log"
                 $fbErr = Join-Path $localLogsDir "continuous_feedback.err.log"
                 Start-Process -FilePath $pyExe -ArgumentList "-B `"$quantOpsCli`" feedback-loop --scope all" -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $fbOut -RedirectStandardError $fbErr
+                Set-Content -Path $fbCdFile -Value ([DateTimeOffset]::UtcNow.ToString("o")) -Encoding UTF8 -Force
                 Write-Audit "TRIGGERED background hourly continuous feedback-loop (P499)"
             }
         } catch {
@@ -716,8 +740,13 @@ try {
             Write-Audit "CLEANED duplicate cloud worldquant_brain\alpha_vault.db (canonical at $localVaultDb)"
         }
     }
-    Get-ChildItem -Path $dir -Directory -Recurse -Filter "__pycache__" -ErrorAction SilentlyContinue | ForEach-Object {
-        Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    $pcLastFile = Join-Path $localStateDir "pycache_clean_last.txt"
+    $doPcClean = (-not (Test-Path $pcLastFile)) -or ((((Get-Date) - (Get-Item $pcLastFile).LastWriteTime).TotalMinutes) -ge 60)
+    if ($doPcClean) {
+        Get-ChildItem -Path $dir -Directory -Recurse -Filter "__pycache__" -ErrorAction SilentlyContinue | ForEach-Object {
+            Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Set-Content -Path $pcLastFile -Value ([DateTimeOffset]::UtcNow.ToString("o")) -Encoding UTF8 -Force
     }
     foreach ($cacheDir in @("$dir\.pytest_cache", "$dir\.ruff_cache")) {
         if (Test-Path $cacheDir) {
