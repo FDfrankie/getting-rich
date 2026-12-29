@@ -1,15 +1,15 @@
 {
   "ok": true,
   "schema_version": 2,
-  "shadow_only": false,
+  "shadow_only": true,
   "live_order_entry_approved": false,
-  "updated_at_utc": "2026-12-26T09:14:58.640020+00:00",
-  "latest_1d_bar_utc": "2026-12-25T00:00:00+00:00",
-  "data_stale_days": 1.39,
+  "updated_at_utc": "2026-12-28T23:15:25.023892+00:00",
+  "latest_1d_bar_utc": "2026-12-27T00:00:00+00:00",
+  "data_stale_days": 1.97,
   "stale_warning": false,
   "cache_refresh": {
     "skipped": 0,
-    "appended": 0,
+    "appended": 24,
     "errors": 0
   },
   "funding_panel_loaded": true,
@@ -27,57 +27,64 @@
     "LTCUSDT",
     "UNIUSDT"
   ],
-  "days_loaded": 1502,
+  "days_loaded": 1504,
   "promotion_gate": {
-    "passed": true,
-    "recommended_mode": "BINANCE_TESTNET_PAPER_ONLY",
+    "passed": false,
+    "decay_gated": true,
+    "block_reason": "OOS_DECAY_GATED",
+    "recommended_mode": "SHADOW_ONLY",
     "live_order_entry_approved": false,
-    "sharpe_2x": 0.8951,
-    "dsr_2x": 0.5606,
-    "cscv_pbo": 0.0857,
-    "corr_vs_trend": 0.2117,
+    "sharpe_2x": 0.9082,
+    "rolling_365d_sharpe": -0.7744,
+    "rolling_180d_sharpe": -0.2245,
+    "rolling_60d_sharpe": -5.7622,
+    "dsr_2x": 0.5717,
+    "cscv_pbo": 0.1143,
+    "corr_vs_trend": 0.1903,
     "folds_positive_2x": "3/4",
     "fee_1x": {
-      "days": 1502,
-      "final_nav": 2.13263,
-      "net_return_pct": 113.263,
-      "cagr_pct": 20.207,
-      "sharpe": 1.0038,
-      "sortino": 1.5912,
+      "days": 1504,
+      "final_nav": 2.157784,
+      "net_return_pct": 115.778,
+      "cagr_pct": 20.52,
+      "sharpe": 1.017,
+      "sortino": 1.6112,
       "max_dd_pct": 16.748,
-      "avg_daily_turnover": 0.2423,
-      "fee_drag_sum_pct": 9.097,
+      "avg_daily_turnover": 0.2422,
+      "fee_drag_sum_pct": 9.108,
       "funding_carry_sum_pct": 1.742,
-      "dsr": 0.6468
+      "dsr": 0.6573
     },
     "fee_2x": {
-      "days": 1502,
-      "final_nav": 1.947114,
-      "net_return_pct": 94.711,
-      "cagr_pct": 17.578,
-      "sharpe": 0.8951,
-      "sortino": 1.4188,
+      "days": 1504,
+      "final_nav": 1.969865,
+      "net_return_pct": 96.986,
+      "cagr_pct": 17.884,
+      "sharpe": 0.9082,
+      "sortino": 1.4389,
       "max_dd_pct": 17.599,
-      "avg_daily_turnover": 0.2423,
-      "fee_drag_sum_pct": 18.194,
+      "avg_daily_turnover": 0.2422,
+      "fee_drag_sum_pct": 18.216,
       "funding_carry_sum_pct": 1.742,
-      "dsr": 0.5606
+      "dsr": 0.5717
     },
     "fee_3x": {
-      "days": 1502,
-      "final_nav": 1.777703,
-      "net_return_pct": 77.77,
-      "cagr_pct": 15.005,
-      "sharpe": 0.7863,
-      "sortino": 1.2467,
+      "days": 1504,
+      "final_nav": 1.798279,
+      "net_return_pct": 79.828,
+      "cagr_pct": 15.306,
+      "sharpe": 0.7994,
+      "sortino": 1.2668,
       "max_dd_pct": 18.442,
-      "avg_daily_turnover": 0.2423,
-      "fee_drag_sum_pct": 27.291,
+      "avg_daily_turnover": 0.2422,
+      "fee_drag_sum_pct": 27.323,
       "funding_carry_sum_pct": 1.742,
-      "dsr": 0.4717
+      "dsr": 0.4828
     },
     "thresholds": {
       "sharpe_2x_gt": 0.6,
+      "rolling_365d_sharpe_gte": 0.3,
+      "rolling_180d_sharpe_gte": 0.0,
       "cscv_pbo_lt": 0.25,
       "abs_corr_lt": 0.25,
       "dsr_gt": 0.5
@@ -95,73 +102,61 @@
         "use_sharpe": false,
         "skip": 0
       },
-      "latest_bar_utc": "2026-12-25T00:00:00+00:00",
+      "latest_bar_utc": "2026-12-27T00:00:00+00:00",
       "latest_target_weights": {
-        "ETHUSDT": 0.1538,
-        "LINKUSDT": 0.1846,
-        "SUIUSDT": -0.1609,
-        "BNBUSDT": -0.197,
-        "NEARUSDT": -0.1421,
-        "UNIUSDT": 0.1616
+        "ETHUSDT": 0.1724,
+        "SUIUSDT": -0.1528,
+        "BTCUSDT": 0.1632,
+        "AVAXUSDT": -0.2087,
+        "NEARUSDT": -0.1385,
+        "UNIUSDT": 0.1644
       },
       "gross_exposure": 1.0,
-      "net_exposure": -0.0,
+      "net_exposure": 0.0,
       "maker_4bps_rt": {
-        "days": 1502,
-        "final_nav": 1.811264,
-        "net_return_pct": 81.126,
-        "cagr_pct": 15.529,
-        "sharpe": 0.7073,
-        "sortino": 1.1134,
+        "days": 1504,
+        "final_nav": 1.82521,
+        "net_return_pct": 82.521,
+        "cagr_pct": 15.722,
+        "sharpe": 0.7144,
+        "sortino": 1.1238,
         "max_dd_pct": 24.659,
-        "avg_daily_turnover": 0.3104,
-        "fee_drag_sum_pct": 11.656,
+        "avg_daily_turnover": 0.3105,
+        "fee_drag_sum_pct": 11.676,
         "funding_carry_sum_pct": 0.614,
-        "dsr": 0.4081
+        "dsr": 0.414
       },
       "taker_10bps_rt": {
-        "days": 1502,
-        "final_nav": 1.538301,
-        "net_return_pct": 53.83,
-        "cagr_pct": 11.033,
-        "sharpe": 0.5464,
-        "sortino": 0.8595,
+        "days": 1504,
+        "final_nav": 1.54972,
+        "net_return_pct": 54.972,
+        "cagr_pct": 11.217,
+        "sharpe": 0.5533,
+        "sortino": 0.8698,
         "max_dd_pct": 26.139,
-        "avg_daily_turnover": 0.3104,
-        "fee_drag_sum_pct": 27.975,
+        "avg_daily_turnover": 0.3105,
+        "fee_drag_sum_pct": 28.022,
         "funding_carry_sum_pct": 0.614,
-        "dsr": 0.2874
+        "dsr": 0.2925
       },
       "rolling_correlations": {
         "ETH_VT_TSMOM": {
-          "full": 0.1627,
-          "rolling_90d": 0.1268,
-          "rolling_30d": 0.0086
+          "full": 0.1487,
+          "rolling_90d": 0.0419,
+          "rolling_30d": 0.0544
         },
         "TREND_SLEEVE_EW": {
-          "full": 0.2798,
-          "rolling_90d": 0.0734,
-          "rolling_30d": 0.0458
+          "full": 0.2377,
+          "rolling_90d": 0.004,
+          "rolling_30d": 0.0828
         },
         "XRP_SPOT_DAILY": {
-          "full": -0.087,
-          "rolling_90d": -0.2683,
-          "rolling_30d": -0.2803
+          "full": -0.0872,
+          "rolling_90d": -0.3212,
+          "rolling_30d": -0.2953
         }
       },
       "recent_30d_history": [
-        {
-          "date": "2026-11-26",
-          "nav_m4": 1.970221,
-          "nav_t10": 1.679001,
-          "ret_m4_pct": 0.2419
-        },
-        {
-          "date": "2026-11-27",
-          "nav_m4": 1.962132,
-          "nav_t10": 1.671496,
-          "ret_m4_pct": -0.4106
-        },
         {
           "date": "2026-11-28",
           "nav_m4": 1.95978,
@@ -329,6 +324,18 @@
           "nav_m4": 1.811264,
           "nav_t10": 1.538301,
           "ret_m4_pct": 0.0719
+        },
+        {
+          "date": "2026-12-26",
+          "nav_m4": 1.81868,
+          "nav_t10": 1.544599,
+          "ret_m4_pct": 0.4094
+        },
+        {
+          "date": "2026-12-27",
+          "nav_m4": 1.82521,
+          "nav_t10": 1.54972,
+          "ret_m4_pct": 0.3591
         }
       ]
     },
@@ -343,74 +350,62 @@
         "rebal": 3,
         "deadband": 0.04
       },
-      "latest_bar_utc": "2026-12-25T00:00:00+00:00",
+      "latest_bar_utc": "2026-12-27T00:00:00+00:00",
       "latest_target_weights": {
-        "ETHUSDT": 0.212,
-        "LINKUSDT": -0.2222,
-        "SUIUSDT": -0.1823,
-        "BTCUSDT": -0.0548,
-        "NEARUSDT": -0.0955,
-        "LTCUSDT": 0.1683,
-        "UNIUSDT": 0.1197
+        "ETHUSDT": 0.2094,
+        "SUIUSDT": -0.1792,
+        "BTCUSDT": -0.014,
+        "DOGEUSDT": -0.2261,
+        "NEARUSDT": -0.0947,
+        "LTCUSDT": 0.1698,
+        "UNIUSDT": 0.1208
       },
-      "gross_exposure": 1.0548,
-      "net_exposure": -0.0548,
+      "gross_exposure": 1.014,
+      "net_exposure": -0.014,
       "maker_4bps_rt": {
-        "days": 1502,
-        "final_nav": 1.730332,
-        "net_return_pct": 73.033,
-        "cagr_pct": 14.253,
-        "sharpe": 0.709,
-        "sortino": 1.0025,
+        "days": 1504,
+        "final_nav": 1.759064,
+        "net_return_pct": 75.906,
+        "cagr_pct": 14.69,
+        "sharpe": 0.7263,
+        "sortino": 1.0266,
         "max_dd_pct": 25.156,
         "avg_daily_turnover": 0.2604,
-        "fee_drag_sum_pct": 9.78,
+        "fee_drag_sum_pct": 9.792,
         "funding_carry_sum_pct": 3.338,
-        "dsr": 0.4105
+        "dsr": 0.4245
       },
       "taker_10bps_rt": {
-        "days": 1502,
-        "final_nav": 1.508669,
-        "net_return_pct": 50.867,
-        "cagr_pct": 10.51,
-        "sharpe": 0.5593,
-        "sortino": 0.7914,
+        "days": 1504,
+        "final_nav": 1.533455,
+        "net_return_pct": 53.346,
+        "cagr_pct": 10.933,
+        "sharpe": 0.5766,
+        "sortino": 0.8155,
         "max_dd_pct": 25.834,
         "avg_daily_turnover": 0.2604,
-        "fee_drag_sum_pct": 23.471,
+        "fee_drag_sum_pct": 23.501,
         "funding_carry_sum_pct": 3.338,
-        "dsr": 0.2983
+        "dsr": 0.3108
       },
       "rolling_correlations": {
         "ETH_VT_TSMOM": {
-          "full": 0.0271,
-          "rolling_90d": 0.0671,
-          "rolling_30d": 0.2489
+          "full": 0.0547,
+          "rolling_90d": 0.1201,
+          "rolling_30d": 0.2313
         },
         "TREND_SLEEVE_EW": {
-          "full": 0.1253,
-          "rolling_90d": 0.1015,
-          "rolling_30d": 0.1853
+          "full": 0.1328,
+          "rolling_90d": 0.1625,
+          "rolling_30d": 0.2066
         },
         "XRP_SPOT_DAILY": {
-          "full": 0.0671,
-          "rolling_90d": 0.0943,
-          "rolling_30d": -0.2191
+          "full": 0.0665,
+          "rolling_90d": 0.0843,
+          "rolling_30d": -0.2532
         }
       },
       "recent_30d_history": [
-        {
-          "date": "2026-11-26",
-          "nav_m4": 1.780391,
-          "nav_t10": 1.556492,
-          "ret_m4_pct": -0.1034
-        },
-        {
-          "date": "2026-11-27",
-          "nav_m4": 1.791808,
-          "nav_t10": 1.566112,
-          "ret_m4_pct": 0.6412
-        },
         {
           "date": "2026-11-28",
           "nav_m4": 1.778913,
@@ -578,6 +573,18 @@
           "nav_m4": 1.730332,
           "nav_t10": 1.508669,
           "ret_m4_pct": -0.0318
+        },
+        {
+          "date": "2026-12-26",
+          "nav_m4": 1.748018,
+          "nav_t10": 1.524089,
+          "ret_m4_pct": 1.0221
+        },
+        {
+          "date": "2026-12-27",
+          "nav_m4": 1.759064,
+          "nav_t10": 1.533455,
+          "ret_m4_pct": 0.6319
         }
       ]
     },
@@ -586,75 +593,63 @@
         "b_weight": 0.5,
         "c_weight": 0.5
       },
-      "latest_bar_utc": "2026-12-25T00:00:00+00:00",
+      "latest_bar_utc": "2026-12-27T00:00:00+00:00",
       "latest_target_weights": {
-        "ETHUSDT": 0.1863,
-        "LINKUSDT": -0.0154,
-        "SUIUSDT": -0.1681,
-        "BTCUSDT": -0.024,
-        "BNBUSDT": -0.0951,
-        "NEARUSDT": -0.1154,
-        "LTCUSDT": 0.0876,
-        "UNIUSDT": 0.1441
+        "ETHUSDT": 0.1918,
+        "SUIUSDT": -0.1652,
+        "BTCUSDT": 0.0754,
+        "AVAXUSDT": -0.1035,
+        "DOGEUSDT": -0.1122,
+        "NEARUSDT": -0.1157,
+        "LTCUSDT": 0.0858,
+        "UNIUSDT": 0.1435
       },
-      "gross_exposure": 0.836,
-      "net_exposure": -0.0,
+      "gross_exposure": 0.993,
+      "net_exposure": 0.0,
       "maker_4bps_rt": {
-        "days": 1502,
-        "final_nav": 2.13263,
-        "net_return_pct": 113.263,
-        "cagr_pct": 20.207,
-        "sharpe": 1.0038,
-        "sortino": 1.5912,
+        "days": 1504,
+        "final_nav": 2.157784,
+        "net_return_pct": 115.778,
+        "cagr_pct": 20.52,
+        "sharpe": 1.017,
+        "sortino": 1.6112,
         "max_dd_pct": 16.748,
-        "avg_daily_turnover": 0.2423,
-        "fee_drag_sum_pct": 9.097,
+        "avg_daily_turnover": 0.2422,
+        "fee_drag_sum_pct": 9.108,
         "funding_carry_sum_pct": 1.742,
-        "dsr": 0.6468
+        "dsr": 0.6573
       },
       "taker_10bps_rt": {
-        "days": 1502,
-        "final_nav": 1.877497,
-        "net_return_pct": 87.75,
-        "cagr_pct": 16.542,
-        "sharpe": 0.8516,
-        "sortino": 1.35,
+        "days": 1504,
+        "final_nav": 1.899353,
+        "net_return_pct": 89.935,
+        "cagr_pct": 16.846,
+        "sharpe": 0.8647,
+        "sortino": 1.37,
         "max_dd_pct": 17.937,
-        "avg_daily_turnover": 0.2423,
-        "fee_drag_sum_pct": 21.832,
+        "avg_daily_turnover": 0.2422,
+        "fee_drag_sum_pct": 21.859,
         "funding_carry_sum_pct": 1.742,
-        "dsr": 0.5251
+        "dsr": 0.5363
       },
       "rolling_correlations": {
         "ETH_VT_TSMOM": {
-          "full": 0.0809,
-          "rolling_90d": -0.0042,
-          "rolling_30d": 0.054
+          "full": 0.0957,
+          "rolling_90d": 0.0025,
+          "rolling_30d": 0.0852
         },
         "TREND_SLEEVE_EW": {
-          "full": 0.2116,
-          "rolling_90d": -0.0205,
-          "rolling_30d": 0.0501
+          "full": 0.1902,
+          "rolling_90d": -0.0298,
+          "rolling_30d": 0.0922
         },
         "XRP_SPOT_DAILY": {
-          "full": -0.0218,
-          "rolling_90d": -0.0591,
-          "rolling_30d": -0.2687
+          "full": -0.0221,
+          "rolling_90d": -0.0935,
+          "rolling_30d": -0.294
         }
       },
       "recent_30d_history": [
-        {
-          "date": "2026-11-26",
-          "nav_m4": 2.254474,
-          "nav_t10": 1.989829,
-          "ret_m4_pct": 0.115
-        },
-        {
-          "date": "2026-11-27",
-          "nav_m4": 2.257968,
-          "nav_t10": 1.992322,
-          "ret_m4_pct": 0.155
-        },
         {
           "date": "2026-11-28",
           "nav_m4": 2.248087,
@@ -822,6 +817,18 @@
           "nav_m4": 2.13263,
           "nav_t10": 1.877497,
           "ret_m4_pct": 0.0389
+        },
+        {
+          "date": "2026-12-26",
+          "nav_m4": 2.147502,
+          "nav_t10": 1.89059,
+          "ret_m4_pct": 0.6974
+        },
+        {
+          "date": "2026-12-27",
+          "nav_m4": 2.157784,
+          "nav_t10": 1.899353,
+          "ret_m4_pct": 0.4788
         }
       ]
     }

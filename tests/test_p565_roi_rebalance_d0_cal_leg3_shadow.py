@@ -54,7 +54,7 @@ def test_p565_ai_pool_exclude_region_delays_preserves_usa_d0(tmp_path: Path) -> 
 def test_p565_miner_service_throttles_ai_pool_without_blind_fallback() -> None:
     src = (ROOT / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
     assert "exclude_region_delays=_eff_rd_arg" in src
-    assert "_dispatched_turn % 3 != 2" in src
+    assert "_dispatched_turn % 3 != 2" in src or "_p599_dual = resolve_p599_dual_track_budget(" in src
     assert "exclude_regions=[]" not in src.split("if _ai_probe_turn:", 1)[1].split("if _ai_tuned_b:", 1)[0]
 
 

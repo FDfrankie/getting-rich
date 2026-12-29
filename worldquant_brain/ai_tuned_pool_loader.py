@@ -92,6 +92,10 @@ _PARSED_BATCH_CACHE: OrderedDict[str, tuple[tuple[int, int], str, list[tuple[str
 _RAW_LARGE_BATCH_CACHE: dict[str, tuple[tuple[int, int], str, list[Any]]] = {}
 _RAW_LARGE_BATCH_CURSOR: dict[tuple[str, str], int] = {}
 _LAST_DISPATCHED_REG_BY_DB: dict[str, str] = {}
+_SEEN_HASHES_CACHE: dict[str, set[str]] = {}
+_SEEN_HASHES_COUNT: dict[str, int] = {}
+_VAULT_CANON_NORMS_CACHE: dict[str, tuple[float, set[str]]] = {}
+_QUARANTINED_FIELDS_CACHE: dict[str, tuple[float, set[tuple[str, str]]]] = {}
 
 
 def _safe_int(val: Any, default: int, *, lo: int | None = None, hi: int | None = None) -> int:
@@ -444,9 +448,19 @@ def _apply_turnover_floor_if_raw_pv(expr: str, sett: dict[str, Any], toks: set[s
     sett["decay"] = 4
 
 
+_BATCH_FILES_CACHE: dict[str, tuple[float, list[Path]]] = {}
+
+
 def _iter_batch_files(pool_dir: Path) -> list[Path]:
     if not pool_dir.exists() or not pool_dir.is_dir():
         return []
+    use_cache = (not os.getenv("PYTEST_CURRENT_TEST"))
+    cache_k = str(pool_dir.resolve())
+    now_m = time.monotonic()
+    if use_cache:
+        hit = _BATCH_FILES_CACHE.get(cache_k)
+        if hit is not None and (now_m - hit[0]) < 60.0:
+            return list(hit[1])
     files = sorted(
         pool_dir.glob("ai_tuned_batch_*.json"),
         key=lambda p: (
@@ -456,6 +470,8 @@ def _iter_batch_files(pool_dir: Path) -> list[Path]:
         ),
         reverse=True,
     )
+    if use_cache:
+        _BATCH_FILES_CACHE[cache_k] = (now_m, list(files))
     return files
 
 
@@ -525,11 +541,6 @@ def load_ai_tuned_pool_batch(
     target_dir = Path(pool_dir) if pool_dir is not None else _DEFAULT_POOL_DIR
     _p426_loader_tag = "P426_AI_POOL_DRAIN_OLDEST_AND_QUICK_SLOTS"
     _ = _p426_loader_tag
-    batch_files = _iter_batch_files(target_dir)
-    if not batch_files:
-        return []
-    if drain_oldest:
-        batch_files = list(reversed(batch_files))
 
     db_p = Path(db_path)
     db_p.parent.mkdir(parents=True, exist_ok=True)
@@ -544,11 +555,181 @@ def load_ai_tuned_pool_batch(
 
     with closing(conn):
         _ensure_history_table(conn)
-        seen_hashes = {
-            str(row[0])
-            for row in conn.execute("SELECT candidate_hash FROM ai_tuned_ingest_history").fetchall()
-            if row and row[0]
-        }
+        _db_cache_k = str(db_p.resolve())
+        _row_cnt_now = int((conn.execute("SELECT COUNT(*) FROM ai_tuned_ingest_history").fetchone() or [0])[0])
+        if _db_cache_k in _SEEN_HASHES_CACHE and _SEEN_HASHES_COUNT.get(_db_cache_k) == _row_cnt_now:
+            seen_hashes = _SEEN_HASHES_CACHE[_db_cache_k]
+        else:
+            seen_hashes = {
+                str(row[0])
+                for row in conn.execute("SELECT candidate_hash FROM ai_tuned_ingest_history").fetchall()
+                if row and row[0]
+            }
+            _SEEN_HASHES_CACHE[_db_cache_k] = seen_hashes
+            _SEEN_HASHES_COUNT[_db_cache_k] = len(seen_hashes)
+
+        _triage_turbo_allowed = (
+            str(os.getenv("BRAIN_AI_TRIAGE_TURBO_ENABLED", "1") or "1").strip().lower() not in ("0", "false", "no", "off")
+            and (
+                (triage_index_path is not None)
+                or (pool_dir is None and not os.getenv("PYTEST_CURRENT_TEST"))
+            )
+        )
+        _triage_turbo_strict = (
+            str(os.getenv("BRAIN_AI_TRIAGE_TURBO_STRICT", "1") or "1").strip().lower() not in ("0", "false", "no", "off")
+            and triage_index_path is None
+            and pool_dir is None
+            and not os.getenv("PYTEST_CURRENT_TEST")
+        )
+        if _triage_turbo_allowed:
+            _turbo_lock_failed = False
+            try:
+                from worldquant_brain.ai_tuned_triage_index import (
+                    default_triage_index_path as _def_t_idx,
+                    get_triage_indexed_at_epoch as _get_t_ep,
+                    pop_triage_turbo_candidates as _pop_t_turbo,
+                )
+                _t_idx_p = Path(triage_index_path) if triage_index_path is not None else _def_t_idx()
+                if _t_idx_p.is_file():
+                    _has_newer_dated = False
+                    if not _triage_turbo_strict:
+                        _t_ep = _get_t_ep(_t_idx_p)
+                        if _t_ep > 0.0:
+                            for _nbf in _iter_batch_files(target_dir)[:6]:
+                                if _nbf.name == _MASTER_BATCH_FILENAME:
+                                    continue
+                                try:
+                                    if _nbf.stat().st_mtime > (_t_ep + 5.0):
+                                        _has_newer_dated = True
+                                        break
+                                except OSError:
+                                    continue
+                    if not _has_newer_dated:
+                        _now_cn = time.monotonic()
+                        _cn_hit = _VAULT_CANON_NORMS_CACHE.get(_db_cache_k)
+                        if _cn_hit is not None and (_now_cn - _cn_hit[0]) < 300.0:
+                            _excl_cn = _cn_hit[1]
+                        else:
+                            _excl_cn = set()
+                            try:
+                                _vtbls = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() if r and r[0]}
+                                if "funnel_reference_db" in _vtbls:
+                                    for (_ve,) in conn.execute("SELECT expression FROM funnel_reference_db ORDER BY rowid DESC LIMIT 4000").fetchall():
+                                        _vn = " ".join(str(_ve or "").strip().split())
+                                        if _vn:
+                                            _excl_cn.add(_vn)
+                                if "alphas" in _vtbls:
+                                    for (_ae,) in conn.execute("SELECT expression FROM alphas ORDER BY rowid DESC LIMIT 1000").fetchall():
+                                        _an = " ".join(str(_ae or "").strip().split())
+                                        if _an:
+                                            _excl_cn.add(_an)
+                            except Exception as _cn_exc:
+                                _logger.debug("vault canon norms preload skipped: %s", _cn_exc)
+                            _VAULT_CANON_NORMS_CACHE[_db_cache_k] = (_now_cn, _excl_cn)
+                        _t_fidx = None
+                        _t_qfields: set[tuple[str, str]] | None = None
+                        if (not os.getenv("PYTEST_CURRENT_TEST")) or (pool_dir is None):
+                            try:
+                                _tfi_hit = _FIELD_INDEX_CACHE.get(_db_cache_k)
+                                if _tfi_hit is not None and (_now_cn - _tfi_hit[0]) < 180.0:
+                                    _t_fidx = _tfi_hit[1]
+                                else:
+                                    from worldquant_brain.corr_immune import load_region_field_index as _t_load_fidx
+                                    _t_fidx = _t_load_fidx(db_path=db_p)
+                                    _FIELD_INDEX_CACHE[_db_cache_k] = (_now_cn, _t_fidx)
+                            except Exception as _tfi_exc:
+                                _logger.debug("turbo field_index load skipped: %s", _tfi_exc)
+                                _t_fidx = None
+                            try:
+                                _tq_hit = _QUARANTINED_FIELDS_CACHE.get(_db_cache_k)
+                                if _tq_hit is not None and (_now_cn - _tq_hit[0]) < 180.0:
+                                    _t_qfields = _tq_hit[1]
+                                else:
+                                    _t_qfields = set()
+                                    _tqtbls = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() if r and r[0]}
+                                    if "afv2_quarantine" in _tqtbls:
+                                        _tqcols = [str(r[1]) for r in conn.execute("PRAGMA table_info(afv2_quarantine)").fetchall() if len(r) > 1]
+                                        _tqcol = next((c for c in ("field_name", "key", "quarantine_key") if c in _tqcols), None)
+                                        if _tqcol:
+                                            for (_tqk,) in conn.execute(f"SELECT {_tqcol} FROM afv2_quarantine WHERE {_tqcol} LIKE 'fld:%'").fetchall():
+                                                _tqp = str(_tqk or "").split(":", 2)
+                                                if len(_tqp) == 3 and _tqp[1] and _tqp[2]:
+                                                    _t_qfields.add((_tqp[1].strip().upper(), _tqp[2].strip().lower()))
+                                    _QUARANTINED_FIELDS_CACHE[_db_cache_k] = (_now_cn, _t_qfields)
+                            except Exception as _tq_exc:
+                                _logger.debug("turbo quarantine load skipped: %s", _tq_exc)
+                                _t_qfields = None
+                        _turbo_items = _pop_t_turbo(
+                            _t_idx_p,
+                            seen_hashes,
+                            limit=eff_limit,
+                            exclude_regions=exclude_regions or (),
+                            exclude_region_delays=exclude_region_delays or (),
+                            exclude_canon_norms=_excl_cn,
+                            field_index=_t_fidx,
+                            quarantined_fields=_t_qfields,
+                            last_region=_LAST_DISPATCHED_REG_BY_DB.get(_db_cache_k, ""),
+                            prefer_quick_only=prefer_quick_only,
+                            force_quick_d1=force_quick_d1,
+                        )
+                        if _turbo_items:
+                            _now_t_iso = datetime.now(timezone.utc).isoformat()
+                            _claimed_turbo: list[dict[str, Any]] = []
+                            for _tb_try, _tb_wait in enumerate((0.15, 0.4, 0.8)):
+                                try:
+                                    with conn:
+                                        conn.execute("BEGIN IMMEDIATE")
+                                        for _tj in _turbo_items:
+                                            _th1 = str(_tj.get("ai_tuned_hash") or "").strip()
+                                            _th2 = str(_tj.get("ai_tuned_alt_hash") or "").strip()
+                                            _treg = str((_tj.get("settings") or {}).get("region") or "USA")
+                                            _tbid = str(_tj.get("ai_tuned_batch_id") or "triage_index")
+                                            _cur_t = conn.execute(
+                                                """
+                                                INSERT OR IGNORE INTO ai_tuned_ingest_history
+                                                    (candidate_hash, parent_alpha_id, batch_id, expression, region, status, ingested_at)
+                                                VALUES (?, ?, ?, ?, ?, 'DISPATCHED', ?)
+                                                """,
+                                                (_th1, "", _tbid, _tj["expression"], _treg, _now_t_iso),
+                                            )
+                                            if _cur_t.rowcount == 1:
+                                                seen_hashes.add(_th1)
+                                                if _th2 and _th2 != _th1:
+                                                    conn.execute(
+                                                        """
+                                                        INSERT OR IGNORE INTO ai_tuned_ingest_history
+                                                            (candidate_hash, parent_alpha_id, batch_id, expression, region, status, ingested_at)
+                                                        VALUES (?, ?, ?, ?, ?, 'DISPATCHED', ?)
+                                                        """,
+                                                        (_th2, "", _tbid, _tj["expression"], _treg, _now_t_iso),
+                                                    )
+                                                    seen_hashes.add(_th2)
+                                                _claimed_turbo.append(_tj)
+                                    _turbo_lock_failed = False
+                                    break
+                                except sqlite3.OperationalError as _tlock_exc:
+                                    _logger.debug("triage turbo BEGIN IMMEDIATE retry %d: %s", _tb_try + 1, _tlock_exc)
+                                    _claimed_turbo.clear()
+                                    _turbo_lock_failed = True
+                                    if _tb_try < 2:
+                                        time.sleep(_tb_wait)
+                            if _turbo_lock_failed:
+                                return []
+                            if _claimed_turbo:
+                                _SEEN_HASHES_COUNT[_db_cache_k] = int((conn.execute("SELECT COUNT(*) FROM ai_tuned_ingest_history").fetchone() or [0])[0])
+                                _LAST_DISPATCHED_REG_BY_DB[_db_cache_k] = str((_claimed_turbo[0].get("settings") or {}).get("region") or "")
+                                return _claimed_turbo
+            except sqlite3.OperationalError as _turbo_op_exc:
+                _logger.debug("triage turbo sqlite locked, aborting slow fallback: %s", _turbo_op_exc)
+                return []
+            except Exception as _turbo_exc:
+                _logger.debug("triage turbo feeder skipped: %s", _turbo_exc)
+
+        batch_files = _iter_batch_files(target_dir)
+        if not batch_files:
+            return []
+        if drain_oldest:
+            batch_files = list(reversed(batch_files))
 
         from worldquant_brain.corr_immune import (
             CorrImmuneTracker,
@@ -1270,6 +1451,11 @@ def load_ai_tuned_pool_batch(
                 if cur.rowcount == 1:
                     claimed_jobs.append(job)
         if claimed_jobs:
+            for _cj in claimed_jobs:
+                _cjh = str(_cj.get("ai_tuned_hash") or "").strip()
+                if _cjh:
+                    seen_hashes.add(_cjh)
+            _SEEN_HASHES_COUNT[_db_cache_k] = _row_cnt_now + len(claimed_jobs)
             _LAST_DISPATCHED_REG_BY_DB[_db_cache_k] = anchor_sig[0]
         return claimed_jobs
 
@@ -1404,6 +1590,11 @@ def release_unsimulated_ai_tuned(db_path: str | Path, hashes: list[str] | tuple[
                     "DELETE FROM ai_tuned_ingest_history WHERE candidate_hash = ?",
                     [(h,) for h in clean],
                 )
+            _db_k_rel = str(db_p.resolve())
+            if _db_k_rel in _SEEN_HASHES_CACHE:
+                for h in clean:
+                    _SEEN_HASHES_CACHE[_db_k_rel].discard(h)
+                _SEEN_HASHES_COUNT[_db_k_rel] = len(_SEEN_HASHES_CACHE[_db_k_rel])
             return int(cur.rowcount or 0)
     except Exception as exc:
         _logger.debug("release_unsimulated_ai_tuned skipped: %s", exc)

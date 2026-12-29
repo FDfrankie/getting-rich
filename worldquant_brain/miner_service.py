@@ -144,6 +144,10 @@ def _catalog_needs_full_fields_crawl(cat_path: Path, max_age_days: float = 7.0) 
         return True
 
 
+_LIVE_CATALOG_MEM_CACHE: dict[str, tuple[tuple[int, int], dict[str, list[str]]]] = {}
+_FULL_CATALOG_MEM_CACHE: dict[str, tuple[tuple[int, int], dict[str, dict[str, list[str]]]]] = {}
+
+
 def _maybe_spawn_full_catalog_crawl(root_dir: Path | None = None) -> bool:
     """Spawn scripts/crawl_brain_full_authenticated_catalog.py detached once per process when catalog is stale."""
     global _FULL_CATALOG_CRAWL_SPAWNED
@@ -152,10 +156,21 @@ def _maybe_spawn_full_catalog_crawl(root_dir: Path | None = None) -> bool:
     if str(os.getenv("BRAIN_AUTO_CRAWL_CATALOG", "1")).strip().lower() in ("0", "false", "no", "off"):
         return False
     base_dir = Path(root_dir) if root_dir is not None else BASE_DIR
+    live_cat_p = resolve_region_fields_cache_path().parent / "brain_live_catalog_full.json.gz"
+    try:
+        if live_cat_p.is_file() and (time.time() - live_cat_p.stat().st_mtime) < 7.0 * 86400.0 and live_cat_p.stat().st_size > 100000:
+            return False
+    except OSError as _lc_stat_exc:
+        _logger.debug("live catalog stat check skipped: %s", _lc_stat_exc)
     crawler = base_dir / "scripts" / "crawl_brain_full_authenticated_catalog.py"
     if not crawler.exists():
         return False
     cat_path = base_dir / "data" / "brain_full_authenticated_catalog.json.gz"
+    try:
+        if cat_path.is_file() and (time.time() - cat_path.stat().st_mtime) < 7.0 * 86400.0 and cat_path.stat().st_size > 1_000_000:
+            return False
+    except OSError as _fc_stat_exc:
+        _logger.debug("full catalog stat check skipped: %s", _fc_stat_exc)
     if not _catalog_needs_full_fields_crawl(cat_path):
         return False
     with _FULL_CATALOG_CRAWL_LOCK:
@@ -191,6 +206,7 @@ def hydrate_region_datasets_from_catalog(region_code: str, delay: int | None = N
     hydrated: dict[str, list[str]] = {
         "pv1": ["close", "open", "high", "low", "volume", "vwap", "returns", "cap", "adv20", "sharesout"],
     }
+    hydrated_sets: dict[str, set[str]] = {k: set(v) for k, v in hydrated.items()}
     reg_u = str(region_code or "USA").strip().upper() or "USA"
     import gzip as _gz
     import json as _js
@@ -198,85 +214,126 @@ def hydrate_region_datasets_from_catalog(region_code: str, delay: int | None = N
     live_cat_path = resolve_region_fields_cache_path().parent / "brain_live_catalog_full.json.gz"
     if live_cat_path.exists():
         try:
-            with _gz.open(live_cat_path, "rt", encoding="utf-8") as _lfh:
-                _lcat = _js.load(_lfh)
-            _fbd = _lcat.get("fields_by_dataset") or {}
-            if isinstance(_fbd, dict):
-                for _ds_k, _items in _fbd.items():
-                    for _it in (_items if isinstance(_items, list) else []):
-                        if not isinstance(_it, dict):
-                            continue
-                        if str(_it.get("region") or "").strip().upper() != reg_u:
-                            continue
-                        _fid = str(_it.get("id") or "").strip()
-                        if not _fid or is_non_numeric_metadata_field(_fid):
-                            continue
-                        if str(_it.get("type") or "").upper() == "VECTOR":
-                            _fid = f"VEC:{_fid}"
-                        hydrated.setdefault(str(_ds_k), [])
-                        if _fid not in hydrated[str(_ds_k)]:
-                            hydrated[str(_ds_k)].append(_fid)
+            _lst = live_cat_path.stat()
+            _lsig = (int(_lst.st_size), int(_lst.st_mtime_ns))
+            _lk = str(live_cat_path.resolve())
+            _lhit = _LIVE_CATALOG_MEM_CACHE.get(_lk)
+            if _lhit is None or _lhit[0] != _lsig:
+                with _gz.open(live_cat_path, "rt", encoding="utf-8") as _lfh:
+                    _lcat = _js.load(_lfh)
+                _parsed_live: dict[str, dict[str, list[str]]] = {}
+                _parsed_live_sets: dict[str, dict[str, set[str]]] = {}
+                _fbd = _lcat.get("fields_by_dataset") or {}
+                if isinstance(_fbd, dict):
+                    for _ds_k, _items in _fbd.items():
+                        _ds_s = str(_ds_k)
+                        for _it in (_items if isinstance(_items, list) else []):
+                            if not isinstance(_it, dict):
+                                continue
+                            _ir = str(_it.get("region") or "").strip().upper()
+                            if not _ir:
+                                continue
+                            _fid = str(_it.get("id") or "").strip()
+                            if not _fid or is_non_numeric_metadata_field(_fid):
+                                continue
+                            if str(_it.get("type") or "").upper() == "VECTOR":
+                                _fid = f"VEC:{_fid}"
+                            _rm_s = _parsed_live_sets.setdefault(_ir, {})
+                            _fs = _rm_s.setdefault(_ds_s, set())
+                            if _fid not in _fs:
+                                _fs.add(_fid)
+                                _parsed_live.setdefault(_ir, {}).setdefault(_ds_s, []).append(_fid)
+                _LIVE_CATALOG_MEM_CACHE[_lk] = (_lsig, _parsed_live)
+                _lhit = _LIVE_CATALOG_MEM_CACHE[_lk]
+            for _ds_k, _fl in (_lhit[1].get(reg_u) or {}).items():
+                _ds_s = str(_ds_k)
+                _tgt = hydrated.setdefault(_ds_s, [])
+                _ts = hydrated_sets.setdefault(_ds_s, set(_tgt))
+                for _fid in _fl:
+                    if _fid not in _ts:
+                        _ts.add(_fid)
+                        _tgt.append(_fid)
         except Exception as _lcat_exc:
             _logger.debug("Live catalog hydration skipped for %s: %s", reg_u, _lcat_exc)
     _maybe_spawn_full_catalog_crawl(BASE_DIR)
     cat_path = BASE_DIR / "data" / "brain_full_authenticated_catalog.json.gz"
     if cat_path.exists():
         try:
-            with _gz.open(cat_path, "rt", encoding="utf-8") as _fh:
-                cat = _js.load(_fh)
-            all_by_rd = cat.get("all_fields_by_region_delay") or {}
+            _fst = cat_path.stat()
+            _fsig = (int(_fst.st_size), int(_fst.st_mtime_ns))
+            _fk = str(cat_path.resolve())
+            _fhit = _FULL_CATALOG_MEM_CACHE.get(_fk)
+            if _fhit is None or _fhit[0] != _fsig:
+                with _gz.open(cat_path, "rt", encoding="utf-8") as _fh:
+                    cat = _js.load(_fh)
+                _parsed_full: dict[str, dict[str, list[str]]] = {}
+                _parsed_full_sets: dict[str, dict[str, set[str]]] = {}
+
+                def _ingest_full_items(_bucket: str, _items: Any) -> None:
+                    if not isinstance(_items, list):
+                        return
+                    _bm = _parsed_full.setdefault(_bucket, {})
+                    _bms = _parsed_full_sets.setdefault(_bucket, {})
+                    for _it in _items:
+                        if not isinstance(_it, dict):
+                            continue
+                        _dsk = str(_it.get("dataset") or "").strip()
+                        _fid = str(_it.get("id") or "").strip()
+                        if not _dsk or not _fid or is_non_numeric_metadata_field(_fid):
+                            continue
+                        if str(_it.get("type") or "").upper() not in ("", "MATRIX", "VECTOR"):
+                            continue
+                        _cov_r = _it.get("coverage")
+                        if _cov_r is not None:
+                            try:
+                                if float(_cov_r) <= 0.05:
+                                    continue
+                            except (TypeError, ValueError):
+                                continue
+                        if str(_it.get("type") or "").upper() == "VECTOR":
+                            _fid = f"VEC:{_fid}"
+                        _fs = _bms.setdefault(_dsk, set())
+                        if _fid not in _fs:
+                            _fs.add(_fid)
+                            _bm.setdefault(_dsk, []).append(_fid)
+
+                for _rk_d, _rv_d in (cat.get("all_fields_by_region_delay") or {}).items():
+                    if isinstance(_rv_d, dict):
+                        _ingest_full_items(str(_rk_d).upper(), _rv_d.get("fields", []))
+                for _rk_r, _rv_r in (cat.get("all_fields_by_region") or {}).items():
+                    if isinstance(_rv_r, dict):
+                        _ingest_full_items(f"{str(_rk_r).upper()}|LEGACY", _rv_r.get("fields", []))
+                for _rk_u, _rv_u in (cat.get("unused_zero_alpha_fields_sample") or {}).items():
+                    _smp = _rv_u.get("sample", _rv_u) if isinstance(_rv_u, dict) else _rv_u
+                    _ingest_full_items(f"{str(_rk_u).upper()}|UZ", _smp)
+                _FULL_CATALOG_MEM_CACHE[_fk] = (_fsig, _parsed_full)
+                _fhit = _FULL_CATALOG_MEM_CACHE[_fk]
+            _pf = _fhit[1]
             if delay is not None:
                 _d_int = int(delay)
-                all_reg = all_by_rd.get(f"{reg_u}|D{_d_int}") or ({} if _d_int == 0 else ((cat.get("all_fields_by_region") or {}).get(reg_u) or {}))
+                _primary = _pf.get(f"{reg_u}|D{_d_int}") or ({} if _d_int == 0 else (_pf.get(f"{reg_u}|LEGACY") or {}))
             else:
-                all_reg = all_by_rd.get(f"{reg_u}|D1") or ((cat.get("all_fields_by_region") or {}).get(reg_u) or {})
-            full_fields = all_reg.get("fields", []) if isinstance(all_reg, dict) else []
-            if isinstance(full_fields, list):
-                for item in full_fields:
-                    if not isinstance(item, dict):
-                        continue
-                    ds_k = str(item.get("dataset") or "").strip()
-                    fid = str(item.get("id") or "").strip()
-                    if not ds_k or not fid or is_non_numeric_metadata_field(fid):
-                        continue
-                    if str(item.get("type") or "").upper() not in ("", "MATRIX", "VECTOR"):
-                        continue
-                    _cov_raw = item.get("coverage")
-                    if _cov_raw is not None:
-                        try:
-                            if float(_cov_raw) <= 0.05:
-                                continue
-                        except (TypeError, ValueError) as _exc_l246:
-                            _logger.debug("Suppressed %s at miner_service.py:246: %s", type(_exc_l246).__name__, _exc_l246)
-                    if str(item.get("type") or "").upper() == "VECTOR":
-                        fid = f"VEC:{fid}"
-                    hydrated.setdefault(ds_k, [])
-                    if fid not in hydrated[ds_k]:
-                        hydrated[ds_k].append(fid)
-            uz = {} if (delay is not None and int(delay) == 0) else ((cat.get("unused_zero_alpha_fields_sample") or {}).get(reg_u) or {})
-            sample = uz.get("sample", uz) if isinstance(uz, dict) else uz
-            if isinstance(sample, list):
-                for item in sample:
-                    if not isinstance(item, dict):
-                        continue
-                    ds_k = str(item.get("dataset") or "").strip()
-                    fid = str(item.get("id") or "").strip()
-                    if not ds_k or not fid or is_non_numeric_metadata_field(fid):
-                        continue
-                    if str(item.get("type") or "").upper() not in ("", "MATRIX", "VECTOR"):
-                        continue
-                    _cov_raw = item.get("coverage")
-                    if _cov_raw is not None:
-                        try:
-                            if float(_cov_raw) <= 0.05:
-                                continue
-                        except (TypeError, ValueError) as _silent_exc:
-                            _logger.debug("Suppressed %s at miner_service.py:145: %s", type(_silent_exc).__name__, _silent_exc)
-                    if str(item.get("type") or "").upper() == "VECTOR":
-                        fid = f"VEC:{fid}"
-                    hydrated.setdefault(ds_k, [])
-                    if fid not in hydrated[ds_k]:
-                        hydrated[ds_k].insert(0, fid)
+                _primary = _pf.get(f"{reg_u}|D1") or (_pf.get(f"{reg_u}|LEGACY") or {})
+            for _ds_k, _fl in _primary.items():
+                _ds_s = str(_ds_k)
+                _tgt = hydrated.setdefault(_ds_s, [])
+                _ts = hydrated_sets.setdefault(_ds_s, set(_tgt))
+                for _fid in _fl:
+                    if _fid not in _ts:
+                        _ts.add(_fid)
+                        _tgt.append(_fid)
+            if delay is None or int(delay) != 0:
+                for _ds_k, _fl in (_pf.get(f"{reg_u}|UZ") or {}).items():
+                    _ds_s = str(_ds_k)
+                    _tgt = hydrated.setdefault(_ds_s, [])
+                    _ts = hydrated_sets.setdefault(_ds_s, set(_tgt))
+                    _front: list[str] = []
+                    for _fid in _fl:
+                        if _fid not in _ts:
+                            _ts.add(_fid)
+                            _front.append(_fid)
+                    if _front:
+                        hydrated[_ds_s] = _front + _tgt
         except Exception as _cat_exc:
             _logger.debug("Catalog region hydration skipped for %s: %s", reg_u, _cat_exc)
     return hydrated
@@ -1925,6 +1982,56 @@ def resolve_p583_free_track_cadence(
     }
 
 
+def resolve_p599_dual_track_budget(
+    dispatched_turn: int,
+    *,
+    base_sims_today: int,
+    extra_sims_today: int,
+    conserve_mode: bool = False,
+    target_base: int | None = None,
+    target_extra: int | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    src = env if env is not None else os.environ
+    t_base = max(1, int(target_base if target_base is not None else (str(src.get("BRAIN_DAILY_TARGET_BASE_SIMS", "5500") or "5500").strip())))
+    t_extra = max(1, int(target_extra if target_extra is not None else (str(src.get("BRAIN_DAILY_TARGET_EXTRA_SIMS", "2400") or "2400").strip())))
+    b_done = max(0, int(base_sims_today or 0))
+    e_done = max(0, int(extra_sims_today or 0))
+    base_need = max(0.0, float(t_base - b_done) / float(t_base))
+    extra_need = max(0.0, float(t_extra - e_done) / float(t_extra))
+    if conserve_mode:
+        track = "EXTRA"
+        reason = "CONSERVE_MODE"
+    elif b_done >= t_base and e_done < t_extra:
+        track = "EXTRA"
+        reason = "BASE_MET_FINISH_EXTRA"
+    elif e_done >= t_extra and b_done < t_base:
+        track = "BASE"
+        reason = "EXTRA_MET_FINISH_BASE"
+    elif b_done < t_base or e_done < t_extra:
+        if extra_need > base_need or (int(dispatched_turn) % 10) in (2, 5, 8):
+            track = "EXTRA"
+            reason = "EXTRA_BEHIND_PACE" if extra_need > base_need else "GUARANTEED_30PCT_EXTRA_CADENCE"
+        else:
+            track = "BASE"
+            reason = "BASE_BEHIND_PACE"
+    else:
+        track = "EXTRA" if (int(dispatched_turn) % 10) in (2, 5, 8) else "BASE"
+        reason = "BOTH_TARGETS_MET_STEADY_70_30"
+    return {
+        "target_track": track,
+        "full_free_turn": track == "EXTRA",
+        "prefer_ai_pool": track == "BASE",
+        "reason": reason,
+        "base_sims_today": b_done,
+        "extra_sims_today": e_done,
+        "target_base": t_base,
+        "target_extra": t_extra,
+        "base_need": round(base_need, 4),
+        "extra_need": round(extra_need, 4),
+    }
+
+
 def _apply_underutilized_tail_padding(
     batch: list[dict[str, Any]],
     *,
@@ -2004,9 +2111,35 @@ def run_headless_miner(
         "rate_limited_failed": 0,
         "quota_free_sims": 0,
         "tail_padded_sims": 0,
+        "base_sims_today": 0,
+        "extra_sims_today": 0,
+        "ai_tuned_sims_today": 0,
+        "sims_per_hour_live": 0.0,
+        "projected_24h_base": 0,
+        "projected_24h_extra": 0,
+        "projected_24h_total": 0,
         "consec_zero_batches": 0,
         "last_batch_error": "",
     }
+    _session_start_mono = time.monotonic()
+    _cum_seed_base = 0
+    _cum_seed_extra = 0
+    try:
+        _cum_p = resolve_region_fields_cache_path().parent / "brain_miner_cumulative_stats.json"
+        if _cum_p.is_file():
+            _cum_d = json.loads(_cum_p.read_text(encoding="utf-8-sig"))
+            _est_today_s = datetime.now(timezone(timedelta(hours=-5))).strftime("%Y-%m-%d")
+            if str(_cum_d.get("active_day") or "") == _est_today_s:
+                _tot_c = _cum_d.get("totals") or {}
+                _qf_c = max(0, int(_tot_c.get("quota_free_sims") or 0))
+                _comp_c = max(0, int(_tot_c.get("completed") or 0))
+                _fail_c = max(0, int(_tot_c.get("failed") or 0))
+                _cum_seed_extra = _qf_c
+                _cum_seed_base = max(0, _comp_c + _fail_c - _qf_c)
+                stats["base_sims_today"] = _cum_seed_base
+                stats["extra_sims_today"] = _cum_seed_extra
+    except Exception as _cum_exc:
+        _logger.debug("cumulative stats seed skipped: %s", _cum_exc)
 
     if getattr(client, "offline_mode", True):
         print("[ERROR] BRAIN_EMAIL / BRAIN_PASSWORD not configured (offline_mode=True). Exiting.")
@@ -2708,12 +2841,31 @@ def run_headless_miner(
                 count_verified_quota_free_items as _cnt_qf_items,
                 is_verified_quota_free_batch as _is_qf_b_res,
             )
+            _qf_added = 0
             if fwer_results:
                 _qf_n = _cnt_qf_items(results, exclude_rate_limited=True)
                 if _qf_n > 0:
-                    stats["quota_free_sims"] = int(stats.get("quota_free_sims", 0)) + int(_qf_n)
+                    _qf_added = int(_qf_n)
+                    stats["quota_free_sims"] = int(stats.get("quota_free_sims", 0)) + _qf_added
                 elif _is_qf_b_res(fwer_results):
-                    stats["quota_free_sims"] = int(stats.get("quota_free_sims", 0)) + int(batch_completed) + int(batch_failed)
+                    _qf_added = int(batch_completed) + int(batch_failed)
+                    stats["quota_free_sims"] = int(stats.get("quota_free_sims", 0)) + _qf_added
+            _ai_added = sum(
+                1
+                for _ar in results
+                if isinstance(_ar, Mapping) and str(_ar.get("stage") or "").upper() in ("AI_TUNED_QUICK", "AI_TUNED_RESCUE")
+            )
+            stats["ai_tuned_sims_today"] = int(stats.get("ai_tuned_sims_today", 0)) + int(_ai_added)
+            _tot_sess_eff = max(0, int(stats["completed"]) + int(stats["failed"]) - int(stats.get("rate_limited_failed", 0)))
+            _qf_sess = max(0, int(stats.get("quota_free_sims", 0)))
+            _base_sess = max(0, _tot_sess_eff - _qf_sess)
+            stats["extra_sims_today"] = int(_cum_seed_extra) + _qf_sess
+            stats["base_sims_today"] = int(_cum_seed_base) + _base_sess
+            _elapsed_h = max(1.0 / 360.0, (time.monotonic() - _session_start_mono) / 3600.0)
+            stats["sims_per_hour_live"] = round(_tot_sess_eff / _elapsed_h, 1)
+            stats["projected_24h_base"] = int(round((_base_sess / _elapsed_h) * 24.0))
+            stats["projected_24h_extra"] = int(round((_qf_sess / _elapsed_h) * 24.0))
+            stats["projected_24h_total"] = int(round((_tot_sess_eff / _elapsed_h) * 24.0))
         except Exception as _qf_cnt_exc:
             _logger.debug("quota_free_sims counter update skipped: %s", _qf_cnt_exc)
         _batch_msg = (
@@ -3019,22 +3171,25 @@ def run_headless_miner(
             from worldquant_brain.alpha_factory_v2 import AlphaFactoryV2, get_active_regions as _afv2_active_regs
             _afv2_holder["engine"] = AlphaFactoryV2(vault.db_path, batch_size=eff_batch, target_usable_per_day=1000)
             _afv2_cat = load_region_fields_cache(ttl_seconds=86400 * 7) or {}
-            for _rg0 in _afv2_active_regs():
-                _hyd = hydrate_region_datasets_from_catalog(_rg0)
-                if _hyd:
-                    _rmap0 = _afv2_cat.setdefault(_rg0, {})
-                    for _hds, _hflds in _hyd.items():
-                        _cur_fl0 = _rmap0.setdefault(_hds, [])
-                        for _hf in _hflds:
-                            if _hf not in _cur_fl0:
-                                _cur_fl0.append(_hf)
-            _cur_reg0 = str(funnel.base_settings.get("region") or "USA").strip().upper() or "USA"
-            if datasets_fields:
-                _afv2_cat.setdefault(_cur_reg0, {}).update(dict(datasets_fields))
-            save_region_fields_cache(_afv2_cat)
+            _need_sync_hydrate = len(_afv2_cat) < 8
+            if _need_sync_hydrate:
+                for _rg0 in _afv2_active_regs():
+                    _hyd = hydrate_region_datasets_from_catalog(_rg0)
+                    if _hyd:
+                        _rmap0 = _afv2_cat.setdefault(_rg0, {})
+                        for _hds, _hflds in _hyd.items():
+                            _cur_fl0 = _rmap0.setdefault(_hds, [])
+                            _cur_set0 = set(_cur_fl0)
+                            for _hf in _hflds:
+                                if _hf not in _cur_set0:
+                                    _cur_set0.add(_hf)
+                                    _cur_fl0.append(_hf)
+                _cur_reg0 = str(funnel.base_settings.get("region") or "USA").strip().upper() or "USA"
+                if datasets_fields:
+                    _afv2_cat.setdefault(_cur_reg0, {}).update(dict(datasets_fields))
+                save_region_fields_cache(_afv2_cat)
             _afv2_holder["catalog"] = _afv2_cat
-            _seeded_n = _afv2_holder["engine"].seed_daily_fast_start()
-            _boot_msg = f"[AFV2_BOOT] AlphaFactoryV2 P169_r3 active (batch={eff_batch}, cached_regions={len(_afv2_cat)}, fast_start_seeded={_seeded_n}, target>=100/day)"
+            _boot_msg = f"[AFV2_BOOT] AlphaFactoryV2 P169_r3 active (batch={eff_batch}, cached_regions={len(_afv2_cat)}, fast_start_deferred=True, bg_hydrate={not _need_sync_hydrate})"
             print(_boot_msg, flush=True)
             _logger.info(_boot_msg)
 
@@ -3043,6 +3198,26 @@ def run_headless_miner(
                     return
                 _afv2_holder["catalog_loading"] = True
                 try:
+                    if not _need_sync_hydrate:
+                        try:
+                            for _rg0 in _afv2_active_regs():
+                                _hyd = hydrate_region_datasets_from_catalog(_rg0)
+                                if _hyd:
+                                    _rmap0 = _afv2_holder["catalog"].setdefault(_rg0, {})
+                                    for _hds, _hflds in _hyd.items():
+                                        _cur_fl0 = _rmap0.setdefault(_hds, [])
+                                        _cur_set0 = set(_cur_fl0)
+                                        for _hf in _hflds:
+                                            if _hf not in _cur_set0:
+                                                _cur_set0.add(_hf)
+                                                _cur_fl0.append(_hf)
+                            save_region_fields_cache(_afv2_holder["catalog"])
+                        except Exception as _bg_h_exc:
+                            _logger.debug("bg catalog hydration skipped: %s", _bg_h_exc)
+                    try:
+                        _afv2_holder["engine"].seed_daily_fast_start()
+                    except Exception as _sd_exc:
+                        _logger.debug("deferred seed_daily_fast_start skipped: %s", _sd_exc)
                     from worldquant_brain.multi_sim_client import fetch_available_datasets, fetch_dataset_fields
                     from worldquant_brain.alpha_factory_v2 import REGION_CONFIGS as _AFV2_RCFG, is_usa_d0_priority_window as _afv2_d0_win
                     _priority_order = ["USA", "EUR", "GBR", "IND", "ASI", "GLB", "JPN", "DEU", "CHN", "AMR"] if _afv2_d0_win() else ["EUR", "GBR", "IND", "ASI", "GLB", "JPN", "DEU", "CHN", "USA", "AMR"]
@@ -3211,11 +3386,23 @@ def run_headless_miner(
         try:
             from worldquant_brain.reserve_retest_engine import ReserveRetestEngine
             reserve_retest_engine = ReserveRetestEngine(vault.db_path)
-            _res_pool = reserve_retest_engine.load_reserve_pool()
-            if _res_pool:
-                _seeded_n = reserve_retest_engine.seed_jobs(_res_pool, max_full_retest=None)
-                if _seeded_n > 0:
-                    print(f"[RESERVE_RETEST_ENGINE] Seeded {_seeded_n} new persistent retest/10-region/ortho jobs from {len(_res_pool)} reserve alphas", flush=True)
+            if os.getenv("BRAIN_SYNC_RESERVE_SEED_ON_BOOT", "0").strip().lower() in ("1", "true", "yes"):
+                _res_pool = reserve_retest_engine.load_reserve_pool()
+                if _res_pool:
+                    _seeded_n = reserve_retest_engine.seed_jobs(_res_pool, max_full_retest=None)
+                    if _seeded_n > 0:
+                        print(f"[RESERVE_RETEST_ENGINE] Seeded {_seeded_n} new persistent retest/10-region/ortho jobs from {len(_res_pool)} reserve alphas", flush=True)
+            else:
+                def _bg_seed_reserve() -> None:
+                    try:
+                        _rp_bg = reserve_retest_engine.load_reserve_pool()
+                        if _rp_bg:
+                            _sn_bg = reserve_retest_engine.seed_jobs(_rp_bg, max_full_retest=None)
+                            if _sn_bg > 0:
+                                print(f"[RESERVE_RETEST_ENGINE] Background seeded {_sn_bg} jobs from {len(_rp_bg)} reserve alphas", flush=True)
+                    except Exception as _bg_rre_exc:
+                        _logger.debug("bg reserve seed skipped: %s", _bg_rre_exc)
+                threading.Thread(target=_bg_seed_reserve, name="brain-reserve-seed-bg", daemon=True).start()
         except Exception as _rre_exc:
             print(f"[RESERVE_RETEST_ENGINE_WARN] {_rre_exc}")
     if is_consultant_mode():
@@ -4021,7 +4208,7 @@ def run_headless_miner(
                                 time.sleep(min(5.0, float(_p246_dec["sleep_sec"])))
                         _dispatched_turn = int(_producer_rr.get("dispatched_batches", 0))
                         _active_full_count = sum(1 for _mf in in_flight if in_flight_modes.get(_mf) == "FULL")
-                        _max_full_inflight = max(3, (dispatch_cap * 3) // 4) if dispatch_cap >= 4 else max(2, dispatch_cap - 1)
+                        _max_full_inflight = max(2, min(3, dispatch_cap // 3)) if dispatch_cap >= 4 else max(1, dispatch_cap - 1)
                         _afv2_eng_ref = _afv2_holder.get("engine")
                         _has_pending_full_promo = bool(
                             _afv2_eng_ref is not None
@@ -4121,9 +4308,17 @@ def run_headless_miner(
                                     _producer_rr["ai_streak"] = 0
                             except Exception as _af_promo_exc:
                                 _logger.debug("P499 AFV2 priority FULL_PROMOTE pop skipped: %s", _af_promo_exc)
+                        _p599_dual = resolve_p599_dual_track_budget(
+                            _dispatched_turn,
+                            base_sims_today=int(stats.get("base_sims_today", 0)),
+                            extra_sims_today=int(stats.get("extra_sims_today", 0)),
+                            conserve_mode=bool(_daily_sim_guard["conserve_mode"]),
+                        )
+                        _uf_turn_active = bool(_p599_dual["full_free_turn"])
+                        _p599_prefer_ai = bool(_p599_dual["prefer_ai_pool"])
                         _allow_ai_tuned_turn = (
                             (datasets is None)
-                            if _p443_ai_priority_only
+                            if (_p443_ai_priority_only or _p599_prefer_ai)
                             else (
                                 (datasets is None) and (not _has_pending_full_promo)
                                 if _p570_local_free_only
@@ -4135,7 +4330,7 @@ def run_headless_miner(
                                 )
                             )
                         )
-                        if not batch and (not _p570_local_free_only) and (not _daily_sim_guard["conserve_mode"]) and (_dispatched_turn % 3 != 2):
+                        if not batch and (not _p570_local_free_only) and (not _daily_sim_guard["conserve_mode"]) and (not _uf_turn_active) and (_dispatched_turn % 5 == 0):
                             _kb_ev_prio_breaker = _get_miner_submodule_breaker()
                             if _kb_ev_prio_breaker is None or not _kb_ev_prio_breaker.is_open("kb_ev_priority_queue"):
                                 try:
@@ -4168,7 +4363,6 @@ def run_headless_miner(
                                     if _kb_ev_prio_breaker is not None:
                                         _kb_ev_prio_breaker.record_failure("kb_ev_priority_queue", exc=_kbe_prio_exc, reason=str(_kbe_prio_exc))
                                     _logger.debug("kb_ev_priority_queue priority pop skipped: %s", _kbe_prio_exc)
-                        _uf_turn_active = (_daily_sim_guard["conserve_mode"] or (_dispatched_turn % 3 == 2)) if _p570_local_free_only else (_daily_sim_guard["conserve_mode"] or (_dispatched_turn % 3 != 0))
                         _p583_eff_done = max(
                             0,
                             int(stats["completed"]) + int(stats["failed"]) - int(stats.get("rate_limited_failed", 0)) - int(stats.get("quota_free_sims", 0)),
@@ -4180,7 +4374,6 @@ def run_headless_miner(
                             daily_quota_soft_cap=get_int_env("BRAIN_POST_QUOTA_STAGE1_SOFT_CAP", 25000),
                             local_free_only=_p570_local_free_only,
                         )
-                        _uf_turn_active = bool(_p583_cadence["full_free_turn"])
                         if not batch and _underutil_producer is not None and _underutil_producer.has_available_catalog() and (datasets is None) and _uf_turn_active:
                             try:
                                 _uf_excl = tuple(sorted(set(("KOR", "TWN", "HKG", "DEU", "GBR")) if str(os.getenv("BRAIN_UNLOCK_GRANDMASTER", "false") or "").strip().lower() not in ("1", "true", "yes") else {"DEU", "GBR"}))
@@ -4267,19 +4460,20 @@ def run_headless_miner(
                                     _cold_ai_reg_delays = [x for x in _cold_ai_reg_delays if x != "USA|D0"]
                                     _adaptive_cooled_rd = [x for x in _adaptive_cooled_rd if x != "USA|D0"]
                                 _eff_ai_excl_rd = list(dict.fromkeys(list(_adaptive_cooled_rd) + list(_cold_ai_reg_delays)))
-                                if _ai_glob_cold and (not _p443_ai_priority_only):
+                                if _ai_glob_cold and (not _p443_ai_priority_only) and (not _p599_prefer_ai):
                                     _p420_ai_streak_cap = 2 if _p434_fast_drain else 1
                                 _ai_safe_cap = max(4, min(10, int(os.getenv("BRAIN_MULTI_SIM_SAFE_BATCH_SIZE", "10") or "10")))
                                 _ai_batch_cap = min(eff_batch, _ai_safe_cap)
                                 _ai_probe_turn = (
                                     _p443_ai_priority_only
+                                    or _p599_prefer_ai
                                     or _p570_local_free_only
                                     or (not _ai_glob_cold)
                                     or (_p434_fast_drain and (_dispatched_turn % 3 == 0))
                                     or (_dispatched_turn % 12 == 10)
                                 )
                                 if _ai_probe_turn:
-                                    if _p443_ai_priority_only:
+                                    if _p443_ai_priority_only or _p599_prefer_ai:
                                         _eff_ai_excl: list[str] = []
                                         _eff_rd_arg: list[str] = []
                                     elif _dispatched_turn % 12 == 10:
@@ -4298,7 +4492,7 @@ def run_headless_miner(
                                         exclude_region_delays=_eff_rd_arg,
                                         drain_oldest=_p426_drain_old_turn,
                                         prefer_quick_only=_p426_full_slots_busy,
-                                        force_quick_d1=(_p434_fast_drain or _p443_ai_priority_only),
+                                        force_quick_d1=(_p434_fast_drain or _p443_ai_priority_only or _p599_prefer_ai),
                                     )
                                 else:
                                     _ai_tuned_b = []
@@ -5101,7 +5295,7 @@ def run_headless_miner(
                 else:
                     if _check_and_apply_hot_cookie_wakeup():
                         continue
-                    if pv_panel_ready and (time.monotonic() - float(_offline_search_cursor.get("last_ts", 0.0))) >= 15.0:
+                    if pv_panel_ready and (not in_flight) and (cooldown_until - time.monotonic()) >= 180.0 and (time.monotonic() - float(_offline_search_cursor.get("last_ts", 0.0))) >= 15.0:
                         _offline_search_cursor["last_ts"] = time.monotonic()
                         _standby_prescreen()
                 prev_sub = stats["submitted"]

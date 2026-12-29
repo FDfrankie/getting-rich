@@ -1252,6 +1252,7 @@ class MultiSymbolBotManager:
         l3_stale = False
         l3_weights: dict[str, float] = {}
         l3_path = root_dir / "data_persistence" / "crypto_leg3_shadow_log.json"
+        l3_block_hint = ""
         if sleeve_c_weights is not None:
             l3_weights = {
                 _normalize_usdt_symbol(k): float(v)
@@ -1278,6 +1279,8 @@ class MultiSymbolBotManager:
                         _normalize_usdt_symbol(k): float(v)
                         for k, v in raw_lw.items()
                     }
+                elif isinstance(pg, dict):
+                    l3_block_hint = str(pg.get("block_reason") or "").strip()
             except Exception as _l3_exc:
                 _logger.debug("leg3 shadow load skipped in netted targets: %s", _l3_exc)
 
@@ -1380,10 +1383,14 @@ class MultiSymbolBotManager:
         elif l3_stale:
             sleeve_c_block_reason = "STALE_LEG3_CACHE"
             leg3_approved = False
+        elif l3_block_hint:
+            sleeve_c_block_reason = l3_block_hint
+            leg3_approved = False
 
         budget_info = allocate_regime_sleeve_budgets(
             regime_metrics,
             sleeve_returns_df=sleeve_ret_df,
+            enable_sleeve_b=bool(sb_w),
             enable_sleeve_c=leg3_approved,
         )
         eff_target_vol = float(target_portfolio_vol) * float(budget_info.get("vol_target_scalar", 1.0))

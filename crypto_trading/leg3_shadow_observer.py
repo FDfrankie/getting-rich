@@ -372,19 +372,44 @@ def evaluate_leg3_promotion_gate(
 
     corr_vs_trend = _corr_pair(s2["daily_returns"], ref_trend_daily, None) if ref_trend_daily is not None else 0.0
     abs_corr = abs(float(corr_vs_trend)) if corr_vs_trend is not None else 0.0
-    folds = np.array_split(s2["daily_returns"].to_numpy(dtype=float), 4)
+    dr_s2 = s2["daily_returns"].to_numpy(dtype=float)
+    folds = np.array_split(dr_s2, 4)
     folds_pos = sum(1 for f in folds if len(f) > 20 and float(np.sum(f)) > 0.0)
-    passed = bool(
+
+    def _window_sharpe(arr: np.ndarray, days: int) -> float | None:
+        if len(arr) < days:
+            return None
+        sub = arr[-days:]
+        sd_w = float(np.std(sub, ddof=1)) if len(sub) > 1 else 0.0
+        if not math.isfinite(sd_w) or sd_w <= 1e-12:
+            return 0.0
+        return round(float(np.mean(sub) / sd_w) * math.sqrt(365.0), 4)
+
+    r365_sh = _window_sharpe(dr_s2, 365)
+    r180_sh = _window_sharpe(dr_s2, 180)
+    r60_sh = _window_sharpe(dr_s2, 60)
+    decay_gated = False
+    if len(dr_s2) >= 200:
+        if (r365_sh is not None and r365_sh < 0.30) or (r180_sh is not None and r180_sh < 0.0):
+            decay_gated = True
+    base_passed = bool(
         s2["sharpe"] > 0.60
         and cscv_pbo < 0.25
         and abs_corr < 0.25
         and s2["dsr"] > 0.50
     )
+    passed = bool(base_passed and not decay_gated)
+    block_reason = "OOS_DECAY_GATED" if decay_gated else ("" if passed else "BASE_GATE_FAILED")
     return {
         "passed": passed,
+        "decay_gated": decay_gated,
+        "block_reason": block_reason,
         "recommended_mode": "BINANCE_TESTNET_PAPER_ONLY" if passed else "SHADOW_ONLY",
         "live_order_entry_approved": False,
         "sharpe_2x": s2["sharpe"],
+        "rolling_365d_sharpe": r365_sh,
+        "rolling_180d_sharpe": r180_sh,
+        "rolling_60d_sharpe": r60_sh,
         "dsr_2x": s2["dsr"],
         "cscv_pbo": cscv_pbo,
         "corr_vs_trend": corr_vs_trend,
@@ -392,7 +417,14 @@ def evaluate_leg3_promotion_gate(
         "fee_1x": {k: v for k, v in s1.items() if k not in ("daily_returns", "nav_series")},
         "fee_2x": {k: v for k, v in s2.items() if k not in ("daily_returns", "nav_series")},
         "fee_3x": {k: v for k, v in s3.items() if k not in ("daily_returns", "nav_series")},
-        "thresholds": {"sharpe_2x_gt": 0.60, "cscv_pbo_lt": 0.25, "abs_corr_lt": 0.25, "dsr_gt": 0.50},
+        "thresholds": {
+            "sharpe_2x_gt": 0.60,
+            "rolling_365d_sharpe_gte": 0.30,
+            "rolling_180d_sharpe_gte": 0.0,
+            "cscv_pbo_lt": 0.25,
+            "abs_corr_lt": 0.25,
+            "dsr_gt": 0.50,
+        },
     }
 
 

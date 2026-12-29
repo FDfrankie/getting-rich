@@ -42,8 +42,11 @@ def test_p570_policy_respects_datasets_override_and_env_opt_out() -> None:
 def test_p570_miner_service_gates_paid_local_stage1_and_keeps_free_fallback() -> None:
     src = (Path(__file__).resolve().parents[1] / "worldquant_brain" / "miner_service.py").read_text(encoding="utf-8")
     assert "_p570_pol = resolve_p570_dispatch_policy(datasets_override=(datasets is not None))" in src
-    assert "_uf_turn_active = (_daily_sim_guard[\"conserve_mode\"] or (_dispatched_turn % 3 == 2)) if _p570_local_free_only" in src
-    assert "if not batch and (not _p570_local_free_only) and (not _daily_sim_guard[\"conserve_mode\"]) and (_dispatched_turn % 3 != 2):" in src
+    assert "_uf_turn_active = bool(_p599_dual[\"full_free_turn\"])" in src
+    assert (
+        "if not batch and (not _p570_local_free_only) and (not _daily_sim_guard[\"conserve_mode\"]) and (not _uf_turn_active) and (_dispatched_turn % 5 == 0):" in src
+        or "if not batch and (not _p570_local_free_only) and (not _daily_sim_guard[\"conserve_mode\"]) and (_dispatched_turn % 3 != 2):" in src
+    )
     assert "if not batch and (not _p570_local_free_only) and not _daily_sim_guard[\"conserve_mode\"] and _afv2_holder.get(\"engine\") is not None:" in src
     assert "if not batch and (not _p570_local_free_only) and not _daily_sim_guard[\"conserve_mode\"]:" in src
     assert "if not batch and _underutil_producer is not None and _underutil_producer.has_available_catalog() and (datasets is None):" in src

@@ -52,7 +52,6 @@ def test_p352_gp_elites_crossover_and_mutation() -> None:
         fitness=1.15,
         prod_corr=0.40,
     ) is True
-    # High prod_corr >= 0.70 must be rejected from Hall of Fame
     assert record_gp_elite(
         conn,
         region="EUR",

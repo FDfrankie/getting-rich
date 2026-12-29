@@ -892,6 +892,7 @@ def build_ai_tuned_triage_index(
             conn.execute("CREATE INDEX idx_triage_tier_reg ON ai_tuned_triage (tier, region, delay)")
             conn.execute("CREATE INDEX idx_triage_ev ON ai_tuned_triage (tier, ev_score DESC)")
             conn.execute("CREATE INDEX idx_triage_reg_dly_norm ON ai_tuned_triage (region, delay, canon_norm)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_triage_tier_reg_dly_ev ON ai_tuned_triage (tier, region, delay, ev_score DESC)")
             conn.commit()
         _atomic_replace_with_retry(tmp_db, target_index)
     except Exception:
@@ -1040,6 +1041,7 @@ def update_ai_tuned_triage_incremental(
         if "last_eval_at_utc" not in tcols:
             conn.execute("ALTER TABLE ai_tuned_triage ADD COLUMN last_eval_at_utc TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_triage_reg_dly_norm ON ai_tuned_triage (region, delay, canon_norm)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_triage_tier_reg_dly_ev ON ai_tuned_triage (tier, region, delay, ev_score DESC)")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS triage_meta (
@@ -1431,6 +1433,200 @@ def load_triage_index_lookup(
             _LOOKUP_CACHE.clear()
         _LOOKUP_CACHE[key] = (sig, lookup)
     return lookup
+
+
+_TURBO_UNIVERSE_MAP: dict[str, str] = {
+    "USA": "TOP3000",
+    "EUR": "TOP2500",
+    "ASI": "MINVOL1M",
+    "JPN": "TOP1600",
+    "CHN": "TOP2000U",
+    "IND": "TOP500",
+    "GBR": "TOP700",
+    "DEU": "TOP500",
+    "GLB": "TOP3000",
+    "AMR": "TOP600",
+}
+_TURBO_MAX_TRADE_ON: frozenset[str] = frozenset({"ASI", "CHN", "JPN", "HKG", "KOR", "TWN"})
+_TURBO_REGION_ROTATION: tuple[tuple[str, int], ...] = (
+    ("EUR", 1),
+    ("USA", 1),
+    ("CHN", 1),
+    ("IND", 1),
+    ("EUR", 1),
+    ("USA", 1),
+    ("DEU", 1),
+    ("CHN", 1),
+    ("GLB", 1),
+    ("JPN", 1),
+    ("ASI", 1),
+)
+_TURBO_RR_STATE: dict[str, int] = {"idx": 0}
+
+
+def get_triage_indexed_at_epoch(index_path: str | Path | None = None) -> float:
+    target = Path(index_path) if index_path is not None else default_triage_index_path()
+    if not target.is_file():
+        return 0.0
+    try:
+        uri = f"file:{target.as_posix()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as conn:
+            row = conn.execute("SELECT value FROM triage_meta WHERE key = 'indexed_at_utc'").fetchone()
+            if not row or not row[0]:
+                return 0.0
+            return datetime.fromisoformat(str(row[0]).replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return 0.0
+
+
+def pop_triage_turbo_candidates(
+    index_path: str | Path | None,
+    seen_hashes: set[str],
+    *,
+    limit: int = 10,
+    exclude_regions: Sequence[str] | set[str] = (),
+    exclude_region_delays: Sequence[Any] = (),
+    exclude_canon_norms: set[str] | None = None,
+    field_index: Mapping[str, Any] | None = None,
+    quarantined_fields: set[tuple[str, str]] | None = None,
+    last_region: str = "",
+    prefer_quick_only: bool = False,
+    force_quick_d1: bool = True,
+) -> list[dict[str, Any]]:
+    target = Path(index_path) if index_path is not None else default_triage_index_path()
+    if not target.is_file():
+        return []
+    eff_limit = max(1, min(10, int(limit or 10)))
+    excl_regs = {str(r or "").strip().upper() for r in (exclude_regions or ()) if str(r or "").strip()}
+    excl_rd: set[tuple[str, int]] = set()
+    for item in (exclude_region_delays or ()):
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            try:
+                excl_rd.add((str(item[0]).strip().upper(), int(item[1])))
+            except (TypeError, ValueError):
+                continue
+        else:
+            s = str(item or "").strip().upper()
+            if "|D" in s:
+                rp, dp = s.split("|D", 1)
+                if rp and dp.isdigit():
+                    excl_rd.add((rp.strip(), int(dp)))
+    n_rot = len(_TURBO_REGION_ROTATION)
+    start_i = _TURBO_RR_STATE["idx"] % n_rot
+    _TURBO_RR_STATE["idx"] = (start_i + 1) % n_rot
+    base_order: list[tuple[str, int]] = []
+    if (not prefer_quick_only) and (start_i % 4 == 0) and "USA" not in excl_regs and ("USA", 0) not in excl_rd:
+        base_order.append(("USA", 0))
+    rot_targets = [
+        _TURBO_REGION_ROTATION[(start_i + k) % n_rot]
+        for k in range(n_rot)
+        if _TURBO_REGION_ROTATION[(start_i + k) % n_rot][0] not in excl_regs
+        and _TURBO_REGION_ROTATION[(start_i + k) % n_rot] not in excl_rd
+    ]
+    if last_region:
+        lr = str(last_region).strip().upper()
+        rot_targets.sort(key=lambda t: 1 if t[0] == lr else 0)
+    candidate_order = base_order + rot_targets
+    if not candidate_order:
+        return []
+    try:
+        uri = f"file:{target.as_posix()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=3.0)
+    except Exception as exc:
+        _logger.debug("pop_triage_turbo_candidates open failed: %s", exc)
+        return []
+    with closing(conn):
+        for reg, dly in candidate_order:
+            if _is_region_locked(reg):
+                continue
+            univ = _TURBO_UNIVERSE_MAP.get(reg, "TOP3000")
+            neut = "COUNTRY" if reg == "GLB" else "SUBINDUSTRY"
+            decay = 2 if dly == 0 else 4
+            trunc = 0.03 if dly == 0 else 0.05
+            max_trade = "ON" if reg in _TURBO_MAX_TRADE_ON else "OFF"
+            reg_limit = min(eff_limit, 5) if reg in ("ASI", "JPN", "GLB") else eff_limit
+            if prefer_quick_only or (force_quick_d1 and not (reg == "USA" and dly == 0)):
+                sim_mode = "QUICK"
+                test_period = "P2Y0M"
+            else:
+                sim_mode = "FULL"
+                test_period = "P0Y0M"
+            rows = conn.execute(
+                "SELECT candidate_hash, tier, dataset_id, ev_score, corr_risk, pass_prob, batch_file, expression "
+                "FROM ai_tuned_triage "
+                "WHERE tier IN ('A', 'B') AND region = ? AND delay = ? "
+                "  AND expression IS NOT NULL AND trim(expression) != '' "
+                "ORDER BY CASE WHEN tier = 'A' THEN 0 ELSE 1 END, ev_score DESC "
+                "LIMIT 400",
+                (reg, int(dly)),
+            ).fetchall()
+            if not rows:
+                continue
+            picked: list[dict[str, Any]] = []
+            local_norms: set[str] = set()
+            for chash_t, tier_t, ds_id_t, ev_t, corr_t, pass_t, bf_t, expr_t in rows:
+                ch_t = str(chash_t or "").strip()
+                expr = str(expr_t or "").strip()
+                if not ch_t or not expr or ch_t in seen_hashes:
+                    continue
+                norm = _canon_norm(expr)
+                if norm in local_norms or (exclude_canon_norms and norm in exclude_canon_norms):
+                    continue
+                comp_h = _candidate_hash(reg, expr, decay, neut, trunc)
+                if comp_h in seen_hashes:
+                    continue
+                if not _is_gold_safe_expression(expr) or has_nested_turnover_wrapper(expr):
+                    continue
+                if quarantined_fields:
+                    _q_toks = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)
+                    if any((reg, _qt.lower()) in quarantined_fields or ("ALL", _qt.lower()) in quarantined_fields for _qt in _q_toks):
+                        continue
+                if field_index is not None:
+                    from worldquant_brain.corr_immune import is_expression_region_compatible as _turbo_reg_compat
+                    if not _turbo_reg_compat(reg, expr, field_index)[0]:
+                        continue
+                sett = {
+                    "instrumentType": "EQUITY",
+                    "region": reg,
+                    "universe": univ,
+                    "delay": int(dly),
+                    "decay": int(decay),
+                    "neutralization": neut,
+                    "truncation": float(trunc),
+                    "pasteurization": "ON",
+                    "unitHandling": "VERIFY",
+                    "nanHandling": "ON",
+                    "maxTrade": max_trade,
+                    "language": "FASTEXPR",
+                    "visualization": False,
+                    "simulationMode": sim_mode,
+                    "testPeriod": test_period,
+                }
+                if not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
+                    continue
+                local_norms.add(norm)
+                picked.append({
+                    "expression": expr,
+                    "settings": sett,
+                    "stage": "AI_TUNED_QUICK" if sim_mode == "QUICK" else "AI_TUNED_RESCUE",
+                    "dataset_id": str(ds_id_t or "ai_tuned_pool"),
+                    "source": "AI_TUNED_TRIAGE_TURBO_P599",
+                    "parent_alpha_id": "",
+                    "track_hint": "EXPERT_USA_D0" if (reg == "USA" and dly == 0) else "REGULAR",
+                    "tuning_rationale": f"triage_turbo_{tier_t}",
+                    "ai_tuned_hash": ch_t,
+                    "ai_tuned_alt_hash": comp_h,
+                    "ai_tuned_batch_id": str(bf_t or "triage_index"),
+                    "surrogate_pass_prob": round(float(pass_t or 0.0), 4),
+                    "surrogate_corr_risk": round(float(corr_t or 0.0), 4),
+                    "ev_score": round(float(ev_t or 0.0), 6),
+                    "triage_tier": str(tier_t or "B"),
+                })
+                if len(picked) >= reg_limit:
+                    break
+            if len(picked) >= min(reg_limit, 4) or (picked and len(candidate_order) == 1):
+                return picked
+    return []
 
 
 def main(argv: Sequence[str] | None = None) -> int:

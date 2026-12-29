@@ -45,6 +45,7 @@ def test_p339_miner_guards_full_inflight_and_boosts_ai_tuned_cadence() -> None:
     assert (
         "_max_full_inflight = max(2, (dispatch_cap + 1) // 2) if dispatch_cap >= 3 else 1" in src
         or "_max_full_inflight = max(3, (dispatch_cap * 3) // 4) if dispatch_cap >= 4 else max(2, dispatch_cap - 1)" in src
+        or "_max_full_inflight = max(2, min(3, dispatch_cap // 3)) if dispatch_cap >= 4 else max(1, dispatch_cap - 1)" in src
     )
     assert (
         '(_producer_rr["ai_streak"] < 2)' in src

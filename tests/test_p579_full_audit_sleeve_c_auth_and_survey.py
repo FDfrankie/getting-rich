@@ -53,7 +53,8 @@ def test_p579_sleeve_c_live_netting_and_bitunix_block(monkeypatch) -> None:
     alloc = getattr(mgr, "_last_regime_allocation", None)
     assert isinstance(alloc, dict)
     assert alloc.get("sleeve_c_enabled") is False
-    assert "INSUFFICIENT_COVERAGE" in str(alloc.get("sleeve_c_block_reason") or "")
+    _br_chk = str(alloc.get("sleeve_c_block_reason") or "")
+    assert ("INSUFFICIENT_COVERAGE" in _br_chk) or ("OOS_DECAY_GATED" in _br_chk)
     assert alloc.get("live_order_entry_approved") is False
     assert b_eth._netted_target_weight_override is None
     assert b_eth._last_raw_strategy_weight == 0.40

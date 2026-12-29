@@ -46,8 +46,8 @@ _DEFAULT_NEUT_BY_REGION: dict[str, str] = {
 
 _ONE_SLOT_PRIORITY_REGIONS: tuple[str, ...] = ("USA", "EUR", "ASI", "CHN", "IND", "JPN", "USA", "EUR", "ASI", "GLB")
 _ONE_SLOT_PRIORITY_TARGETS: tuple[tuple[str, int], ...] = (
-    ("EUR", 1), ("IND", 1), ("ASI", 1), ("EUR", 1), ("CHN", 1), ("IND", 1),
-    ("USA", 0), ("EUR", 1), ("ASI", 1), ("CHN", 1), ("IND", 1), ("USA", 1),
+    ("EUR", 1), ("IND", 1), ("ASI", 1), ("GLB", 1), ("EUR", 1), ("CHN", 1), ("JPN", 1), ("IND", 1),
+    ("USA", 0), ("EUR", 1), ("ASI", 1), ("GLB", 1), ("CHN", 1), ("IND", 1), ("USA", 1),
 )
 _BANNED_FREE_REGION_DATASETS: frozenset[tuple[str, str]] = frozenset({
     ("IND", "pv70"),
@@ -416,17 +416,9 @@ class UnderutilizedFreeTrackProducer:
             rest_d1 = [t for t in avail_targets if t not in head and t[1] != 0]
             target_order = head + rest_d0 + rest_d1
         else:
-            d0_targets = [t for t in avail_targets if t[1] == 0]
-            d1_targets = [t for t in avail_targets if t[1] != 0]
-            if d0_targets and d1_targets:
-                d0_start = self._rr_idx % len(d0_targets)
-                d1_start = self._rr_idx % len(d1_targets)
-                self._rr_idx += 1
-                target_order = d0_targets[d0_start:] + d0_targets[:d0_start] + d1_targets[d1_start:] + d1_targets[:d1_start]
-            else:
-                start = self._rr_idx % len(avail_targets)
-                self._rr_idx += 1
-                target_order = avail_targets[start:] + avail_targets[:start]
+            start = self._rr_idx % len(avail_targets)
+            self._rr_idx += 1
+            target_order = avail_targets[start:] + avail_targets[:start]
 
         target_n = max(1, min(10, int(batch_size or 10)))
         for reg, dly in dict.fromkeys(target_order):

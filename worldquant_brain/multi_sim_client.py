@@ -879,7 +879,7 @@ def _pace_global_sim_post(min_spacing: float | None = None) -> None:
 
 
 class _SimTokenBucketLimiter:
-    def __init__(self, *, base_spacing_sec: float = 1.2, max_spacing_sec: float = 20.0) -> None:
+    def __init__(self, *, base_spacing_sec: float = 0.8, max_spacing_sec: float = 20.0) -> None:
         self._lock = threading.Lock()
         self._base_spacing = max(0.0, float(base_spacing_sec))
         self._max_spacing = max(self._base_spacing, float(max_spacing_sec))
@@ -912,7 +912,7 @@ class _SimTokenBucketLimiter:
         with self._lock:
             self._consec_ok += 1
             if self._consec_ok >= 2 and self._cur_spacing > self._base_spacing:
-                self._cur_spacing = max(self._base_spacing, self._cur_spacing * 0.75)
+                self._cur_spacing = max(self._base_spacing, self._cur_spacing * 0.70)
                 self._consec_ok = 0
             return self._cur_spacing
 
@@ -1072,8 +1072,7 @@ def bronze_max_concurrent_sims() -> int:
 
 
 def api_min_spacing_seconds() -> float:
-    """P169_API_SPACING: High-throughput safe spacing (default 1.2s, floor 0.8s)."""
-    return max(0.8, float(os.getenv("BRAIN_API_MIN_SPACING_SEC", "1.2") or "1.2"))
+    return max(0.6, float(os.getenv("BRAIN_API_MIN_SPACING_SEC", "1.0") or "1.0"))
 
 
 def _extract_child_sim_error(
@@ -1187,7 +1186,7 @@ def simulate_multi_alpha(
     items: Sequence[Mapping[str, Any]],
     *,
     max_wait_seconds: float | None = None,
-    poll_interval: float = float(os.getenv("BRAIN_SIM_POLL_INTERVAL_SEC", "1.5") or "1.5"),
+    poll_interval: float = float(os.getenv("BRAIN_SIM_POLL_INTERVAL_SEC", "1.2") or "1.2"),
     fallback_item_delay: float = 1.5,
     _split_depth: int = 0,
 ) -> list[dict[str, Any]]:
@@ -1598,7 +1597,7 @@ def simulate_multi_alpha(
         a_data: Mapping[str, Any] = {}
         metrics: dict[str, Any] = {}
         has_valid_metrics = False
-        _metric_waits = (0.0, 0.8, 1.8, 3.0) if float(poll_interval) >= 0.2 else (0.0,)
+        _metric_waits = (0.0, 0.6, 1.5, 2.5) if float(poll_interval) >= 0.2 else (0.0,)
         for _mw in _metric_waits:
             if _mw > 0.0:
                 time.sleep(_mw)
@@ -1643,7 +1642,7 @@ def simulate_multi_alpha(
     if len(children) > 1 and float(poll_interval) >= 0.1:
         from concurrent.futures import ThreadPoolExecutor
 
-        with ThreadPoolExecutor(max_workers=min(4, len(children)), thread_name_prefix="brain-child-fetch") as _cf_pool:
+        with ThreadPoolExecutor(max_workers=min(5, len(children)), thread_name_prefix="brain-child-fetch") as _cf_pool:
             for _r_idx, _r_val in _cf_pool.map(lambda pair: _fetch_one_child(pair[0], pair[1]), enumerate(children)):
                 results_by_idx[_r_idx] = _r_val
     else:
@@ -1697,7 +1696,7 @@ def simulate_multi_alpha(
             )
             _chunks = [cancelled_items[start : start + chunk_size] for start in range(0, len(cancelled_items), chunk_size)]
             retried_results: list[dict[str, Any]] = []
-            with ThreadPoolExecutor(max_workers=min(2, len(_chunks))) as _retry_pool:
+            with ThreadPoolExecutor(max_workers=1) as _retry_pool:
                 _chunk_futs = [
                     _retry_pool.submit(
                         simulate_multi_alpha,

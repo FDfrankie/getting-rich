@@ -129,10 +129,13 @@ def allocate_regime_sleeve_budgets(
     sleeve_returns_df: pd.DataFrame | None = None,
     *,
     prior_blend: float = 0.60,
+    enable_sleeve_b: bool = True,
     enable_sleeve_c: bool = True,
 ) -> dict[str, Any]:
     reg = str(regime_metrics.get("regime") or "TRANSITION").upper()
     prior = dict(REGIME_PRIOR_BUDGETS.get(reg, REGIME_PRIOR_BUDGETS["TRANSITION"]))
+    if not enable_sleeve_b:
+        prior["sleeve_b_squeeze"] = 0.0
     if not enable_sleeve_c:
         prior["sleeve_c_neutral"] = 0.0
     p_sum = sum(prior.values())
@@ -141,7 +144,13 @@ def allocate_regime_sleeve_budgets(
     rp_weights = dict(prior)
     shrink_used = 0.0
     if isinstance(sleeve_returns_df, pd.DataFrame) and len(sleeve_returns_df) >= 30:
-        cols = [c for c in prior.keys() if c in sleeve_returns_df.columns and (enable_sleeve_c or c != "sleeve_c_neutral")]
+        cols = [
+            c
+            for c in prior.keys()
+            if c in sleeve_returns_df.columns
+            and (enable_sleeve_b or c != "sleeve_b_squeeze")
+            and (enable_sleeve_c or c != "sleeve_c_neutral")
+        ]
         if len(cols) >= 2:
             sub = sleeve_returns_df[cols].dropna()
             if len(sub) >= 20:
@@ -163,6 +172,8 @@ def allocate_regime_sleeve_budgets(
         k: alpha * prior[k] + (1.0 - alpha) * rp_weights.get(k, prior[k])
         for k in prior.keys()
     }
+    if not enable_sleeve_b:
+        blended["sleeve_b_squeeze"] = 0.0
     if not enable_sleeve_c:
         blended["sleeve_c_neutral"] = 0.0
     b_sum = sum(blended.values())

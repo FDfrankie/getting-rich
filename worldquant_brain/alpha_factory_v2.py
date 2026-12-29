@@ -1560,6 +1560,7 @@ class AlphaFactoryV2:
                         skip_diversity=True,
                     ):
                         added += 1
+                        conn.commit()
 
             if is_usa_d0_priority_window():
                 d0_pv_sett = _sanitize_settings(
@@ -1583,6 +1584,7 @@ class AlphaFactoryV2:
                         skip_diversity=True,
                     ):
                         added += 1
+                        conn.commit()
                 d0_fnd_sett = _sanitize_settings(
                     "USA",
                     neut="SUBINDUSTRY",
@@ -1608,6 +1610,7 @@ class AlphaFactoryV2:
                     ):
                         added += 1
                         fnd_idx += 1
+                        conn.commit()
 
             cand_paths: list[Path] = []
             if vault_json_path:
@@ -1615,13 +1618,15 @@ class AlphaFactoryV2:
             cand_paths.append(self.db_path.parent / "qualified_alpha_formulas_vault.json")
             cand_paths.append(Path(__file__).resolve().parents[1] / "data_persistence" / "qualified_alpha_formulas_vault.json")
             _fs_fidx = None
+            _reserve_prepared: list[dict[str, Any]] = []
             try:
                 from worldquant_brain.corr_immune import (
                     is_expression_region_compatible as _fs_reg_compat,
                     load_region_field_index as _fs_load_fidx,
                 )
                 _fs_fidx = _fs_load_fidx(db_path=self.db_path) if not os.getenv("PYTEST_CURRENT_TEST") else None
-            except Exception:
+            except Exception as _fidx_exc:
+                _logger.debug("AFV2 fast-start field index load skipped: %s", _fidx_exc)
                 _fs_fidx = None
             for vp in cand_paths:
                 if vp.exists():
@@ -1668,22 +1673,33 @@ class AlphaFactoryV2:
                                 dataset_id="reserve_rescue",
                                 nan_handling="ON",
                             )
-                            if self._enqueue_item(
-                                conn,
-                                queue_type="FULL_PROMOTE",
-                                expr=healed_expr,
-                                settings=_r_sett,
-                                priority=136.0 + min(5.0, r_sh),
-                                dataset_id="reserve_rescue",
-                                archetype="RES_2X_ORTHO",
-                                source_alpha_id=r_id,
-                                skip_diversity=True,
-                            ):
-                                added += 1
-                                rescued += 1
+                            _reserve_prepared.append(
+                                {
+                                    "expr": healed_expr,
+                                    "settings": _r_sett,
+                                    "priority": 136.0 + min(5.0, r_sh),
+                                    "source_alpha_id": r_id,
+                                }
+                            )
+                            rescued += 1
                     except Exception as exc:
                         _logger.debug("AFV2 reserve fast-start load skipped: %s", exc)
                     break
+
+            for _rp_item in _reserve_prepared:
+                if self._enqueue_item(
+                    conn,
+                    queue_type="FULL_PROMOTE",
+                    expr=_rp_item["expr"],
+                    settings=_rp_item["settings"],
+                    priority=_rp_item["priority"],
+                    dataset_id="reserve_rescue",
+                    archetype="RES_2X_ORTHO",
+                    source_alpha_id=_rp_item["source_alpha_id"],
+                    skip_diversity=True,
+                ):
+                    added += 1
+                    conn.commit()
 
             conn.commit()
 
@@ -1715,6 +1731,7 @@ class AlphaFactoryV2:
                         skip_diversity=True,
                     ):
                         added += 1
+                        _sconn.commit()
                 _sconn.commit()
         except Exception as _silent_exc:
             _logger.debug("Suppressed %s at alpha_factory_v2.py:1327: %s", type(_silent_exc).__name__, _silent_exc)
@@ -1878,6 +1895,7 @@ class AlphaFactoryV2:
                         skip_diversity=True,
                     ):
                         seeded += 1
+                        conn.commit()
                         if csig:
                             core_retry_counts[(reg, csig)] = core_retry_counts.get((reg, csig), 0) + 1
                         self.metrics["healer_enqueued"] += 1
@@ -1911,6 +1929,7 @@ class AlphaFactoryV2:
                         skip_diversity=True,
                     ):
                         seeded += 1
+                        conn.commit()
                         if csig:
                             core_retry_counts[(reg, csig)] = core_retry_counts.get((reg, csig), 0) + 1
                         self.metrics["healer_enqueued"] += 1
