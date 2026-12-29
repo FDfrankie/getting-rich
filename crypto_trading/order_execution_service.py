@@ -26,6 +26,8 @@ class OrderIntent:
     caller: str = "API"
     post_only: bool | None = None
     urgent: bool = False
+    time_in_force: str | None = None
+    is_ioc: bool = False
 
 
 class OrderExecutionService:
@@ -148,9 +150,14 @@ class OrderExecutionService:
             "client_tag": intent.client_tag,
             "reduce_only": bool(intent.reduce_only),
         }
-        if eff_post_only:
+        if intent.is_ioc or str(intent.time_in_force or "").strip().upper() == "IOC":
+            exec_kwargs["post_only"] = False
+            exec_kwargs["time_in_force"] = "IOC"
+        elif eff_post_only:
             exec_kwargs["post_only"] = True
             exec_kwargs["time_in_force"] = "GTX"
+        elif intent.time_in_force:
+            exec_kwargs["time_in_force"] = str(intent.time_in_force).strip().upper()
         try:
             return self.order_manager.execute_with_idempotency(**exec_kwargs)
         except TypeError:

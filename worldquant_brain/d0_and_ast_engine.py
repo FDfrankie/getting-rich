@@ -1016,6 +1016,42 @@ class SQLiteEVPriorityQueue:
         self._conn.commit()
         return max(0, int(self._conn.total_changes) - before_changes)
 
+    def recompute_pending_ev_scores(self) -> int:
+        rows = self._conn.execute(
+            "SELECT queue_id, expression, region, delay, dataset_id, pass_prob, corr_risk_prob, estimated_sec "
+            "FROM ev_priority_queue WHERE status = 'PENDING'"
+        ).fetchall()
+        if not rows:
+            return 0
+        try:
+            from worldquant_brain.catalog_value_prior import (
+                compute_catalog_value_multiplier as _cvm_rec,
+                get_osmosis_scope_boost as _gosb_rec,
+            )
+        except Exception:
+            return 0
+        updates: List[Tuple[float, str]] = []
+        for r in rows:
+            qid = str(r["queue_id"] or "")
+            expr = str(r["expression"] or "")
+            reg = str(r["region"] or "USA").upper()
+            dly = int(r["delay"] if r["delay"] is not None else 1)
+            ds_id = str(r["dataset_id"] or "")
+            pp = float(r["pass_prob"] if r["pass_prob"] is not None else 0.15)
+            cr = float(r["corr_risk_prob"] if r["corr_risk_prob"] is not None else 0.30)
+            est_sec = max(1.0, float(r["estimated_sec"] if r["estimated_sec"] is not None else 12.0))
+            ev_s = pp * max(0.05, 1.0 - cr)
+            try:
+                ev_s *= float(_cvm_rec(reg, dly, ds_id, expr, min_mult=0.85, max_mult=1.35))
+                ev_s *= float(_gosb_rec(reg, dly))
+            except Exception:
+                pass
+            updates.append((round(ev_s / est_sec, 6), qid))
+        if updates:
+            self._conn.executemany("UPDATE ev_priority_queue SET ev_per_sec = ? WHERE queue_id = ?", updates)
+            self._conn.commit()
+        return len(updates)
+
     def pop_top_slots(
         self,
         n_slots: int = 8,
@@ -1026,7 +1062,7 @@ class SQLiteEVPriorityQueue:
     ) -> List[Dict[str, Any]]:
         n_slots = max(1, int(n_slots))
         max_per_region = max(1, int(max_per_region))
-        scan_limit = max(n_slots * 12, 120)
+        scan_limit = max(n_slots * 20, 600)
         excl_set = {str(x).strip().upper() for x in (exclude_regions or ()) if str(x).strip()}
         if excl_set:
             placeholders = ",".join("?" for _ in excl_set)

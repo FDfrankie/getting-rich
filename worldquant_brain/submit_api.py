@@ -754,7 +754,7 @@ class BrainSubmitAPIMixin:
                 if "brain_candidate_pool" in tables:
                     _rsn_u = str(reason or "").upper()
                     _is_ladder_only = (
-                        any(k in _rsn_u for k in ("IS_LADDER_SHARPE", "LOW_2Y_SHARPE"))
+                        any(k in _rsn_u for k in ("IS_LADDER_SHARPE", "LOW_2Y_SHARPE", "LOW_SUB_UNIVERSE_SHARPE"))
                         and ("PROD_CORRELATION" not in _rsn_u)
                         and ("SELF_CORRELATION" not in _rsn_u)
                     )
@@ -877,7 +877,7 @@ class BrainSubmitAPIMixin:
                     if str(alpha_id) in rejected_ids:
                         return "REJECTED_SKIPPED"
                 existing = conn.execute(
-                    "SELECT archived_at, submit_status, settings_json FROM qualified_alpha_archive WHERE alpha_id = ?",
+                    "SELECT archived_at, submit_status, settings_json, sub_universe_sharpe FROM qualified_alpha_archive WHERE alpha_id = ?",
                     (str(alpha_id),),
                 ).fetchone()
                 archived_at = str(existing[0]) if existing and existing[0] else now_iso
@@ -885,6 +885,9 @@ class BrainSubmitAPIMixin:
                     st_val = "SUBMITTED"
                 if existing and (not settings) and existing[2] and existing[2] != "{}":
                     sett_json = str(existing[2])
+                _eff_sub_u = sub_universe_sharpe
+                if _eff_sub_u is None and existing and len(existing) > 3 and existing[3] is not None:
+                    _eff_sub_u = existing[3]
                 conn.execute(
                     "INSERT OR REPLACE INTO qualified_alpha_archive "
                     "(alpha_id, expression, settings_json, sharpe, fitness, turnover, margin, returns, drawdown, "
@@ -900,7 +903,7 @@ class BrainSubmitAPIMixin:
                         float(margin or 0.0),
                         float(returns or 0.0),
                         float(drawdown or 0.0),
-                        float(sub_universe_sharpe) if sub_universe_sharpe is not None else None,
+                        float(_eff_sub_u) if _eff_sub_u is not None else None,
                         tier,
                         st_val,
                         str(source or "MINER"),
@@ -2042,6 +2045,12 @@ class BrainSubmitAPIMixin:
                         if _has_cc
                         else ""
                     )
+                    _pcp_cols = {
+                        str(r[1]).lower()
+                        for r in _c_bf.execute("PRAGMA table_info(brain_candidate_pool)").fetchall()
+                        if len(r) > 1
+                    }
+                    _self_corr_clause = "AND COALESCE(ABS(p.self_correlation), 0.0) < 0.68 " if "self_correlation" in _pcp_cols else ""
                     _bf_rows = _c_bf.execute(
                         f"""
                         SELECT p.alpha_id, p.sharpe, p.fitness, p.turnover, p.margin, p.score,
@@ -2057,7 +2066,7 @@ class BrainSubmitAPIMixin:
                           AND COALESCE(p.sharpe, 0.0) >= 1.58
                           AND COALESCE(p.fitness, 0.0) >= 1.0
                           AND COALESCE(p.turnover, 0.0) BETWEEN 0.01 AND 0.70
-                          AND COALESCE(ABS(p.self_correlation), 0.0) < 0.68
+                          {_self_corr_clause}
                           AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fnd110_%'
                           AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fundamental110%'
                           {_cc_filter}
@@ -2299,7 +2308,7 @@ class BrainSubmitAPIMixin:
                     _p221_fallback_fit = safe_float(os.getenv("BRAIN_CONSULTANT_FALLBACK_FITNESS", "1.00"), 1.00)
                     _p221_fallback_corr = safe_float(os.getenv("BRAIN_CONSULTANT_FALLBACK_MAX_CORR", "0.68"), 0.68)
                     _p214_pp_min_sh = safe_float(os.getenv("BRAIN_PP_ELITE_MIN_SHARPE", "1.25"), 1.25)
-                    _p214_pp_max_sc = safe_float(os.getenv("BRAIN_PP_ELITE_MAX_SELF_CORR", "0.30"), 0.30)
+                    _p214_pp_max_sc = safe_float(os.getenv("BRAIN_PP_ELITE_MAX_SELF_CORR", "0.50"), 0.50)
                     _viable_dicts = []
                     _p221_park_corr: list[str] = []
                     _p221_park_reserve: list[str] = []
@@ -2509,6 +2518,8 @@ class BrainSubmitAPIMixin:
                     _tier_prio = 1 if int(x.get("_p221_tier", 0) or 0) == 0 else 0
                     _bw5_now = "2026-12-08" <= day <= "2026-12-22"
                     _pyr_gap_hit = bool(_p296_sb.get("pyramid_gap_hit")) if callable(_p296_tel_bonus_fn) else False
+                    if day <= "2027-01-03" and _xr == "EUR" and _xd == 1 and _reg_counts.get(("EUR", 1), 0) < 10:
+                        return (5, _tier_prio, _xbase)
                     if _xr == "USA" and _xd == 0 and _pyr_gap_hit:
                         return (4, _tier_prio, _xbase)
                     if _xr == "USA" and _xd == 0 and _xcat in ("pv", "fundamental"):
@@ -2872,9 +2883,25 @@ class BrainSubmitAPIMixin:
             mg_val = safe_float(row["margin"], 0.0)
 
             _row_is_pp_hint = bool(isinstance(row, dict) and row.get("_p210_active_pp_pure"))
+            _row_sub_u = row.get("sub_universe_sharpe") if isinstance(row, dict) else (row["sub_universe_sharpe"] if hasattr(row, "keys") and "sub_universe_sharpe" in row.keys() else None)
+            if _row_sub_u is not None and (not isinstance(_row_sub_u, bool)):
+                _sub_u_f = safe_float(_row_sub_u, 999.0)
+                if _sub_u_f < 0.0:
+                    try:
+                        _c_su = open_managed_connection(db_p, timeout=10.0)
+                        try:
+                            _c_su.execute("UPDATE brain_candidate_pool SET status = 'NEEDS_REPAIR' WHERE alpha_id = ?", (aid,))
+                            _c_su.commit()
+                        finally:
+                            _c_su.close()
+                    except Exception as _su_exc:
+                        logger.debug("sub_universe_sharpe NEEDS_REPAIR update skipped for %s: %s", aid, _su_exc)
+                    _inc_skip("LOW_SUB_UNIVERSE_SHARPE_PREFILTER")
+                    continue
             if is_consultant_mode_enabled() and (not _row_is_pp_hint) and (_p173_already_today + reg_submitted) >= _p173_elite_base:
                 _p173_sett = row.get("settings") if isinstance(row, dict) and isinstance(row.get("settings"), dict) else {}
                 _p173_reg = str(_p173_sett.get("region") or (row.get("region") if isinstance(row, dict) else "") or "USA").strip().upper()
+                _p173_dly = safe_int(_p173_sett.get("delay") if _p173_sett.get("delay") is not None else (row.get("delay") if isinstance(row, dict) else 1), 1)
                 _p173_mg_bps = (mg_val * 10000.0) if abs(mg_val) < 0.5 else mg_val
                 _p173_quality_ok = (sh_val >= 1.80) and (fit_val >= 1.20) and (0.01 <= to_val <= 0.25)
                 _p173_comp_gem = (_p173_reg == "CHN" and _p173_mg_bps >= 20.0) or (_p173_reg == "ASI" and _p173_mg_bps >= 16.0)
@@ -2882,7 +2909,8 @@ class BrainSubmitAPIMixin:
                 _p210_pp_slot2_ok = bool(isinstance(row, dict) and row.get("_p210_active_pp_pure")) and (sh_val >= 1.35) and (fit_val >= 0.85) and (0.01 <= to_val <= 0.35)
                 _p310_efficacy_slot2_ok = bool(isinstance(row, dict) and row.get("_p310_efficacy_slot2_ok"))
                 _p394_usa_elite_slot2 = (_p173_reg == "USA") and _p173_quality_ok
-                if not ((_p173_quality_ok and (_p173_comp_gem or _p173_blue_ocean)) or _p210_pp_slot2_ok or _p310_efficacy_slot2_ok or _p394_usa_elite_slot2):
+                _p602_eur_osmo_slot2 = (day <= "2027-01-03") and (_p173_reg == "EUR") and (_p173_dly == 1) and (sh_val >= 1.25) and (fit_val >= 0.50)
+                if not ((_p173_quality_ok and (_p173_comp_gem or _p173_blue_ocean)) or _p210_pp_slot2_ok or _p310_efficacy_slot2_ok or _p394_usa_elite_slot2 or _p602_eur_osmo_slot2):
                     _inc_skip("SLOT2_QUALITY_GATE")
                     continue
 

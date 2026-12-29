@@ -1449,9 +1449,9 @@ _TURBO_UNIVERSE_MAP: dict[str, str] = {
 }
 _TURBO_MAX_TRADE_ON: frozenset[str] = frozenset({"ASI", "CHN", "JPN", "HKG", "KOR", "TWN"})
 _TURBO_REGION_ROTATION: tuple[tuple[str, int], ...] = (
-    ("USA", 1),
     ("EUR", 1),
     ("USA", 1),
+    ("EUR", 1),
     ("CHN", 1),
     ("USA", 1),
     ("EUR", 1),
@@ -1648,13 +1648,24 @@ def pop_triage_turbo_candidates(
                 "FROM ai_tuned_triage "
                 "WHERE tier IN ('A', 'B') AND region = ? AND delay = ? "
                 "  AND expression IS NOT NULL AND trim(expression) != '' "
-                "ORDER BY CASE WHEN LENGTH(expression) <= 160 THEN 0 WHEN LENGTH(expression) <= 200 THEN 1 ELSE 2 END, "
-                "CASE WHEN tier = 'A' THEN 0 ELSE 1 END, ev_score DESC "
+                "ORDER BY CASE WHEN tier = 'A' THEN 0 ELSE 1 END, "
+                "ROUND(ev_score, 2) DESC, corr_risk ASC, "
+                "CASE WHEN LENGTH(expression) <= 160 THEN 0 WHEN LENGTH(expression) <= 220 THEN 1 ELSE 2 END, "
+                "ev_score DESC "
                 "LIMIT 800",
                 (reg, int(dly)),
             ).fetchall()
             if not rows:
                 continue
+            try:
+                from worldquant_brain.catalog_value_prior import (
+                    compute_catalog_value_multiplier as _cvm_ti,
+                    get_osmosis_scope_boost as _gosb_ti,
+                )
+                _osmo_boost = float(_gosb_ti(reg, int(dly)) or 1.0)
+            except Exception:
+                _cvm_ti = None
+                _osmo_boost = 1.0
             pool_target = min(80, reg_limit * 8)
             clusters: dict[str, list[dict[str, Any]]] = {}
             total_pool = 0
@@ -1705,6 +1716,26 @@ def pop_triage_turbo_candidates(
                 raw_ds = str(ds_id_t or "").strip().lower()
                 cluster_key = _infer_expr_dataset_cluster(expr, raw_ds)
                 eff_ds = str(ds_id_t or "").strip() if raw_ds not in _GENERIC_DATASET_IDS else cluster_key
+                _val_mult = 1.0
+                if callable(_cvm_ti):
+                    try:
+                        _val_mult = float(
+                            _cvm_ti(
+                                reg,
+                                int(dly),
+                                eff_ds,
+                                expr,
+                                min_mult=0.85,
+                                max_mult=1.25,
+                                exempt_usa_d0_penalty=True,
+                            )
+                            or 1.0
+                        )
+                    except Exception:
+                        _val_mult = 1.0
+                _ev_f = float(ev_t or 0.0)
+                _cr_f = max(0.0, min(1.0, float(corr_t or 0.0)))
+                _rank_score = _ev_f * max(0.25, 1.0 - 0.35 * _cr_f) * _osmo_boost * _val_mult
                 local_norms.add(norm)
                 cand_obj = {
                     "expression": expr,
@@ -1719,8 +1750,9 @@ def pop_triage_turbo_candidates(
                     "ai_tuned_alt_hash": comp_h,
                     "ai_tuned_batch_id": str(bf_t or "triage_index"),
                     "surrogate_pass_prob": round(float(pass_t or 0.0), 4),
-                    "surrogate_corr_risk": round(float(corr_t or 0.0), 4),
-                    "ev_score": round(float(ev_t or 0.0), 6),
+                    "surrogate_corr_risk": round(_cr_f, 4),
+                    "ev_score": round(_ev_f, 6),
+                    "_turbo_rank_score": round(_rank_score, 6),
                     "triage_tier": str(tier_t or "B"),
                 }
                 clusters.setdefault(cluster_key, []).append(cand_obj)
@@ -1729,11 +1761,23 @@ def pop_triage_turbo_candidates(
                     break
             if not clusters:
                 continue
+            for _c_items in clusters.values():
+                _c_items.sort(
+                    key=lambda x: (
+                        float(x.get("_turbo_rank_score") or 0.0),
+                        1 if len(str(x.get("expression") or "")) <= 180 else 0,
+                        float(x.get("ev_score") or 0.0),
+                    ),
+                    reverse=True,
+                )
             full_clusters = [items for items in clusters.values() if len(items) >= reg_limit]
             if full_clusters:
                 best_cluster = max(
                     full_clusters,
-                    key=lambda items: sum(float(x.get("ev_score") or 0.0) for x in items[:reg_limit]),
+                    key=lambda items: (
+                        sum(float(x.get("_turbo_rank_score") or 0.0) for x in items[:reg_limit]),
+                        sum(1 for x in items[:reg_limit] if len(str(x.get("expression") or "")) <= 180),
+                    ),
                 )
                 picked = best_cluster[:reg_limit]
             else:
@@ -1741,7 +1785,7 @@ def pop_triage_turbo_candidates(
                     clusters.values(),
                     key=lambda items: (
                         len(items),
-                        sum(float(x.get("ev_score") or 0.0) for x in items),
+                        sum(float(x.get("_turbo_rank_score") or 0.0) for x in items),
                     ),
                     reverse=True,
                 )

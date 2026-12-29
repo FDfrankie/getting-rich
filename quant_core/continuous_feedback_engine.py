@@ -152,18 +152,18 @@ def _read_crypto_live_stats_with_hygiene(state_dir: Path) -> tuple[str, dict[str
                         filtered_test_rows_count += 1
                         continue
                     action_u = str(action or "").strip().upper()
-                    if exch_id:
-                        ckey = (exch_id, nsym, action_u, round(price_val, 4), round(amount_val, 6))
-                        if ckey in seen_close_keys:
-                            deduped_close_rows_count += 1
-                            continue
-                        seen_close_keys.add(ckey)
                     pf = _safe_float(pnl, default=float("nan"))
                     if math.isfinite(pf):
                         _row_notional = abs(price_val * amount_val)
                         if _row_notional > 10.0 and abs(pf) >= 0.90 * _row_notional:
                             filtered_test_rows_count += 1
                             continue
+                        if exch_id:
+                            ckey = (exch_id, nsym, action_u, round(price_val, 4), round(amount_val, 6))
+                            if ckey in seen_close_keys:
+                                deduped_close_rows_count += 1
+                                continue
+                            seen_close_keys.add(ckey)
                         raw_pnls.setdefault(nsym, []).append(pf)
                 if raw_pnls or filtered_test_rows_count or deduped_close_rows_count:
                     break
@@ -649,6 +649,7 @@ def run_continuous_feedback_cycle(
                 _evq_p = st_dir / "ev_priority_queue.db"
                 _evq_pend = 0
                 _evq_usa_d0_pend = 0
+                _evq_eur_d1_pend = 0
                 if _evq_p.is_file():
                     _ec = _sq_evq.connect(f"file:{_evq_p.as_posix()}?mode=ro", uri=True, timeout=3.0)
                     try:
@@ -659,9 +660,22 @@ def run_continuous_feedback_cycle(
                             ).fetchone()[0]
                             or 0
                         )
+                        _evq_eur_d1_pend = int(
+                            _ec.execute(
+                                "SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'PENDING' AND UPPER(COALESCE(region, '')) = 'EUR' AND COALESCE(delay, 1) = 1"
+                            ).fetchone()[0]
+                            or 0
+                        )
                     finally:
                         _ec.close()
-                if _evq_pend < 20 or _evq_usa_d0_pend < 12:
+                _eur_osmo_need = False
+                try:
+                    from datetime import date as _d_cfe
+                    from zoneinfo import ZoneInfo as _zi_cfe
+                    _eur_osmo_need = (datetime.now(_zi_cfe("America/New_York")).date() <= _d_cfe(2027, 1, 3)) and (_evq_eur_d1_pend < 15)
+                except Exception:
+                    _eur_osmo_need = _evq_eur_d1_pend < 15
+                if _evq_pend < 20 or _evq_usa_d0_pend < 12 or _eur_osmo_need:
                     _ws_res = run_whitespace_discovery(
                         vault_json=root / "data_persistence" / "qualified_alpha_formulas_vault.json",
                         seeds_json=root / "data_persistence" / "kb_runtime_seeds.json",
@@ -677,6 +691,7 @@ def run_continuous_feedback_cycle(
                         "skipped": False,
                         "evq_pending_before": _evq_pend,
                         "evq_usa_d0_pending_before": _evq_usa_d0_pend,
+                        "evq_eur_d1_pending_before": _evq_eur_d1_pend,
                         "enqueued": int(_ws_res.get("enqueued") or 0),
                         "by_target": dict(_ws_res.get("by_target") or {}),
                     }
@@ -687,6 +702,7 @@ def run_continuous_feedback_cycle(
                         "reason": "EVQ_SUFFICIENT",
                         "evq_pending_before": _evq_pend,
                         "evq_usa_d0_pending_before": _evq_usa_d0_pend,
+                        "evq_eur_d1_pending_before": _evq_eur_d1_pend,
                         "enqueued": 0,
                         "by_target": {},
                     }

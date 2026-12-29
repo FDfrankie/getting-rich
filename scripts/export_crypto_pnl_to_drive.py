@@ -1435,13 +1435,13 @@ def export_crypto_pnl_to_drive(
             try:
                 from observability.pnl_attribution import compute_five_factor_pnl_attribution as _cff_596
                 _pa596 = _cff_596(
-                    db_path=_p596_db,
-                    market_cache_dir=_resolve_data_dir() / "market_cache",
-                    start_utc=_p596_since,
-                    live_positions=None,
+                    _p596_db,
+                    market_cache_dir=BASE_DIR / "data_persistence" / "market_cache",
+                    cutoff_utc=_p596_since,
                 )
                 if isinstance(_pa596, dict):
-                    _alpha596 = round(_safe_finite_float((_pa596.get("factors") or {}).get("cross_sectional_alpha_pnl_usdt"), 0.0), 4)
+                    _f596 = ((_pa596.get("cumulative") or {}).get("factors")) or (_pa596.get("factors") or {})
+                    _alpha596 = round(_safe_finite_float(_f596.get("cross_sectional_alpha_pnl_usdt"), 0.0), 4)
             except Exception as _pa596_exc:
                 _logger.debug("post_p596 alpha attribution skipped: %s", _pa596_exc)
             post_p596_cohort = {

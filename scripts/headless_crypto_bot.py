@@ -832,16 +832,23 @@ def _sync_headless_reconciliation(
         _oo_ok_syms: set[str] = set()
         oo_fn = getattr(adapter, "fetch_open_orders", None)
         if callable(oo_fn):
-            seen_syms: set[str] = set()
-            for b in bots_list:
-                bsym = getattr(b, "symbol", "")
-                if bsym and bsym not in seen_syms:
-                    seen_syms.add(bsym)
+            _oo_syms = [
+                bsym for bsym in dict.fromkeys(getattr(b, "symbol", "") for b in bots_list)
+                if bsym
+            ]
+            if _oo_syms:
+                from concurrent.futures import ThreadPoolExecutor as _OOExec
+                def _fetch_oo_sym(_bs: str) -> tuple[str, list[Any] | None]:
                     try:
-                        rem_orders.extend(oo_fn(bsym) or [])
-                        _oo_ok_syms.add(bsym)
+                        return (_bs, list(oo_fn(_bs) or []))
                     except Exception as _oo_exc:
-                        _emit_log(bot_logger, "warning", f"[CRYPTO_RECON_WARN] fetch_open_orders failed for {bsym}: {_oo_exc}")
+                        _emit_log(bot_logger, "warning", f"[CRYPTO_RECON_WARN] fetch_open_orders failed for {_bs}: {_oo_exc}")
+                        return (_bs, None)
+                with _OOExec(max_workers=min(5, len(_oo_syms))) as _ooe:
+                    for _bs_k, _oo_rows in _ooe.map(_fetch_oo_sym, _oo_syms):
+                        if _oo_rows is not None:
+                            rem_orders.extend(_oo_rows)
+                            _oo_ok_syms.add(_bs_k)
         raw_eq = (bal or {}).get("total_equity")
         if raw_eq is None:
             _emit_log(bot_logger, "warning", f"[CRYPTO_RECON_WARN] Unavailable remote total_equity: {(bal or {}).get('error')}")

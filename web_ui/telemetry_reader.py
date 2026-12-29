@@ -813,6 +813,9 @@ class TelemetryReaderMixin:
                 "superalpha_baskets_count": int(_safe_finite_float(pend.get("superalpha_basket_count")) or 0),
                 "consultant_reserve_count": int(_safe_finite_float(pend.get("consultant_reserve_count")) or 0),
                 "accepted_total": int(_safe_finite_float(miner_stats.get("accepted")) or 0),
+                "projected_24h_base": int(_safe_finite_float(miner_stats.get("projected_24h_base")) or 0),
+                "projected_24h_extra": int(_safe_finite_float(miner_stats.get("projected_24h_extra")) or 0),
+                "projected_24h_total": int(_safe_finite_float(miner_stats.get("projected_24h_total")) or 0),
                 "submitted_total": int(
                     _safe_finite_float(cand_counts.get("SUBMITTED"))
                     or _safe_finite_float(miner_stats.get("submitted"))
@@ -1656,6 +1659,10 @@ class TelemetryReaderMixin:
                     "last_rebalance_action": str(_sr.get("last_rebalance_action") or ""),
                     "emergency_stop_pct": _sr.get("emergency_stop_pct"),
                 })
+        _pnl_st_path = dp / "crypto_pnl_status.json"
+        _pnl_st_raw = _read_json_dict(_pnl_st_path) if _pnl_st_path.is_file() else {}
+        _hb_raw = _read_json_dict(dp / "crypto_bot_heartbeat.json")
+        _lat_bd = _hb_raw.get("latency_breakdown_ms") if isinstance(_hb_raw.get("latency_breakdown_ms"), dict) else {}
         payload_out = {
             "success": True,
             "live_order_entry_approved": bool(approved.get("live_order_entry_approved", False)),
@@ -1664,6 +1671,12 @@ class TelemetryReaderMixin:
             "pairwise_correlation": corr.get("pairwise_correlation") or {},
             "portfolio_summary": corr.get("portfolio_summary") or {},
             "execution_drift": exec_drift,
+            "post_p596_cohort": dict(_pnl_st_raw.get("post_p596_cohort") or {}),
+            "cycle_latency_ms": _hb_raw.get("cycle_latency_ms"),
+            "fetch_ms": _lat_bd.get("fetch_ms", _hb_raw.get("fetch_ms")),
+            "compute_ms": _lat_bd.get("compute_ms", _hb_raw.get("compute_ms")),
+            "exec_ms": _lat_bd.get("exec_ms", _hb_raw.get("exec_ms")),
+            "ioc_fills": _hb_raw.get("ioc_fills"),
             "continuous_rebalance": cont_reb,
             "orphan_positions": {
                 "orphan_count": len(orphan_syms),

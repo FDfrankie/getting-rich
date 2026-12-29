@@ -1460,7 +1460,7 @@ def compute_dynamic_slot_allocation(
     selected_regions: set[str] = set()
     _d0_reserve = 0
     if usa_d0_gap and explore_cnt > 0:
-        _d0_reserve = min(3 if explore_cnt >= 5 else 2, explore_cnt)
+        _d0_reserve = min(2 if explore_cnt >= 5 else 2, explore_cnt)
         _d0_sorted = sorted(
             usa_d0_gap,
             key=lambda x: (0 if str(x.get("category") or "").lower() == "pv" else 1),
@@ -1470,6 +1470,58 @@ def compute_dynamic_slot_allocation(
             _d0_pick["slot_index"] = len(exploration_slots) + 1
             exploration_slots.append(_d0_pick)
         selected_regions.add("USA")
+    try:
+        from datetime import date as _date_dsa
+        from zoneinfo import ZoneInfo as _ZI_DSA
+        _est_d_dsa = datetime.now(_ZI_DSA("America/New_York")).date()
+    except Exception:
+        from datetime import date as _date_dsa
+        _est_d_dsa = datetime.now(timezone(timedelta(hours=-5))).date()
+    _eur_d1_sub_cnt = sum(
+        1
+        for _sr in (submitted_records or ())
+        if isinstance(_sr, Mapping)
+        and str(_sr.get("region") or "").strip().upper() == "EUR"
+        and safe_int(_sr.get("delay"), 1) == 1
+    )
+    if (
+        _est_d_dsa <= _date_dsa(2027, 1, 3)
+        and "EUR" in allowed
+        and "EUR" in CONSULTANT_REGION_PROFILES
+        and _eur_d1_sub_cnt < 10
+        and len(exploration_slots) < explore_cnt
+        and explore_cnt >= 4
+    ):
+        _eur_prof = CONSULTANT_REGION_PROFILES["EUR"]
+        _eur_lo, _eur_hi = _eur_prof.recommended_decay_range
+        _eur_target_slots = min(2 if explore_cnt >= 5 else 1, explore_cnt - len(exploration_slots))
+        _eur_missing = [
+            t for t in ranked_targets
+            if str(t.get("region") or "").upper() == "EUR" and safe_int(t.get("delay"), 1) == 1
+        ]
+        for _ei in range(_eur_target_slots):
+            if _eur_missing:
+                _e_pick = dict(_eur_missing[_ei % len(_eur_missing)])
+                _e_pick["slot_index"] = len(exploration_slots) + 1
+                exploration_slots.append(_e_pick)
+            else:
+                _e_ds = _eur_prof.priority_datasets[_ei % len(_eur_prof.priority_datasets)] if _eur_prof.priority_datasets else "analyst4"
+                exploration_slots.append({
+                    "region": "EUR",
+                    "category": _infer_pyramid_category({"dataset_id": _e_ds}),
+                    "delay": 1,
+                    "universe": _eur_prof.default_universe,
+                    "neutralization": _eur_prof.preferred_neutralizations[_ei % len(_eur_prof.preferred_neutralizations)],
+                    "recommended_decay": (_eur_lo + _eur_hi) // 2,
+                    "maxTrade": "OFF",
+                    "deficit": 3,
+                    "pyramid_multiplier": 2.4,
+                    "priority_datasets": (_e_ds,),
+                    "mode": "STAGE1_QUICK",
+                    "slot_index": len(exploration_slots) + 1,
+                })
+        if _eur_target_slots > 0:
+            selected_regions.add("EUR")
     if is_cac_2026_active() and "CHN" in allowed and "CHN" in CONSULTANT_REGION_PROFILES:
         _chn_prof = CONSULTANT_REGION_PROFILES["CHN"]
         _chn_target_slots = (

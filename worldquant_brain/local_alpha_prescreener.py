@@ -1272,6 +1272,8 @@ def apply_causal_prior_shift(
         h_r = list(region_labels)[-w_n:]
         pos_r = float(sum(1 for y in h_r if y))
         mr = max(1.0, float(m_reg)) * (1.0 + 3.0 / (pos_r + 1.0))
+        if len(h_r) < 10:
+            mr = max(mr * 2.0, 20.0)
         pi_est = (pos_r + mr * pi_g) / (float(len(h_r)) + mr)
     else:
         pi_est = pi_g
@@ -2692,14 +2694,14 @@ def train_brain_surrogate_models(
         _corr_reg_raw_metrics = _regional_metrics(yc_va, selected_raw_probs_va, reg_c_va)
         for _rg_k, _rg_v in corr_reg_metrics.items():
             if _rg_k in _corr_reg_raw_metrics and _corr_reg_raw_metrics[_rg_k].get("auc") is not None:
+                _rg_v["raw_auc"] = _corr_reg_raw_metrics[_rg_k]["auc"]
                 _rg_v["post_ps_auc"] = _rg_v.get("auc")
-                _rg_v["auc"] = _corr_reg_raw_metrics[_rg_k]["auc"]
         corr_rd_metrics = _regional_delay_metrics(yc_va, corr_probs_va, reg_c_va, dly_c_va)
         _corr_rd_raw_metrics = _regional_delay_metrics(yc_va, selected_raw_probs_va, reg_c_va, dly_c_va)
         for _rd_k, _rd_v in corr_rd_metrics.items():
             if _rd_k in _corr_rd_raw_metrics and _corr_rd_raw_metrics[_rd_k].get("auc") is not None:
+                _rd_v["raw_auc"] = _corr_rd_raw_metrics[_rd_k]["auc"]
                 _rd_v["post_ps_auc"] = _rd_v.get("auc")
-                _rd_v["auc"] = _corr_rd_raw_metrics[_rd_k]["auc"]
         _wr_metrics = compute_weighted_within_region_metrics(corr_rd_metrics)
         corr_within_auc = _wr_metrics["within_region_corr_auc"]
         corr_within_ece = _wr_metrics["within_region_corr_ece"]
@@ -3522,6 +3524,12 @@ def score_alpha_with_surrogate(
                 _corr_gate_trusted = False
         _raw_p_corr = float(p_corr)
         _eff_p_corr, _rel_w = apply_region_delay_reliability_shrinkage(_raw_p_corr, _rd_m)
+        _corr_fallback_applied = False
+        if not _corr_gate_trusted:
+            _glob_prior = float(((art.get("corr_prior_shift") or {}).get("train_prior")) or 0.28)
+            _glob_prior = max(0.25, min(0.65, _glob_prior))
+            _eff_p_corr = max(0.25, 0.50 * _eff_p_corr + 0.50 * _glob_prior)
+            _corr_fallback_applied = True
         return {
             "ok": True,
             "surrogate_active": True,
@@ -3531,6 +3539,7 @@ def score_alpha_with_surrogate(
             "reliability_weight": _rel_w,
             "recommended_corr_threshold": rec_thr_val,
             "corr_gate_trusted": _corr_gate_trusted,
+            "corr_fallback_applied": _corr_fallback_applied,
             "estimator_kind": _est_kind,
         }
     except Exception:

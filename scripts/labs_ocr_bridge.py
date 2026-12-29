@@ -390,11 +390,6 @@ def release_single_instance_lock(lock_fh: Any) -> None:
             lock_fh.close()
         except Exception as exc:
             _logger.debug("Lock close warning: %s", exc)
-        if lp_name:
-            try:
-                Path(lp_name).unlink(missing_ok=True)
-            except Exception as exc:
-                _logger.debug("Lock unlink warning: %s", exc)
 
 
 def list_visible_windows() -> list[tuple[int, str, bool]]:

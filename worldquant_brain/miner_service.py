@@ -3355,6 +3355,9 @@ def run_headless_miner(
             return False
         _cookie_watch_state["mtime"] = new_mt
         try:
+            import worldquant_brain.multi_sim_client as _msc_hw
+            _msc_hw._LAST_AUTH_FAIL_TS = 0.0
+            setattr(client, "_multi_sim_last_auth_fail_ts", 0.0)
             if hasattr(client, "_clear_auth_429_block"):
                 client._clear_auth_429_block()
             if hasattr(client, "_load_persisted_cookies"):
@@ -3375,20 +3378,24 @@ def run_headless_miner(
             _logger.debug("Suppressed %s at miner_service.py:2326: %s", type(_silent_exc).__name__, _silent_exc)
         print("[HOT_COOKIE_WAKEUP] Fresh t cookie detected on disk; cleared cooldown/locks and resuming simulations immediately!", flush=True)
         try:
-            _flush_pending_if_due()
+            _trigger_async_flush_if_due()
         except Exception as _hwf_exc:
             _logger.debug("Hot cookie wakeup flush skipped: %s", _hwf_exc)
-        try:
-            _sa_hw = maybe_run_daily_super_alpha(client, vault.db_path)
-            if isinstance(_sa_hw, dict):
-                stats["superalpha_status"] = {
-                    "at_utc": datetime.now(timezone.utc).isoformat(),
-                    "ran": bool(_sa_hw.get("ran")),
-                    "reason": str(_sa_hw.get("reason") or _sa_hw.get("status") or ""),
-                    "account_level": str(_sa_hw.get("account_level") or ""),
-                }
-        except Exception as _hwsa_exc:
-            _logger.debug("Hot cookie wakeup superalpha check skipped: %s", _hwsa_exc)
+
+        def _bg_hw_superalpha() -> None:
+            try:
+                _sa_hw = maybe_run_daily_super_alpha(client, vault.db_path)
+                if isinstance(_sa_hw, dict):
+                    stats["superalpha_status"] = {
+                        "at_utc": datetime.now(timezone.utc).isoformat(),
+                        "ran": bool(_sa_hw.get("ran")),
+                        "reason": str(_sa_hw.get("reason") or _sa_hw.get("status") or ""),
+                        "account_level": str(_sa_hw.get("account_level") or ""),
+                    }
+            except Exception as _hwsa_exc:
+                _logger.debug("Hot cookie wakeup superalpha check skipped: %s", _hwsa_exc)
+
+        threading.Thread(target=_bg_hw_superalpha, name="brain-hw-sa-bg", daemon=True).start()
         return True
     if hasattr(client, "sweep_consultant_reserve"):
         try:
@@ -4328,6 +4335,29 @@ def run_headless_miner(
                                     f"[STAGE2_FULL_PROMOTE] Dispatched {len(batch)} promoted FULL alpha(s) ({_anchor_p443[0]}/{_anchor_p443[1]}/D{_anchor_p443[2]})",
                                     flush=True,
                                 )
+                        _ai_cooled_regs: set[str] = set()
+                        _ai_cooled_rd: set[tuple[str, int]] = set()
+                        try:
+                            from worldquant_brain.reserve_retest_engine import _load_cooled_down_region_delays as _load_crd_ms
+                            _ai_cooled_rd = set(_load_crd_ms(vault.db_path) or ())
+                        except Exception as _crd_exc:
+                            _logger.debug("miner_service cooled region_delay load skipped: %s", _crd_exc)
+                        try:
+                            _cf_ms_p = Path(__file__).resolve().parents[1] / "data_persistence" / "continuous_feedback_state.json"
+                            if _cf_ms_p.is_file():
+                                _cf_br_ms = (json.loads(_cf_ms_p.read_text(encoding="utf-8-sig")).get("brain") or {})
+                                for _cr_s in (_cf_br_ms.get("cooled_down_regions") or []):
+                                    _cr_u = str(_cr_s or "").strip().upper()
+                                    if _cr_u:
+                                        _ai_cooled_regs.add(_cr_u)
+                                for _crd_s in (_cf_br_ms.get("cooled_down_region_delays") or []):
+                                    _crd_u = str(_crd_s or "").strip().upper()
+                                    if "|D" in _crd_u:
+                                        _rp_c, _dp_c = _crd_u.split("|D", 1)
+                                        if _rp_c and _dp_c.isdigit():
+                                            _ai_cooled_rd.add((_rp_c.strip(), int(_dp_c)))
+                        except Exception as _cf_ms_exc:
+                            _logger.debug("miner_service continuous_feedback cooldown load skipped: %s", _cf_ms_exc)
                         if not batch and reserve_retest_engine is not None and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
                             try:
                                 _db_s2_b = reserve_retest_engine.pop_next_batch(batch_size=eff_batch, job_types=("STAGE2_FULL_PROMOTE",))
@@ -4694,6 +4724,29 @@ def run_headless_miner(
                                     batch = _afv2_holder["engine"]._top_up_full_batch(batch, _afv2_holder.get("catalog") or {}, _promo_lim)
                                 except Exception as _silent_exc:
                                     _logger.debug("Suppressed %s at miner_service.py:3241: %s", type(_silent_exc).__name__, _silent_exc)
+                        _ai_cooled_regs: set[str] = set()
+                        _ai_cooled_rd: set[tuple[str, int]] = set()
+                        try:
+                            from worldquant_brain.reserve_retest_engine import _load_cooled_down_region_delays as _load_crd_ms
+                            _ai_cooled_rd = set(_load_crd_ms(vault.db_path) or ())
+                        except Exception as _crd_exc:
+                            _logger.debug("miner_service cooled region_delay load skipped: %s", _crd_exc)
+                        try:
+                            _cf_ms_p = Path(__file__).resolve().parents[1] / "data_persistence" / "continuous_feedback_state.json"
+                            if _cf_ms_p.is_file():
+                                _cf_br_ms = (json.loads(_cf_ms_p.read_text(encoding="utf-8-sig")).get("brain") or {})
+                                for _cr_s in (_cf_br_ms.get("cooled_down_regions") or []):
+                                    _cr_u = str(_cr_s or "").strip().upper()
+                                    if _cr_u:
+                                        _ai_cooled_regs.add(_cr_u)
+                                for _crd_s in (_cf_br_ms.get("cooled_down_region_delays") or []):
+                                    _crd_u = str(_crd_s or "").strip().upper()
+                                    if "|D" in _crd_u:
+                                        _rp_c, _dp_c = _crd_u.split("|D", 1)
+                                        if _rp_c and _dp_c.isdigit():
+                                            _ai_cooled_rd.add((_rp_c.strip(), int(_dp_c)))
+                        except Exception as _cf_ms_exc:
+                            _logger.debug("miner_service continuous_feedback cooldown load skipped: %s", _cf_ms_exc)
                         if not batch and reserve_retest_engine is not None and ((_active_full_count < _max_full_inflight) or _daily_sim_guard["conserve_mode"]):
                             try:
                                 batch = reserve_retest_engine.pop_next_batch(batch_size=eff_batch, job_types=("STAGE2_FULL_PROMOTE",))
@@ -5118,8 +5171,51 @@ def run_headless_miner(
                                         batch_size=eff_batch,
                                         allow_full=(_active_full_count < _max_full_inflight),
                                     )
-                                    if _af_fb_b and len(_af_fb_b) >= len(batch):
-                                        batch = _af_fb_b
+                                    if _af_fb_b:
+                                        _cons_fb = is_consultant_mode()
+                                        _clean_fb: list[dict[str, Any]] = []
+                                        for _fi_fb in _af_fb_b:
+                                            _fs_fb = dict(_fi_fb.get("settings") or {})
+                                            if _cons_fb:
+                                                _fi_fb_q = (str(_fi_fb.get("stage") or "STAGE1").upper() == "STAGE1") or (str(_fs_fb.get("simulationMode") or "").strip().upper() == "QUICK")
+                                                try:
+                                                    _fs_fb = sanitize_regional_sim_settings(_fs_fb, consultant_mode=True, quick_mode=_fi_fb_q)
+                                                except Exception as _fb_san_exc:
+                                                    _logger.debug("P392 topup sanitize skipped: %s", _fb_san_exc)
+                                                _fs_fb = apply_consultant_quick_mode(_fs_fb, quick_mode=_fi_fb_q)
+                                                _fi_fb = dict(_fi_fb)
+                                                _fi_fb["settings"] = _fs_fb
+                                            if lint_fastexpr(str(_fi_fb.get("expression") or ""), _fs_fb, consultant_mode=_cons_fb).get("ok", False):
+                                                _clean_fb.append(_fi_fb)
+                                        _fb_dedup, _fb_drop = dedup_and_filter_dispatch_batch(
+                                            _clean_fb,
+                                            seen_exact_keys=_dispatch_seen_exact,
+                                            blocked_region_skeletons=_dispatch_blocked_skels,
+                                            recent_canon_window=_dispatch_recent_canon,
+                                            corr_immune=_dispatch_corr_immune,
+                                        )
+                                        _dedup_dropped += _fb_drop
+                                        if not batch:
+                                            batch = _fb_dedup[:eff_batch]
+                                        else:
+                                            _b_sig_fb = (
+                                                str(((batch[0].get("settings") or {}).get("region")) or "").upper(),
+                                                str(((batch[0].get("settings") or {}).get("universe")) or "").upper(),
+                                                int(((batch[0].get("settings") or {}).get("delay")) if ((batch[0].get("settings") or {}).get("delay")) is not None else 1),
+                                                str(((batch[0].get("settings") or {}).get("simulationMode")) or "QUICK").upper(),
+                                            )
+                                            for _fi_d in _fb_dedup:
+                                                if len(batch) >= eff_batch:
+                                                    break
+                                                _fs_d = _fi_d.get("settings") or {}
+                                                _d_sig_fb = (
+                                                    str(_fs_d.get("region") or "").upper(),
+                                                    str(_fs_d.get("universe") or "").upper(),
+                                                    int(_fs_d.get("delay") if _fs_d.get("delay") is not None else 1),
+                                                    str(_fs_d.get("simulationMode") or "QUICK").upper(),
+                                                )
+                                                if _d_sig_fb == _b_sig_fb:
+                                                    batch.append(_fi_d)
                                 except Exception as _silent_exc:
                                     _logger.debug("Suppressed %s at miner_service.py:3588: %s", type(_silent_exc).__name__, _silent_exc)
                         elif _is_afv2_managed and batch and len(batch) < eff_batch and _afv2_holder.get("engine") is not None and not _daily_sim_guard["conserve_mode"]:
@@ -5175,8 +5271,51 @@ def run_headless_miner(
                                     batch_size=eff_batch,
                                     allow_full=(_active_full_count < _max_full_inflight),
                                 )
-                                if _af_p392_b and len(_af_p392_b) > len(batch):
-                                    batch = _af_p392_b
+                                if _af_p392_b:
+                                    _cons_p392 = is_consultant_mode()
+                                    _clean_p392: list[dict[str, Any]] = []
+                                    for _fi_p in _af_p392_b:
+                                        _fs_p = dict(_fi_p.get("settings") or {})
+                                        if _cons_p392:
+                                            _fi_p_q = (str(_fi_p.get("stage") or "STAGE1").upper() == "STAGE1") or (str(_fs_p.get("simulationMode") or "").strip().upper() == "QUICK")
+                                            try:
+                                                _fs_p = sanitize_regional_sim_settings(_fs_p, consultant_mode=True, quick_mode=_fi_p_q)
+                                            except Exception as _p392_san_exc:
+                                                _logger.debug("P392 sanitize skipped: %s", _p392_san_exc)
+                                            _fs_p = apply_consultant_quick_mode(_fs_p, quick_mode=_fi_p_q)
+                                            _fi_p = dict(_fi_p)
+                                            _fi_p["settings"] = _fs_p
+                                        if lint_fastexpr(str(_fi_p.get("expression") or ""), _fs_p, consultant_mode=_cons_p392).get("ok", False):
+                                            _clean_p392.append(_fi_p)
+                                    _p392_dedup, _p392_drop = dedup_and_filter_dispatch_batch(
+                                        _clean_p392,
+                                        seen_exact_keys=_dispatch_seen_exact,
+                                        blocked_region_skeletons=_dispatch_blocked_skels,
+                                        recent_canon_window=_dispatch_recent_canon,
+                                        corr_immune=_dispatch_corr_immune,
+                                    )
+                                    _dedup_dropped += _p392_drop
+                                    if not batch:
+                                        batch = _p392_dedup[:eff_batch]
+                                    else:
+                                        _b_sig_p = (
+                                            str(((batch[0].get("settings") or {}).get("region")) or "").upper(),
+                                            str(((batch[0].get("settings") or {}).get("universe")) or "").upper(),
+                                            int(((batch[0].get("settings") or {}).get("delay")) if ((batch[0].get("settings") or {}).get("delay")) is not None else 1),
+                                            str(((batch[0].get("settings") or {}).get("simulationMode")) or "QUICK").upper(),
+                                        )
+                                        for _fi_pd in _p392_dedup:
+                                            if len(batch) >= eff_batch:
+                                                break
+                                            _fs_pd = _fi_pd.get("settings") or {}
+                                            _pd_sig = (
+                                                str(_fs_pd.get("region") or "").upper(),
+                                                str(_fs_pd.get("universe") or "").upper(),
+                                                int(_fs_pd.get("delay") if _fs_pd.get("delay") is not None else 1),
+                                                str(_fs_pd.get("simulationMode") or "QUICK").upper(),
+                                            )
+                                            if _pd_sig == _b_sig_p:
+                                                batch.append(_fi_pd)
                             except Exception as _silent_exc:
                                 _logger.debug("Suppressed %s at miner_service.py:3645: %s", type(_silent_exc).__name__, _silent_exc)
                         elif not _all_pre_popped and not _is_afv2_managed and not _has_protected_job and len(batch) < eff_batch and not _daily_sim_guard["conserve_mode"]:

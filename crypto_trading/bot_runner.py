@@ -313,6 +313,10 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         self._locked_dir_until_reset: int = 0
         self._peak_favorable_px: float = 0.0
         self._cached_exec_df: Any = None
+        self._cached_1h_df: Any = None
+        self._cached_1h_ts: float = 0.0
+        self._cycle_ticker_override: dict[str, Any] | None = None
+        self._cycle_open_orders_override: tuple[float, list[Any]] | None = None
         self._cached_deriv_ts: float = 0.0
         self._cached_ls_df: Any = None
         self._jump_guard_last_px: float = 0.0
@@ -1128,9 +1132,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                     }
                 _arr_sp_bps = 0.5
                 _arr_imb = 0.0
-                if self.exchange_adapter is not None and callable(getattr(self.exchange_adapter, "fetch_ticker", None)):
+                _arr_tkr = self._get_cycle_or_remote_ticker()
+                if _arr_tkr:
                     try:
-                        _arr_tkr = self.exchange_adapter.fetch_ticker(self.symbol) or {}
                         _ab = float(_arr_tkr.get("bid") or 0.0)
                         _aa = float(_arr_tkr.get("ask") or 0.0)
                         if _ab > 0.0 and _aa > 0.0:
@@ -1189,9 +1193,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                             _adv_paused = False
                             _adv_bps_cap = float(getattr(getattr(_exec_sm, "cfg", None), "adverse_selection_bps", 15.0) or 15.0)
                             for _bps_step in (0.0001, 0.0002, 0.0005):
-                                if self.exchange_adapter is not None and callable(getattr(self.exchange_adapter, "fetch_ticker", None)):
+                                _rtkr = self._get_cycle_or_remote_ticker()
+                                if _rtkr:
                                     try:
-                                        _rtkr = self.exchange_adapter.fetch_ticker(self.symbol) or {}
                                         _rb = float(_rtkr.get("bid") or 0.0)
                                         _ra = float(_rtkr.get("ask") or 0.0)
                                         if _rb > 0.0 and _ra > 0.0 and _arrival_mid > 0.0:
@@ -1684,13 +1688,13 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         ask = 0.0
         bid_sz = 0.0
         ask_sz = 0.0
-        if adapter is not None and callable(getattr(adapter, "fetch_ticker", None)):
+        _tkr_bbo = self._get_cycle_or_remote_ticker()
+        if _tkr_bbo:
             try:
-                tkr = adapter.fetch_ticker(self.symbol) or {}
-                bid = float(tkr.get("bid") or 0.0)
-                ask = float(tkr.get("ask") or 0.0)
-                bid_sz = float(tkr.get("bidVolume") or tkr.get("bidSize") or 0.0)
-                ask_sz = float(tkr.get("askVolume") or tkr.get("askSize") or 0.0)
+                bid = float(_tkr_bbo.get("bid") or 0.0)
+                ask = float(_tkr_bbo.get("ask") or 0.0)
+                bid_sz = float(_tkr_bbo.get("bidVolume") or _tkr_bbo.get("bidSize") or 0.0)
+                ask_sz = float(_tkr_bbo.get("askVolume") or _tkr_bbo.get("askSize") or 0.0)
             except Exception:
                 bid = 0.0
                 ask = 0.0
@@ -1811,6 +1815,54 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         except Exception as _lmp_exc:
             _logger.debug("Live mark price fetch skipped for %s: %s", self.symbol, _lmp_exc)
         return fb
+
+    def _get_cycle_or_remote_ticker(self, *, max_age_sec: float = 15.0) -> dict[str, Any]:
+        _ov_t = getattr(self, "_cycle_ticker_override", None)
+        if isinstance(_ov_t, dict) and _ov_t:
+            _ts_m = _ov_t.get("_ts_mono")
+            if _ts_m is None or (time.monotonic() - float(_ts_m)) <= float(max_age_sec):
+                return _ov_t
+        _ad = getattr(self, "exchange_adapter", None)
+        if _ad is not None and callable(getattr(_ad, "fetch_ticker", None)):
+            try:
+                _res = _ad.fetch_ticker(self.symbol)
+                return dict(_res) if isinstance(_res, dict) else {}
+            except Exception as _tk_exc:
+                _logger.debug("ticker fetch skipped for %s: %s", self.symbol, _tk_exc)
+        return {}
+
+    def _apply_protected_stop_loss(
+        self,
+        ep: float,
+        emg_stop_pct: float,
+        px: float,
+        atr_pct: float,
+    ) -> float:
+        if ep <= 0.0 or self.position_side not in ("LONG", "SHORT"):
+            return float(getattr(self, "active_stop_loss", 0.0) or 0.0)
+        _base_sl = (ep * (1.0 - emg_stop_pct)) if self.position_side == "LONG" else (ep * (1.0 + emg_stop_pct))
+        _fav_pct = ((px - ep) / ep) if self.position_side == "LONG" else ((ep - px) / ep)
+        _peak_k = (self.symbol, self.position_side, round(ep, 8))
+        _same_pos = getattr(self, "_be_lock_key", None) == _peak_k
+        if not _same_pos:
+            self._be_lock_key = _peak_k
+            self._be_peak_fav = 0.0
+            self._be_floor_locked = 0.0
+        self._be_peak_fav = max(float(getattr(self, "_be_peak_fav", 0.0) or 0.0), float(_fav_pct))
+        _eff_sl = _base_sl
+        if self._be_peak_fav >= (3.0 * atr_pct):
+            _be_floor = (ep * (1.0 + 0.3 * atr_pct)) if self.position_side == "LONG" else (ep * (1.0 - 0.3 * atr_pct))
+            _eff_sl = max(_base_sl, _be_floor) if self.position_side == "LONG" else min(_base_sl, _be_floor)
+            _prev_locked = float(getattr(self, "_be_floor_locked", 0.0) or 0.0)
+            if _prev_locked > 0.0:
+                _eff_sl = max(_eff_sl, _prev_locked) if self.position_side == "LONG" else min(_eff_sl, _prev_locked)
+            self._be_floor_locked = _eff_sl
+        elif _same_pos:
+            _prev_locked = float(getattr(self, "_be_floor_locked", 0.0) or 0.0)
+            if _prev_locked > 0.0:
+                _eff_sl = max(_eff_sl, _prev_locked) if self.position_side == "LONG" else min(_eff_sl, _prev_locked)
+        self.active_stop_loss = _eff_sl
+        return _eff_sl
 
     def _apply_remote_pending_order_status(
         self,
@@ -2301,9 +2353,9 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         _sl_px = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
                         _pos_sz = float(getattr(self, "position", 0.0) or 0.0)
                         _pos_sd = str(getattr(self, "position_side", "FLAT") or "FLAT").upper()
-                        if _pos_sz > 0.0 and _pos_sd in ("LONG", "SHORT") and _sl_px > 0.0 and hasattr(adapter, "fetch_ticker"):
+                        if _pos_sz > 0.0 and _pos_sd in ("LONG", "SHORT") and _sl_px > 0.0:
                             try:
-                                _tk = adapter.fetch_ticker(self.symbol)
+                                _tk = self._get_cycle_or_remote_ticker()
                                 _live_px = 0.0
                                 if isinstance(_tk, dict):
                                     for _k in ("last", "markPrice", "close", "price"):
@@ -2325,7 +2377,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                 _logger.debug("pending order SL preempt ticker check skipped: %s", _tk_exc)
                         if not _sl_preempt:
                             _rep_cnt = int(pend.get("replaces_count") or 0)
-                            if _elapsed_s >= 30.0 and hasattr(adapter, "fetch_ticker") and hasattr(adapter, "cancel_order"):
+                            if _elapsed_s >= 30.0 and hasattr(adapter, "cancel_order"):
                                 try:
                                     from crypto_trading.maker_execution_engine import (
                                         MakerExecutionConfig,
@@ -2334,7 +2386,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                         compute_ex_ante_urgency_bps,
                                         is_urgency_ioc_enabled,
                                     )
-                                    _tkr_r = adapter.fetch_ticker(self.symbol) or {}
+                                    _tkr_r = self._get_cycle_or_remote_ticker()
                                     _rb = float(_tkr_r.get("bid") or 0.0)
                                     _ra = float(_tkr_r.get("ask") or 0.0)
                                     if _rb > 0.0 and _ra > 0.0:
@@ -2396,14 +2448,39 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                             self.pending_limit_order = None
                                             return False
                                         if _rep_dec.get("action") == "CROSS_IOC":
-                                            _ioc_qty = float(pend.get("amount") or _mos.remaining_qty or 0.0)
+                                            _orig_amt = float(pend.get("amount") or _mos.remaining_qty or 0.0)
+                                            _filled_pre = 0.0
+                                            if callable(getattr(adapter, "fetch_order", None)):
+                                                try:
+                                                    _fo = adapter.fetch_order(ex_oid or cid, self.symbol) or {}
+                                                    if isinstance(_fo, dict):
+                                                        _filled_pre = max(0.0, float(_fo.get("filled") or 0.0))
+                                                except Exception as _fo_exc:
+                                                    _logger.debug("CROSS_IOC pre-cancel fetch_order skipped for %s: %s", self.symbol, _fo_exc)
+                                            _ioc_qty = max(0.0, _orig_amt - _filled_pre)
+                                            _min_ioc_q = float(getattr(getattr(self, "instrument_spec", None), "min_qty", 0.0) or 0.0)
                                             _ioc_side = str(pend.get("side") or "").upper()
                                             _ioc_px = float(_rep_dec.get("ioc_price") or (_ra if _ioc_side == "BUY" else _rb))
+                                            if _filled_pre > 0.0 and _ioc_qty <= max(1e-12, _min_ioc_q):
+                                                self.log(f"✅ [CROSS_IOC 已成交免補單] {self.symbol} filled={_filled_pre:.6g}/{_orig_amt:.6g}")
+                                                self.pending_limit_order = None
+                                                return False
                                             if _ioc_qty > 0.0 and _ioc_side in ("BUY", "SELL") and _ioc_px > 0.0:
                                                 try:
                                                     adapter.cancel_order(ex_oid or cid, self.symbol)
                                                 except Exception as _ioc_c_exc:
                                                     _logger.debug("CROSS_IOC cancel failed for %s: %s", self.symbol, _ioc_c_exc)
+                                                if callable(getattr(adapter, "fetch_order", None)):
+                                                    try:
+                                                        _fo2 = adapter.fetch_order(ex_oid or cid, self.symbol) or {}
+                                                        if isinstance(_fo2, dict):
+                                                            _filled_post = max(_filled_pre, float(_fo2.get("filled") or 0.0))
+                                                            _ioc_qty = max(0.0, _orig_amt - _filled_post)
+                                                    except Exception as _fo2_exc:
+                                                        _logger.debug("CROSS_IOC post-cancel fetch_order skipped for %s: %s", self.symbol, _fo2_exc)
+                                                if _ioc_qty <= max(1e-12, _min_ioc_q):
+                                                    self.pending_limit_order = None
+                                                    return False
                                                 _ioc_tag = f"p590_ioc_{int(time.time() * 1000)}_{hash(self.symbol) & 0xFFFF}"
                                                 _ioc_res = self.order_manager.execute_with_idempotency(
                                                     client=adapter,
@@ -2422,6 +2499,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                                     self._exec_quality_stats["ioc_escalations"] = int(self._exec_quality_stats.get("ioc_escalations", 0)) + 1
                                                 if isinstance(_ioc_res, dict) and _ioc_res.get("success"):
                                                     pend["status"] = "ESCALATED_IOC"
+                                                    pend["amount"] = _ioc_qty
                                                     pend["exchange_order_id"] = _ioc_res.get("exchange_order_id") or _ioc_res.get("order_id") or pend.get("exchange_order_id")
                                                     pend["client_order_id"] = _ioc_res.get("client_order_id") or pend.get("client_order_id")
                                                     pend["limit_price"] = _ioc_px
@@ -2745,7 +2823,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 _unwind_qty = min(abs(cur_qty), float(dec.get("qty") or (abs(tgt_w - cur_w) * eq / px)))
                 if _unwind_qty >= min_qty:
                     close_side = "SELL" if self.position_side == "LONG" else "BUY"
-                    self.execute_order(
+                    _su_ok = self.execute_order(
                         close_side,
                         _unwind_qty,
                         px,
@@ -2756,35 +2834,23 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                         urgent_exit=False,
                         delta_weight=float(dec.get("delta_weight") or 0.0),
                     )
-                    self._last_soft_unwind_ts = _su_now_t
-                    self._soft_unwind_latched = True
-                    self._soft_unwind_latch_key = _su_pos_key
+                    if _su_ok:
+                        self._last_soft_unwind_ts = _su_now_t
+                        self._soft_unwind_latched = True
+                        self._soft_unwind_latch_key = _su_pos_key
             elif _su_latched:
                 self._last_rebalance_state["last_rebalance_reason"] = "SOFT_UNWIND_WAVE_LATCHED"
             elif not _su_cd_ok:
                 self._last_rebalance_state["last_rebalance_reason"] = "SOFT_UNWIND_1BAR_COOLDOWN"
             if self.position_side in ("LONG", "SHORT") and float(self.entry_price or 0.0) > 0.0:
-                ep = float(self.entry_price)
-                self.active_stop_loss = (ep * (1.0 - emg_stop_pct)) if self.position_side == "LONG" else (ep * (1.0 + emg_stop_pct))
+                self._apply_protected_stop_loss(float(self.entry_price), emg_stop_pct, px, atr_pct)
             _plo_su = getattr(self, "pending_limit_order", None)
             if isinstance(_plo_su, dict):
                 self._last_rebalance_state["pending_limit_order_id"] = str(_plo_su.get("exchange_order_id") or _plo_su.get("client_order_id") or "")
             return dec
         if act in ("HOLD", "DD_HALT"):
             if abs(cur_qty) >= min_qty and float(self.entry_price or 0.0) > 0.0:
-                ep = float(self.entry_price)
-                _base_sl = (ep * (1.0 - emg_stop_pct)) if self.position_side == "LONG" else (ep * (1.0 + emg_stop_pct))
-                _fav_pct = ((px - ep) / ep) if self.position_side == "LONG" else ((ep - px) / ep)
-                _peak_k = (self.symbol, self.position_side, round(ep, 8))
-                if getattr(self, "_be_lock_key", None) != _peak_k:
-                    self._be_lock_key = _peak_k
-                    self._be_peak_fav = 0.0
-                self._be_peak_fav = max(float(getattr(self, "_be_peak_fav", 0.0) or 0.0), float(_fav_pct))
-                if self._be_peak_fav >= (3.0 * atr_pct):
-                    _be_floor = (ep * (1.0 + 0.3 * atr_pct)) if self.position_side == "LONG" else (ep * (1.0 - 0.3 * atr_pct))
-                    self.active_stop_loss = max(_base_sl, _be_floor) if self.position_side == "LONG" else min(_base_sl, _be_floor)
-                else:
-                    self.active_stop_loss = _base_sl
+                self._apply_protected_stop_loss(float(self.entry_price), emg_stop_pct, px, atr_pct)
             return dec
 
         cross_zero = (cur_w * tgt_w) < 0.0
@@ -2840,8 +2906,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             if not _rebal_ok:
                 self._last_rebalance_state["last_rebalance_reason"] = "MAKER_REBALANCE_BLOCKED"
             if self.position_side in ("LONG", "SHORT") and float(self.entry_price or 0.0) > 0.0:
-                ep = float(self.entry_price)
-                self.active_stop_loss = (ep * (1.0 - emg_stop_pct)) if self.position_side == "LONG" else (ep * (1.0 + emg_stop_pct))
+                self._apply_protected_stop_loss(float(self.entry_price), emg_stop_pct, px, atr_pct)
                 self.active_take_profit = 0.0
             _plo3 = getattr(self, "pending_limit_order", None)
             if isinstance(_plo3, dict):
@@ -2865,11 +2930,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         _req_limit = max(1000, int(getattr(self.strategy, "min_history_bars", 1000) or 1000))
         _bypass_regime = bool(getattr(self.strategy, "bypass_external_regime_filter", False))
         _use_inc_cache = (
-            _req_limit > 1000
-            and getattr(self, "_cached_exec_df", None) is not None
+            getattr(self, "_cached_exec_df", None) is not None
             and len(self._cached_exec_df) >= (_req_limit - 50)
+            and (_req_limit > 1000 or _tf_exec in ("4h", "1d"))
         )
-        _fetch_limit = 100 if _use_inc_cache else _req_limit
+        _fetch_limit = (5 if _tf_exec in ("4h", "1d") else 100) if _use_inc_cache else _req_limit
         df_high = None
         _pf_bucket = getattr(self, "_cycle_prefetched_ohlcv", None)
         self._cycle_prefetched_ohlcv = None
@@ -2913,7 +2978,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             self.log(f"⚠️ [行情暫時不可用，跳過本輪] {self.symbol}: {_feed_exc}")
             return
 
-        if _req_limit > 1000 and df_exec is not None and not df_exec.empty:
+        if (_req_limit > 1000 or _tf_exec in ("4h", "1d")) and df_exec is not None and not df_exec.empty:
             if _use_inc_cache and self._cached_exec_df is not None:
                 df_exec = _pd.concat([self._cached_exec_df, df_exec])
                 df_exec = df_exec[~df_exec.index.duplicated(keep="last")].sort_index().tail(_req_limit)

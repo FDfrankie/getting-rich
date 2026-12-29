@@ -126,7 +126,7 @@ def build_failure_repair_mutations(
 
     if "LOW_ROBUST_UNIVERSE_SHARPE" in codes_u or "LOW_SUB_UNIVERSE_SHARPE" in codes_u:
         s1 = dict(base_s)
-        s1["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"))
+        s1["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), exclude=orig_neut)
         s1["truncation"] = min(0.04, float(s1.get("truncation") or 0.04))
         s1["decay"] = _clamp_repair_decay(reg, dly, 6, s1.get("decay"))
         m_expr = expr if (has_semicolon or _has_wrapper(expr, "group_neutralize") or _heavy_cnt >= 5) else f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
@@ -201,6 +201,27 @@ def build_failure_repair_mutations(
         s4["decay"] = _clamp_repair_decay(reg, dly, 10, s4.get("decay"))
         m_expr = _replace_short_window(expr, min_win=20) if (has_semicolon or has_tvr_wrap or _heavy_cnt >= 5) else f"hump(ts_decay_linear({expr}, 8), hump=0.003)"
         muts.append(("FIX_HIGH_TVR_DECAY8_HUMP", m_expr, s4))
+
+    if dly == 0 and ("LOW_SUB_UNIVERSE_SHARPE" in codes_u or "LOW_ROBUST_UNIVERSE_SHARPE" in codes_u):
+        _req_sh_d0_s, _req_fit_d0_s = get_delay_submission_thresholds(reg, dly)
+        _sd0_su = dict(base_s)
+        _sd0_su["neutralization"] = _pick_supported_neutralization(reg, ("CROWDING", "INDUSTRY", "FAST", "SECTOR"), exclude=orig_neut)
+        _sd0_su["truncation"] = 0.03
+        _sd0_su["decay"] = 3
+        _sd0_su["target_sharpe"] = _req_sh_d0_s
+        _sd0_su["target_fitness"] = _req_fit_d0_s
+        _su_expr = expr if (has_semicolon or _has_wrapper(expr, "winsorize")) else f"winsorize({expr}, std=2.5)"
+        muts.append(("FIX_D0_SUBUNIV_ROBUST", _su_expr, _sd0_su))
+        if not has_semicolon and _heavy_cnt < 5:
+            _sd0_vn = dict(base_s)
+            _sd0_vn["neutralization"] = _pick_supported_neutralization(reg, ("CROWDING", "FAST", "REVERSION_AND_MOMENTUM", "INDUSTRY"), exclude=orig_neut)
+            _sd0_vn["truncation"] = 0.03
+            _sd0_vn["decay"] = 2
+            _sd0_vn["target_sharpe"] = _req_sh_d0_s
+            _sd0_vn["target_fitness"] = _req_fit_d0_s
+            _vn_inner = expr if _has_wrapper(expr, "vector_neut") else f"vector_neut({expr}, rank(cap))"
+            _vn_expr = _vn_inner if _has_wrapper(expr, "group_neutralize") else f"winsorize(group_neutralize({_vn_inner}, industry), std=2.5)"
+            muts.append(("FIX_D0_SUBUNIV_VECTOR_NEUT", _vn_expr, _sd0_vn))
 
     if "IS_LADDER_SHARPE" in codes_u or "LOW_2Y_SHARPE" in codes_u or (dly == 0 and "LOW_SHARPE" in codes_u):
         s5 = dict(base_s)

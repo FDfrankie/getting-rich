@@ -41,6 +41,18 @@ _SMOOTH_OPS: frozenset[str] = frozenset({
     "ts_target_tvr_hump",
     "ts_decay_exp_window",
 })
+_BASE_PV_FIELDS: frozenset[str] = frozenset({
+    "open",
+    "high",
+    "low",
+    "close",
+    "vwap",
+    "volume",
+    "returns",
+    "adv20",
+    "cap",
+    "sharesout",
+})
 _NON_FIELD_LOWER: frozenset[str] = frozenset({
     "open",
     "high",
@@ -95,6 +107,8 @@ def extract_core_fields(expression: str) -> frozenset[str]:
     low = str(expression or "").lower()
     raw_toks = _TOKEN_RE.findall(low)
     core = {t for t in raw_toks if t not in _NON_FIELD_LOWER and not t.isdigit() and len(t) >= 3}
+    if not core:
+        core = {t for t in raw_toks if t in _BASE_PV_FIELDS}
     return frozenset(core)
 
 
@@ -233,12 +247,17 @@ class PreSimSevenGateGuard:
         ops = {o.lower() for o in _OP_CALL_RE.findall(expr)}
         core = extract_core_fields(expr)
 
+        try:
+            from worldquant_brain.corr_immune import has_outer_orthogonalization_ast
+            has_outer_ortho = bool(has_outer_orthogonalization_ast(expr))
+        except Exception:
+            has_outer_ortho = bool(ops & _ORTHO_OPS)
         penalty = 0
         occ = self.self_corr_fields.get((reg, dly))
         if core and occ:
             hit_self = sorted(core & occ)
             if hit_self:
-                if not (ops & _ORTHO_OPS):
+                if not has_outer_ortho:
                     return {
                         "passed": False,
                         "blocked_gate": "SELF_CORRELATION",
@@ -250,7 +269,7 @@ class PreSimSevenGateGuard:
         if core and heavy:
             hit_heavy = sorted(core & heavy)
             if hit_heavy:
-                if not (ops & _ORTHO_OPS):
+                if not has_outer_ortho:
                     return {
                         "passed": False,
                         "blocked_gate": "PROD_CORRELATION_HEAVY",
@@ -262,7 +281,7 @@ class PreSimSevenGateGuard:
         if core and crowded:
             hit_prod = sorted(core & crowded)
             if hit_prod:
-                if not (ops & _ORTHO_OPS):
+                if not has_outer_ortho:
                     return {
                         "passed": False,
                         "blocked_gate": "PROD_CORRELATION",

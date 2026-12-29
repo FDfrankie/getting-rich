@@ -5,6 +5,7 @@ _logger = logging.getLogger(__name__)
 import json
 import math
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -686,19 +687,24 @@ def compute_telemetry_submission_bonus(
 
     missing_themes = tel.get("pyramid_missing_themes") if isinstance(tel.get("pyramid_missing_themes"), list) else []
     for raw_label in missing_themes:
-        toks = str(raw_label or "").strip().lower().split()
-        if not toks:
-            continue
-        reg_match = reg.lower() in toks
-        dly_match = (f"d{dly}" in toks) or (not any(t.startswith("d") and t[1:].isdigit() for t in toks))
-        cat_toks = [t for t in toks if t != reg.lower() and not (t.startswith("d") and t[1:].isdigit())]
-        cat_match = bool(cat) and (cat in cat_toks)
-        if reg_match and dly_match and cat_match:
-            pyramid_gap_hit = True
-            shortlist_bonus += 1.20
-            track_bonus += 25.0
-            if not bw5_active:
-                promote_tier0 = True
+        cleaned_label = re.sub(r"\([^)]*\)", "", str(raw_label or "")).strip()
+        parts = [p.strip() for p in cleaned_label.split("/") if p.strip()]
+        for part in (parts or [cleaned_label]):
+            toks = [t.strip().lower() for t in part.split() if t.strip()]
+            if not toks:
+                continue
+            reg_match = reg.lower() in toks
+            dly_match = (f"d{dly}" in toks) or (not any(t.startswith("d") and t[1:].isdigit() for t in toks))
+            cat_toks = [t for t in toks if t != reg.lower() and not (t.startswith("d") and t[1:].isdigit())]
+            cat_match = bool(cat) and (cat in cat_toks)
+            if reg_match and dly_match and cat_match:
+                pyramid_gap_hit = True
+                shortlist_bonus += 1.20
+                track_bonus += 25.0
+                if not bw5_active:
+                    promote_tier0 = True
+                break
+        if pyramid_gap_hit:
             break
 
     if isinstance(live_pyr_map, dict) and live_pyr_map:

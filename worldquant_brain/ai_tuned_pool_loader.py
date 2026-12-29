@@ -864,7 +864,15 @@ def load_ai_tuned_pool_batch(
                     if _rp and _dp_c.isdigit():
                         _excl_rd_set.add((_rp.strip(), int(_dp_c)))
         _apply_scan_cap = (pool_dir is None) and (not os.getenv("PYTEST_CURRENT_TEST"))
-        _max_scan_files = max(48, int(os.getenv("BRAIN_AI_POOL_MAX_SCAN_FILES", "120") or "120")) if _apply_scan_cap else len(batch_files)
+        _eur_osmo_urgent = False
+        try:
+            from datetime import date as _d_pl
+            from zoneinfo import ZoneInfo as _zi_pl
+            _eur_osmo_urgent = datetime.now(_zi_pl("America/New_York")).date() <= _d_pl(2027, 1, 3)
+        except Exception:
+            _eur_osmo_urgent = False
+        _scan_default = "240" if _eur_osmo_urgent else "120"
+        _max_scan_files = max(48, int(os.getenv("BRAIN_AI_POOL_MAX_SCAN_FILES", _scan_default) or _scan_default)) if _apply_scan_cap else len(batch_files)
         _scanned_files = 0
         _scan_t0 = time.monotonic()
 
@@ -1348,10 +1356,15 @@ def load_ai_tuned_pool_batch(
                 _ds_val_mult = 1.0
             return round(ev_v * _pp_mult * _sc_mult * _ds_val_mult, 4)
 
+        def _unified_priority_score(job_d: Mapping[str, Any], fresh_val: tuple[Any, ...]) -> float:
+            _base_emv = _joint_emv_score(job_d, fresh_val)
+            _d0_tier = _usa_d0_expert_gap_tier(job_d)
+            _d0_bonus = 1.60 if _d0_tier == 2 else (1.25 if _d0_tier == 1 else 1.0)
+            return round(_base_emv * _d0_bonus, 4)
+
         pending.sort(
             key=lambda t: (
-                _usa_d0_expert_gap_tier(t[6]),
-                _joint_emv_score(t[6], t[0]),
+                _unified_priority_score(t[6], t[0]),
                 _triage_tier_rank(t[6]),
                 t[0][0],
                 t[1],
@@ -1394,10 +1407,11 @@ def load_ai_tuned_pool_batch(
             sim_m = str(sig[3] or "FULL").strip().upper()
             reg_cap = eff_limit
             is_full = 1 if info["count"] >= min(reg_cap, _min_full) else 0
+            is_eur_osmo_gap = 1 if (reg == "EUR" and dly == 1) else 0
             is_usa_d0_gap = 1 if (reg == "USA" and dly == 0) else 0
             rot_ok = 1 if (reg != _last_reg or len(_sig_stats) <= 1) else 0
             return (
-                is_usa_d0_gap,
+                max(is_usa_d0_gap, is_eur_osmo_gap),
                 is_full,
                 1 if info["has_top_date"] else 0,
                 rot_ok if is_full else 1,

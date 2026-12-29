@@ -630,7 +630,9 @@ def _request_with_retry(
                 retry_after = float(raw_ra) if raw_ra else (3.0 * (2**attempt))
             except (TypeError, ValueError):
                 retry_after = 3.0 * (2**attempt)
-            _SIM_TOKEN_BUCKET.record_429(retry_after)
+            _is_sim_post = str(method or "").upper() == "POST" and str(url or "").rstrip("/").endswith("/simulations")
+            if _is_sim_post:
+                _SIM_TOKEN_BUCKET.record_429(retry_after)
             if (not retry_on_429) or _is_auth_rate_or_captcha_error(resp_text) or attempt >= max_retries:
                 return resp
             time.sleep(min(max(1.0, retry_after), _sleep_cap))
@@ -639,7 +641,8 @@ def _request_with_retry(
             time.sleep(min(2.0 * (2**attempt), min(30.0, _sleep_cap)))
             continue
         if 200 <= code < 300:
-            _SIM_TOKEN_BUCKET.record_success()
+            if str(method or "").upper() == "POST" and str(url or "").rstrip("/").endswith("/simulations"):
+                _SIM_TOKEN_BUCKET.record_success()
         return resp
     return resp
 
@@ -1000,10 +1003,10 @@ def _simulate_single_fallback(
             time.sleep(min(item_delay_seconds * (idx % max_workers), 2.5))
 
         try:
+            if item_delay_seconds > 0:
+                _pace_global_sim_post(min(api_min_spacing_seconds(), max(item_delay_seconds, 2.0)))
             _sem = _get_global_sim_semaphore()
             with _sem:
-                if item_delay_seconds > 0:
-                    _pace_global_sim_post(min(api_min_spacing_seconds(), max(item_delay_seconds, 2.0)))
                 res = client.simulate_alpha(
                     expr,
                     settings=sett,
@@ -1235,10 +1238,10 @@ def simulate_multi_alpha(
         dataset_id = str(it.get("dataset_id") or "")
         expr = strip_universe_flag_backfill(str(it.get("expression") or ""))
         sett = sanitize_sim_settings(it.get("settings"), dataset_id=dataset_id)
+        if fallback_item_delay > 0:
+            _pace_global_sim_post(min(api_min_spacing_seconds(), max(fallback_item_delay, 2.0)))
         _sem = _get_global_sim_semaphore()
         with _sem:
-            if fallback_item_delay > 0:
-                _pace_global_sim_post(min(api_min_spacing_seconds(), max(fallback_item_delay, 2.0)))
             res = client.simulate_alpha(
                 expr,
                 settings=sett,
@@ -1294,78 +1297,97 @@ def simulate_multi_alpha(
     parent_data: dict[str, Any] = {}
     _poll_location: str | None = None
     _sem = _get_global_sim_semaphore()
-    with _sem:
+    resp = None
+    code = 0
+    location = None
+    for _post_att in range(4):
         if fallback_item_delay > 0:
             _pace_global_sim_post()
-        resp = _request_with_retry(
-            client,
-            "POST",
-            f"{base_url}/simulations",
-            json_body=payloads,
-            max_retries=3,
-            retry_on_429=True,
-            max_sleep_sec=30.0,
-        )
-        code = int(getattr(resp, "status_code", 0) or 0)
-        location = resp.headers.get("Location") or resp.headers.get("location") if resp is not None else None
-        resp_text = str(getattr(resp, "text", "") or "") if resp is not None else ""
+        with _sem:
+            resp = _request_with_retry(
+                client,
+                "POST",
+                f"{base_url}/simulations",
+                json_body=payloads,
+                max_retries=0,
+                retry_on_429=False,
+                max_sleep_sec=1.0,
+            )
+            code = int(getattr(resp, "status_code", 0) or 0)
+            location = resp.headers.get("Location") or resp.headers.get("location") if resp is not None else None
+        if code == 429 and _post_att < 3:
+            _r_txt = str(getattr(resp, "text", "") or "")
+            if _is_auth_rate_or_captcha_error(_r_txt):
+                break
+            _raw_ra = resp.headers.get("Retry-After") if resp is not None else None
+            try:
+                _ra_s = float(_raw_ra) if _raw_ra else (3.0 * (2**_post_att))
+            except (TypeError, ValueError):
+                _ra_s = 3.0 * (2**_post_att)
+            time.sleep(min(max(1.0, _ra_s), 30.0))
+            continue
+        if code in (500, 502, 503, 504) and _post_att < 3:
+            time.sleep(min(2.0 * (2**_post_att), 30.0))
+            continue
+        break
+    resp_text = str(getattr(resp, "text", "") or "") if resp is not None else ""
 
-        if code == 401 or _is_auth_rate_or_captcha_error(resp_text):
-            err_msg = f"Multi-sim auth/CAPTCHA blocked (HTTP {code})"
-            return [
-                {
-                    "success": False,
-                    "status": "AUTH_FAILED",
-                    "expression": payloads[idx]["regular"],
-                    "settings": payloads[idx]["settings"],
-                    "stage": items[idx].get("stage", "STAGE1"),
-                    "dataset_id": items[idx].get("dataset_id", ""),
-                    "probe": items[idx].get("probe", ""),
-                    "job_id": items[idx].get("job_id", ""),
-                    "error": err_msg,
-                }
-                for idx in range(len(items))
-            ]
-        if code == 429 or _is_rate_limit_error(resp_text):
-            _detail_429 = str(resp_text or "").strip()[:180]
-            err_msg = f"Multi-sim rate-limited (HTTP {code}: {_detail_429 or '429 Too Many Requests'})"
-            return [
-                {
-                    "success": False,
-                    "status": "RATE_LIMITED",
-                    "expression": payloads[idx]["regular"],
-                    "settings": payloads[idx]["settings"],
-                    "stage": items[idx].get("stage", "STAGE1"),
-                    "dataset_id": items[idx].get("dataset_id", ""),
-                    "probe": items[idx].get("probe", ""),
-                    "job_id": items[idx].get("job_id", ""),
-                    "error": err_msg,
-                }
-                for idx in range(len(items))
-            ]
+    if code == 401 or _is_auth_rate_or_captcha_error(resp_text):
+        err_msg = f"Multi-sim auth/CAPTCHA blocked (HTTP {code})"
+        return [
+            {
+                "success": False,
+                "status": "AUTH_FAILED",
+                "expression": payloads[idx]["regular"],
+                "settings": payloads[idx]["settings"],
+                "stage": items[idx].get("stage", "STAGE1"),
+                "dataset_id": items[idx].get("dataset_id", ""),
+                "probe": items[idx].get("probe", ""),
+                "job_id": items[idx].get("job_id", ""),
+                "error": err_msg,
+            }
+            for idx in range(len(items))
+        ]
+    if code == 429 or _is_rate_limit_error(resp_text):
+        _detail_429 = str(resp_text or "").strip()[:180]
+        err_msg = f"Multi-sim rate-limited (HTTP {code}: {_detail_429 or '429 Too Many Requests'})"
+        return [
+            {
+                "success": False,
+                "status": "RATE_LIMITED",
+                "expression": payloads[idx]["regular"],
+                "settings": payloads[idx]["settings"],
+                "stage": items[idx].get("stage", "STAGE1"),
+                "dataset_id": items[idx].get("dataset_id", ""),
+                "probe": items[idx].get("probe", ""),
+                "job_id": items[idx].get("job_id", ""),
+                "error": err_msg,
+            }
+            for idx in range(len(items))
+        ]
 
-        if code in (400, 403) or (code in (200, 201, 202) and not location):
-            _fallback_needed = True
-            _fallback_code = code
-            _fallback_body = str(resp_text or "").strip()[:300]
-        elif code not in (200, 201, 202) or not location:
-            err_msg = f"Multi-sim POST failed (HTTP {code})"
-            return [
-                {
-                    "success": False,
-                    "status": "SUBMIT_ERROR",
-                    "expression": payloads[idx]["regular"],
-                    "settings": payloads[idx]["settings"],
-                    "stage": items[idx].get("stage", "STAGE1"),
-                    "dataset_id": items[idx].get("dataset_id", ""),
-                    "probe": items[idx].get("probe", ""),
-                    "job_id": items[idx].get("job_id", ""),
-                    "error": err_msg,
-                }
-                for idx in range(len(items))
-            ]
-        else:
-            _poll_location = f"{base_url}{location}" if location.startswith("/") else location
+    if code in (400, 403) or (code in (200, 201, 202) and not location):
+        _fallback_needed = True
+        _fallback_code = code
+        _fallback_body = str(resp_text or "").strip()[:300]
+    elif code not in (200, 201, 202) or not location:
+        err_msg = f"Multi-sim POST failed (HTTP {code})"
+        return [
+            {
+                "success": False,
+                "status": "SUBMIT_ERROR",
+                "expression": payloads[idx]["regular"],
+                "settings": payloads[idx]["settings"],
+                "stage": items[idx].get("stage", "STAGE1"),
+                "dataset_id": items[idx].get("dataset_id", ""),
+                "probe": items[idx].get("probe", ""),
+                "job_id": items[idx].get("job_id", ""),
+                "error": err_msg,
+            }
+            for idx in range(len(items))
+        ]
+    else:
+        _poll_location = f"{base_url}{location}" if location.startswith("/") else location
 
     if _poll_location is not None:
         _poll_started = time.monotonic()
@@ -1597,7 +1619,7 @@ def simulate_multi_alpha(
         a_data: Mapping[str, Any] = {}
         metrics: dict[str, Any] = {}
         has_valid_metrics = False
-        _metric_waits = (0.0, 0.6, 1.5, 2.5) if float(poll_interval) >= 0.2 else (0.0,)
+        _metric_waits = (0.5, 1.5, 3.0, 4.5, 5.5) if float(poll_interval) >= 0.2 else (0.0,)
         for _mw in _metric_waits:
             if _mw > 0.0:
                 time.sleep(_mw)

@@ -753,19 +753,37 @@ class MultiSymbolBotManager:
                     _ce = self._btc_df_ttl_cache.get(_btf)
                     if _ce is None or (time.monotonic() - _ce[0]) >= _btc_benchmark_ttl_sec(_btf):
                         _needed_tfs.add(_btf)
+                _btc_bot_avail = next(
+                    (
+                        _bb for _bb in self.bots.values()
+                        if str(getattr(_bb, "symbol", "")).upper() == "BTC/USDT"
+                    ),
+                    None,
+                )
                 def _prefetch_btc(_tf: str) -> tuple[str, Any]:
                     try:
-                        _df = CryptoDataLoader("BTC/USDT").fetch_ohlcv(limit=1000, timeframe=_tf, allow_synthetic=False, allow_cache=False)
+                        _ce_b = self._btc_df_ttl_cache.get(_tf)
+                        _prev_bdf = _ce_b[1] if _ce_b is not None else None
+                        if _prev_bdf is not None and len(_prev_bdf) >= 950 and _tf in ("4h", "1d"):
+                            _inc_df = CryptoDataLoader("BTC/USDT").fetch_ohlcv(limit=5, timeframe=_tf, allow_synthetic=False, allow_cache=True)
+                            if _inc_df is not None and not getattr(_inc_df, "empty", False):
+                                _merged_b = pd.concat([_prev_bdf, _inc_df])
+                                _merged_b = _merged_b[~_merged_b.index.duplicated(keep="last")].sort_index().tail(1000)
+                                return (_tf, _merged_b)
+                            return (_tf, _prev_bdf)
+                        _df = CryptoDataLoader("BTC/USDT").fetch_ohlcv(limit=1000, timeframe=_tf, allow_synthetic=False, allow_cache=True)
                         return (_tf, _df)
                     except Exception:
-                        return (_tf, None)
-                if _needed_tfs:
+                        _ce_fb = self._btc_df_ttl_cache.get(_tf)
+                        return (_tf, _ce_fb[1] if _ce_fb is not None else None)
+                if _needed_tfs and _btc_bot_avail is None:
                     _now_pm = time.monotonic()
                     with ThreadPoolExecutor(max_workers=min(6, max(1, len(_needed_tfs)))) as _ex:
                         for _tf_k, _tf_df in _ex.map(_prefetch_btc, sorted(_needed_tfs)):
                             if _tf_df is not None and not getattr(_tf_df, "empty", False):
                                 self._btc_df_ttl_cache[_tf_k] = (_now_pm, _tf_df)
                 _allow_syn_pf = os.getenv("CRYPTO_ALLOW_SYNTHETIC_IN_BOT", "false").strip().lower() == "true"
+                _now_1h_m = time.monotonic()
                 def _prefetch_bot_ohlcv(_item: tuple[str, Any]) -> tuple[Any, dict[tuple[str, int], Any] | None]:
                     _sk, _bt = _item
                     _ldr = getattr(_bt, "loader", None)
@@ -781,26 +799,46 @@ class MultiSymbolBotManager:
                     )
                     _f_lim = (5 if _tf_e in ("4h", "1d") else 100) if _use_inc else _req_l
                     _byp = bool(getattr(getattr(_bt, "strategy", None), "bypass_external_regime_filter", False))
+                    _cached_1h = getattr(_bt, "_cached_1h_df", None)
+                    _cached_1h_ts = float(getattr(_bt, "_cached_1h_ts", 0.0) or 0.0)
+                    _need_1h = (not _byp) and (_cached_1h is None or len(_cached_1h) < 95 or (_now_1h_m - _cached_1h_ts) >= 60.0)
+                    _h_lim = 5 if (_cached_1h is not None and len(_cached_1h) >= 95) else 100
                     _out_d: dict[tuple[str, int], Any] = {}
                     try:
                         if hasattr(_ldr, "fetch_ohlcv_result"):
-                            _re = _ldr.fetch_ohlcv_result(limit=_f_lim, timeframe=_tf_e, allow_synthetic=_allow_syn_pf, allow_cache=_allow_syn_pf)
+                            _re = _ldr.fetch_ohlcv_result(limit=_f_lim, timeframe=_tf_e, allow_synthetic=_allow_syn_pf, allow_cache=True)
                             _se = getattr(getattr(_re, "source", None), "value", str(getattr(_re, "source", "")))
-                            if _allow_syn_pf or ((not getattr(_re, "is_synthetic", False)) and _se in ("LIVE", "EXCHANGE")):
+                            if _allow_syn_pf or ((not getattr(_re, "is_synthetic", False)) and _se in ("LIVE", "EXCHANGE", "CACHE")):
                                 _out_d[(_tf_e, _f_lim)] = _re.df
                             else:
                                 return (_bt, None)
-                            if not _byp:
-                                _rh = _ldr.fetch_ohlcv_result(limit=100, timeframe="1h", allow_synthetic=_allow_syn_pf, allow_cache=_allow_syn_pf)
+                            if _need_1h:
+                                _rh = _ldr.fetch_ohlcv_result(limit=_h_lim, timeframe="1h", allow_synthetic=_allow_syn_pf, allow_cache=True)
                                 _sh = getattr(getattr(_rh, "source", None), "value", str(getattr(_rh, "source", "")))
-                                if _allow_syn_pf or ((not getattr(_rh, "is_synthetic", False)) and _sh in ("LIVE", "EXCHANGE")):
-                                    _out_d[("1h", 100)] = _rh.df
+                                if _allow_syn_pf or ((not getattr(_rh, "is_synthetic", False)) and _sh in ("LIVE", "EXCHANGE", "CACHE")):
+                                    _h_df = _rh.df
+                                    if _h_lim == 5 and _cached_1h is not None and _h_df is not None and not getattr(_h_df, "empty", False):
+                                        _h_df = pd.concat([_cached_1h, _h_df])
+                                        _h_df = _h_df[~_h_df.index.duplicated(keep="last")].sort_index().tail(100)
+                                    _bt._cached_1h_df = _h_df
+                                    _bt._cached_1h_ts = _now_1h_m
+                                    _out_d[("1h", 100)] = _h_df
                                 else:
                                     return (_bt, None)
+                            elif (not _byp) and _cached_1h is not None:
+                                _out_d[("1h", 100)] = _cached_1h
                         elif hasattr(_ldr, "fetch_ohlcv"):
                             _out_d[(_tf_e, _f_lim)] = _ldr.fetch_ohlcv(limit=_f_lim, timeframe=_tf_e, allow_synthetic=_allow_syn_pf)
-                            if not _byp:
-                                _out_d[("1h", 100)] = _ldr.fetch_ohlcv(limit=100, timeframe="1h", allow_synthetic=_allow_syn_pf)
+                            if _need_1h:
+                                _h_df = _ldr.fetch_ohlcv(limit=_h_lim, timeframe="1h", allow_synthetic=_allow_syn_pf)
+                                if _h_lim == 5 and _cached_1h is not None and _h_df is not None and not getattr(_h_df, "empty", False):
+                                    _h_df = pd.concat([_cached_1h, _h_df])
+                                    _h_df = _h_df[~_h_df.index.duplicated(keep="last")].sort_index().tail(100)
+                                _bt._cached_1h_df = _h_df
+                                _bt._cached_1h_ts = _now_1h_m
+                                _out_d[("1h", 100)] = _h_df
+                            elif (not _byp) and _cached_1h is not None:
+                                _out_d[("1h", 100)] = _cached_1h
                         else:
                             return (_bt, None)
                         return (_bt, _out_d if _out_d else None)
@@ -819,6 +857,7 @@ class MultiSymbolBotManager:
                     try:
                         _bt_rows = _bulk_fn()
                         if isinstance(_bt_rows, list):
+                            _bt_ts = time.monotonic()
                             _tkr_map: dict[str, dict[str, float]] = {}
                             for _br in _bt_rows:
                                 if isinstance(_br, dict) and _br.get("symbol"):
@@ -829,12 +868,32 @@ class MultiSymbolBotManager:
                                             "bid": _bp,
                                             "ask": _ap,
                                             "last": 0.5 * (_bp + _ap),
+                                            "bidVolume": float(_br.get("bidQty") or 0.0),
+                                            "askVolume": float(_br.get("askQty") or 0.0),
+                                            "_ts_mono": _bt_ts,
                                         }
                             for _bt_o in self.bots.values():
                                 _sk_o = str(getattr(_bt_o, "symbol", "") or "").split(":", 1)[0].replace("/", "").upper()
                                 _bt_o._cycle_ticker_override = _tkr_map.get(_sk_o)
                     except Exception as _bt_exc:
                         _logger.debug("bulk bookTicker prefetch skipped: %s", _bt_exc)
+                _oo_bots = [
+                    _bo for _bo in self.bots.values()
+                    if getattr(_bo, "pending_limit_order", None) is not None
+                    and getattr(_bo, "exchange_adapter", None) is not None
+                    and callable(getattr(getattr(_bo, "exchange_adapter", None), "fetch_open_orders", None))
+                ]
+                if _oo_bots:
+                    _oo_ts = time.monotonic()
+                    def _pf_oo(_bo: Any) -> tuple[Any, list[Any] | None]:
+                        try:
+                            return (_bo, list(_bo.exchange_adapter.fetch_open_orders(_bo.symbol) or []))
+                        except Exception:
+                            return (_bo, None)
+                    with ThreadPoolExecutor(max_workers=min(4, len(_oo_bots))) as _ooex:
+                        for _bo_o, _oo_list in _ooex.map(_pf_oo, _oo_bots):
+                            if _oo_list is not None:
+                                _bo_o._cycle_open_orders_override = (_oo_ts, _oo_list)
             except Exception as _pf_exc:
                 _logger.debug("step_all parallel btc prefetch skipped: %s", _pf_exc)
         _fetch_ms += (time.perf_counter() - _t_f0) * 1000.0
@@ -1100,9 +1159,19 @@ class MultiSymbolBotManager:
                                 try:
                                     from crypto_trading.data_loader import CryptoDataLoader
                                     _btc_limit = max(1000, int(getattr(bot.strategy, "min_history_bars", 1000) or 1000))
-                                    btc_df = CryptoDataLoader("BTC/USDT").fetch_ohlcv(
-                                        limit=_btc_limit, timeframe=bot_tf, allow_synthetic=False, allow_cache=False
-                                    )
+                                    if cached_entry is not None and len(cached_entry[1]) >= (_btc_limit - 50) and bot_tf in ("4h", "1d"):
+                                        _btc_inc = CryptoDataLoader("BTC/USDT").fetch_ohlcv(
+                                            limit=5, timeframe=bot_tf, allow_synthetic=False, allow_cache=True
+                                        )
+                                        if _btc_inc is not None and not getattr(_btc_inc, "empty", False):
+                                            btc_df = pd.concat([cached_entry[1], _btc_inc])
+                                            btc_df = btc_df[~btc_df.index.duplicated(keep="last")].sort_index().tail(_btc_limit)
+                                        else:
+                                            btc_df = cached_entry[1]
+                                    else:
+                                        btc_df = CryptoDataLoader("BTC/USDT").fetch_ohlcv(
+                                            limit=_btc_limit, timeframe=bot_tf, allow_synthetic=False, allow_cache=True
+                                        )
                                     if btc_df is not None and not getattr(btc_df, "empty", False):
                                         self._btc_df_ttl_cache[bot_tf] = (now_mono, btc_df)
                                 except Exception:

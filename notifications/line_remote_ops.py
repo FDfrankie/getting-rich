@@ -1009,9 +1009,16 @@ def handle_remote_ops_command(
                     _PATCH_RUN_ACTIVE = False
 
         if async_exec:
-            if tp_timer is not None:
-                tp_timer.start()
-            threading.Thread(target=_run_pytest_and_git_push, daemon=True).start()
+            try:
+                if tp_timer is not None:
+                    tp_timer.start()
+                threading.Thread(target=_run_pytest_and_git_push, daemon=True).start()
+            except Exception as exc:
+                if tp_timer is not None:
+                    tp_timer.cancel()
+                with _PATCH_RUN_LOCK:
+                    _PATCH_RUN_ACTIVE = False
+                return {"ok": False, "action": "PYTEST_AND_PUSH_FAILED", "error": str(exc)}
             return {"ok": True, "action": "PYTEST_AND_PUSH_DISPATCHED"}
         res = _run_pytest_and_git_push()
         return {"ok": bool(res.get("ok")), "action": "PYTEST_AND_PUSH_DONE", "result": res}
