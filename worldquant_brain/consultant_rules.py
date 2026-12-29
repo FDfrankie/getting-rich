@@ -1486,9 +1486,10 @@ def compute_dynamic_slot_allocation(
     )
     _eur_osmo_needs_slots = _eur_d1_sub_cnt < 10
     try:
+        import json as _json_op
         _op_path = Path(__file__).resolve().parents[1] / "data_persistence" / "osmosis_allocation_plan.json"
         if _op_path.is_file():
-            _op_raw = json.loads(_op_path.read_text(encoding="utf-8-sig"))
+            _op_raw = _json_op.loads(_op_path.read_text(encoding="utf-8-sig"))
             if isinstance(_op_raw, Mapping):
                 _op_elig = safe_int(_op_raw.get("eligible_scope_count"), 0)
                 _op_req = safe_int(_op_raw.get("required_scopes"), 3)
