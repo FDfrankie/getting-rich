@@ -1411,8 +1411,9 @@ def load_ai_tuned_pool_batch(
             is_usa_d0_gap = 1 if (reg == "USA" and dly == 0) else 0
             rot_ok = 1 if (reg != _last_reg or len(_sig_stats) <= 1) else 0
             return (
-                max(is_usa_d0_gap, is_eur_osmo_gap),
+                is_usa_d0_gap,
                 is_full,
+                is_eur_osmo_gap if is_full else 0,
                 1 if info["has_top_date"] else 0,
                 rot_ok if is_full else 1,
                 info["max_fresh"],

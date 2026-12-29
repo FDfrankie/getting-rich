@@ -1660,8 +1660,8 @@ class TelemetryReaderMixin:
                     "emergency_stop_pct": _sr.get("emergency_stop_pct"),
                 })
         _pnl_st_path = dp / "crypto_pnl_status.json"
-        _pnl_st_raw = _read_json_dict(_pnl_st_path) if _pnl_st_path.is_file() else {}
-        _hb_raw = _read_json_dict(dp / "crypto_bot_heartbeat.json")
+        _pnl_st_raw = self._read_json_file_safe(_pnl_st_path) if _pnl_st_path.is_file() else {}
+        _hb_raw = self._read_json_file_safe(dp / "crypto_bot_heartbeat.json")
         _lat_bd = _hb_raw.get("latency_breakdown_ms") if isinstance(_hb_raw.get("latency_breakdown_ms"), dict) else {}
         payload_out = {
             "success": True,

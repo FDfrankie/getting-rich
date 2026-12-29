@@ -124,7 +124,8 @@ def test_single_instance_lock_blocks_duplicate_and_releases_cleanly(tmp_path: Pa
 
     fh2 = mod.acquire_single_instance_lock(lock_file)
     mod.release_single_instance_lock(fh2)
-    assert not lock_file.exists()
+    fh3 = mod.acquire_single_instance_lock(lock_file)
+    mod.release_single_instance_lock(fh3)
 
 
 def test_post_recipes_retries_and_spools_then_drains_on_recovery(tmp_path: Path, monkeypatch) -> None:

@@ -1044,8 +1044,9 @@ class SQLiteEVPriorityQueue:
             try:
                 ev_s *= float(_cvm_rec(reg, dly, ds_id, expr, min_mult=0.85, max_mult=1.35))
                 ev_s *= float(_gosb_rec(reg, dly))
-            except Exception:
-                pass
+            except Exception as _ev_exc:
+                import logging as _log_ev
+                _log_ev.getLogger(__name__).debug("recompute_pending_ev_scores multiplier skipped: %s", _ev_exc)
             updates.append((round(ev_s / est_sec, 6), qid))
         if updates:
             self._conn.executemany("UPDATE ev_priority_queue SET ev_per_sec = ? WHERE queue_id = ?", updates)
