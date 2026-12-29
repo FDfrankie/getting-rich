@@ -881,6 +881,11 @@ def _sync_headless_reconciliation(
                 ep = float(rp.get("entry_price") or rp.get("entryPrice") or 0.0)
                 if ep > 0.0:
                     remote_entry_map[nsym] = ep
+        if hasattr(mgr, "seed_external_positions_from_remote"):
+            try:
+                mgr.seed_external_positions_from_remote(rem_pos)
+            except Exception as _sep_exc:
+                _emit_log(bot_logger, "debug", f"[CRYPTO_RECON_DEBUG] seed_external_positions_from_remote skipped: {_sep_exc}")
         loc_pos: dict[str, float] = {}
         for b in bots_list:
             b.balance_usdt = rem_wallet

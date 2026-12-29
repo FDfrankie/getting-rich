@@ -1484,11 +1484,24 @@ def compute_dynamic_slot_allocation(
         and str(_sr.get("region") or "").strip().upper() == "EUR"
         and safe_int(_sr.get("delay"), 1) == 1
     )
+    _eur_osmo_needs_slots = _eur_d1_sub_cnt < 10
+    try:
+        _op_path = Path(__file__).resolve().parents[1] / "data_persistence" / "osmosis_allocation_plan.json"
+        if _op_path.is_file():
+            _op_raw = json.loads(_op_path.read_text(encoding="utf-8-sig"))
+            if isinstance(_op_raw, Mapping):
+                _op_elig = safe_int(_op_raw.get("eligible_scope_count"), 0)
+                _op_req = safe_int(_op_raw.get("required_scopes"), 3)
+                _op_eur_st = str(((_op_raw.get("scopes") or {}).get("EUR_D1") or {}).get("status") or "").strip().upper()
+                if _op_elig < _op_req and _op_eur_st != "READY":
+                    _eur_osmo_needs_slots = True
+    except Exception:
+        _eur_osmo_needs_slots = _eur_d1_sub_cnt < 10
     if (
         _est_d_dsa <= _date_dsa(2027, 1, 3)
         and "EUR" in allowed
         and "EUR" in CONSULTANT_REGION_PROFILES
-        and _eur_d1_sub_cnt < 10
+        and (_eur_osmo_needs_slots or _eur_d1_sub_cnt < 10)
         and len(exploration_slots) < explore_cnt
         and explore_cnt >= 4
     ):

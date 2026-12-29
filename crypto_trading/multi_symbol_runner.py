@@ -446,13 +446,35 @@ class MultiSymbolBotManager:
                     if int(getattr(_sync_rm, "max_open_positions", 0) or 0) < _alloc_max_pos:
                         _sync_rm.max_open_positions = _alloc_max_pos
 
+    def seed_external_positions_from_remote(self, remote_positions: Sequence[Mapping[str, Any]] | None) -> dict[str, float]:
+        if remote_positions is None:
+            return dict(getattr(self, "external_positions_notional", None) or {})
+        managed = {_normalize_usdt_symbol(str(getattr(b, "symbol", s)).split(":")[0]) for s, b in self.bots.items()}
+        ext: dict[str, float] = {}
+        for pos in remote_positions:
+            if not isinstance(pos, Mapping):
+                continue
+            raw_sym = str(pos.get("symbol") or "").split(":")[0]
+            norm_sym = _normalize_usdt_symbol(raw_sym)
+            if not norm_sym or norm_sym in managed:
+                continue
+            qty = float(pos.get("contracts") or pos.get("qty") or pos.get("size") or pos.get("positionAmt") or 0.0)
+            px = float(pos.get("markPrice") or pos.get("mark_price") or pos.get("entryPrice") or pos.get("entry_price") or 0.0)
+            notional = abs(qty * px)
+            if notional > 0.0:
+                side = str(pos.get("side") or ("SHORT" if qty < 0 else "LONG")).upper()
+                ext[norm_sym] = (-notional if side == "SHORT" else notional)
+        self.external_positions_notional = ext
+        self._last_ext_sync_ts = time.monotonic()
+        return ext
+
     def sync_external_positions(self, force: bool = False) -> dict[str, float]:
         """Sync exchange positions for symbols NOT managed by self.bots into external_positions_notional."""
         adapter = self.exchange_adapter
         if adapter is None:
             return dict(getattr(self, "external_positions_notional", None) or {})
         now_m = time.monotonic()
-        if not force and (now_m - float(getattr(self, "_last_ext_sync_ts", 0.0))) < 30.0:
+        if not force and (now_m - float(getattr(self, "_last_ext_sync_ts", 0.0))) < 90.0:
             return dict(getattr(self, "external_positions_notional", None) or {})
         self._last_ext_sync_ts = now_m
         adapter = self.exchange_adapter
@@ -844,39 +866,48 @@ class MultiSymbolBotManager:
                         return (_bt, _out_d if _out_d else None)
                     except Exception:
                         return (_bt, None)
-                with ThreadPoolExecutor(max_workers=min(8, max(1, len(self.bots)))) as _bex:
-                    for _bt_obj, _pf_map in _bex.map(_prefetch_bot_ohlcv, list(self.bots.items())):
-                        if _pf_map is not None:
-                            _bt_obj._cycle_prefetched_ohlcv = _pf_map
                 _first_adapter = next(
                     (getattr(_b, "exchange_adapter", None) for _b in self.bots.values() if getattr(_b, "exchange_adapter", None) is not None),
                     None,
                 )
                 _bulk_fn = getattr(getattr(_first_adapter, "exchange", None), "fapiPublicGetTickerBookTicker", None)
-                if callable(_bulk_fn):
+                def _pf_book_ticker() -> dict[str, dict[str, float]] | None:
+                    if not callable(_bulk_fn):
+                        return None
                     try:
                         _bt_rows = _bulk_fn()
-                        if isinstance(_bt_rows, list):
-                            _bt_ts = time.monotonic()
-                            _tkr_map: dict[str, dict[str, float]] = {}
-                            for _br in _bt_rows:
-                                if isinstance(_br, dict) and _br.get("symbol"):
-                                    _bp = float(_br.get("bidPrice") or 0.0)
-                                    _ap = float(_br.get("askPrice") or 0.0)
-                                    if _bp > 0.0 and _ap > 0.0:
-                                        _tkr_map[str(_br["symbol"]).upper()] = {
-                                            "bid": _bp,
-                                            "ask": _ap,
-                                            "last": 0.5 * (_bp + _ap),
-                                            "bidVolume": float(_br.get("bidQty") or 0.0),
-                                            "askVolume": float(_br.get("askQty") or 0.0),
-                                            "_ts_mono": _bt_ts,
-                                        }
+                        if not isinstance(_bt_rows, list):
+                            return None
+                        _bt_ts = time.monotonic()
+                        _tkr_map: dict[str, dict[str, float]] = {}
+                        for _br in _bt_rows:
+                            if isinstance(_br, dict) and _br.get("symbol"):
+                                _bp = float(_br.get("bidPrice") or 0.0)
+                                _ap = float(_br.get("askPrice") or 0.0)
+                                if _bp > 0.0 and _ap > 0.0:
+                                    _tkr_map[str(_br["symbol"]).upper()] = {
+                                        "bid": _bp,
+                                        "ask": _ap,
+                                        "last": 0.5 * (_bp + _ap),
+                                        "bidVolume": float(_br.get("bidQty") or 0.0),
+                                        "askVolume": float(_br.get("askQty") or 0.0),
+                                        "_ts_mono": _bt_ts,
+                                    }
+                        return _tkr_map
+                    except Exception as _bt_exc:
+                        _logger.debug("bulk bookTicker prefetch skipped: %s", _bt_exc)
+                        return None
+                with ThreadPoolExecutor(max_workers=min(8, max(2, len(self.bots) + 1))) as _bex:
+                    _bt_fut = _bex.submit(_pf_book_ticker) if callable(_bulk_fn) else None
+                    for _bt_obj, _pf_map in _bex.map(_prefetch_bot_ohlcv, list(self.bots.items())):
+                        if _pf_map is not None:
+                            _bt_obj._cycle_prefetched_ohlcv = _pf_map
+                    if _bt_fut is not None:
+                        _tkr_map = _bt_fut.result()
+                        if _tkr_map:
                             for _bt_o in self.bots.values():
                                 _sk_o = str(getattr(_bt_o, "symbol", "") or "").split(":", 1)[0].replace("/", "").upper()
                                 _bt_o._cycle_ticker_override = _tkr_map.get(_sk_o)
-                    except Exception as _bt_exc:
-                        _logger.debug("bulk bookTicker prefetch skipped: %s", _bt_exc)
                 _oo_bots = [
                     _bo for _bo in self.bots.values()
                     if getattr(_bo, "pending_limit_order", None) is not None
