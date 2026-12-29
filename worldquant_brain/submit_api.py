@@ -2023,8 +2023,9 @@ class BrainSubmitAPIMixin:
             promoted_out: list[dict[str, Any]] = []
             try:
                 from worldquant_brain.consultant_rules import get_delay_submission_thresholds as _get_bf_thr
-                _c_bf = open_managed_connection(db_p, timeout=5.0, row_factory=sqlite3.Row)
+                _c_bf = open_managed_connection(db_p, timeout=10.0, row_factory=sqlite3.Row)
                 try:
+                    _c_bf.execute("PRAGMA busy_timeout=10000")
                     _bf_tables = {
                         str(r[0]) for r in _c_bf.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
                     }
@@ -2102,94 +2103,109 @@ class BrainSubmitAPIMixin:
             promoted_pp: list[dict[str, Any]] = []
             if pp_slots <= 0 or (not is_consultant_mode_enabled()):
                 return promoted_pp
-            try:
-                from worldquant_brain.consultant_rules import classify_alpha_submission_track as _cls_pp_bf
-                _c_pp = open_managed_connection(db_p, timeout=5.0, row_factory=sqlite3.Row)
+            import time as _t_ppbf
+            _ppbf_delays = (0.3, 0.8, 1.5)
+            for _ppbf_attempt in range(len(_ppbf_delays) + 1):
                 try:
-                    _pp_tables = {str(r[0]) for r in _c_pp.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-                    _has_cc = "brain_alpha_corr_cache" in _pp_tables
-                    _cc_join = "LEFT JOIN brain_alpha_corr_cache c ON p.alpha_id = c.alpha_id" if _has_cc else ""
-                    _cc_sel = (
-                        ", c.prod_corr AS prod_correlation, c.local_self_corr AS local_self_correlation, c.power_pool_corr AS power_pool_correlation"
-                        if _has_cc
-                        else ", NULL AS prod_correlation, NULL AS local_self_correlation, NULL AS power_pool_correlation"
-                    )
-                    _pp_filter = "AND (c.power_pool_corr IS NULL OR ABS(c.power_pool_corr) < 0.50) " if _has_cc else ""
-                    _pp_rows = _c_pp.execute(
-                        f"""
-                        SELECT p.alpha_id, p.sharpe, p.fitness, p.turnover, p.margin, p.score,
-                               COALESCE(p.expression, '') AS expression,
-                               COALESCE(q.settings_json, '') AS settings_json,
-                               COALESCE(q.source, 'P595_PP_BACKFILL') AS source,
-                               q.sub_universe_sharpe
-                               {_cc_sel}
-                        FROM brain_candidate_pool p
-                        LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id
-                        {_cc_join}
-                        WHERE p.status IN ('THEME_STANDBY', 'LOW_VF_STANDBY', 'CONSULTANT_RESERVE')
-                          AND COALESCE(p.sharpe, 0.0) >= 1.25
-                          AND COALESCE(p.fitness, 0.0) >= 0.50
-                          AND COALESCE(p.turnover, 0.0) BETWEEN 0.01 AND 0.70
-                          AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fnd110_%'
-                          AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fundamental110%'
-                          {_pp_filter}
-                          AND p.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
-                        ORDER BY p.created_at DESC, p.fitness DESC, p.sharpe DESC
-                        LIMIT 120
-                        """
-                    ).fetchall()
-                    _ranked_pp: list[tuple[tuple[int, int, float, float], dict[str, Any]]] = []
-                    for _pr in _pp_rows:
-                        _p_aid = str(_pr["alpha_id"] or "")
-                        _p_expr = str(_pr["expression"] or "")
-                        _p_sh = safe_float(_pr["sharpe"], 0.0)
-                        _p_fit = safe_float(_pr["fitness"], 0.0)
-                        _p_to = safe_float(_pr["turnover"], 0.0)
-                        _p_sett = parse_settings_json(_pr["settings_json"])
-                        _p_reg = str(_p_sett.get("region") or "USA").strip().upper()
-                        _p_dly = safe_int(_p_sett.get("delay"), 1)
-                        if _p_reg == "USA" and _p_dly == 0 and ("fnd110_" in _p_expr.lower() or "fundamental110" in _p_expr.lower()):
-                            continue
-                        _p_ppc = _pr["power_pool_correlation"]
-                        _trk_p = _cls_pp_bf(
-                            _p_expr,
-                            sharpe=_p_sh,
-                            fitness=_p_fit,
-                            turnover=_p_to,
-                            margin=_pr["margin"],
-                            region=_p_reg,
-                            delay=_p_dly,
-                            self_correlation=_pr["local_self_correlation"],
-                            prod_correlation=_pr["prod_correlation"],
-                            power_pool_correlation=_p_ppc,
+                    from worldquant_brain.consultant_rules import classify_alpha_submission_track as _cls_pp_bf
+                    _c_pp = open_managed_connection(db_p, timeout=10.0, row_factory=sqlite3.Row)
+                    try:
+                        _c_pp.execute("PRAGMA busy_timeout=10000")
+                        _pp_tables = {str(r[0]) for r in _c_pp.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                        _has_cc = "brain_alpha_corr_cache" in _pp_tables
+                        _cc_join = "LEFT JOIN brain_alpha_corr_cache c ON p.alpha_id = c.alpha_id" if _has_cc else ""
+                        _cc_sel = (
+                            ", c.prod_corr AS prod_correlation, c.local_self_corr AS local_self_correlation, c.power_pool_corr AS power_pool_correlation"
+                            if _has_cc
+                            else ", NULL AS prod_correlation, NULL AS local_self_correlation, NULL AS power_pool_correlation"
                         )
-                        if str(_trk_p.get("track") or "") != "POWER_POOL_PURE":
-                            continue
-                        _eur_boost = 1 if (_p_reg == "EUR" and _p_dly == 1) else 0
-                        _ppc_ok = 1 if (_p_ppc is not None and abs(safe_float(_p_ppc, 1.0)) < 0.50) else 0
-                        _d_pr = dict(_pr)
-                        _d_pr["settings"] = _p_sett
-                        _d_pr["region"] = _p_reg
-                        _d_pr["delay"] = _p_dly
-                        _d_pr["status"] = "PENDING"
-                        _d_pr["_p210_active_pp_pure"] = True
-                        _d_pr["_p221_tier"] = 1
-                        _ranked_pp.append(((_eur_boost, _ppc_ok, _p_fit, _p_sh), _d_pr))
-                    _ranked_pp.sort(key=lambda t: t[0], reverse=True)
-                    _cap_pp_bf = max(2, int(pp_slots) * 2)
-                    for _k_pp, _d_pr in _ranked_pp[:_cap_pp_bf]:
-                        _c_pp.execute(
-                            "UPDATE brain_candidate_pool SET status = 'PENDING', candidate_date = ? WHERE alpha_id = ? AND status IN ('THEME_STANDBY', 'LOW_VF_STANDBY', 'CONSULTANT_RESERVE')",
-                            (day, str(_d_pr["alpha_id"])),
-                        )
-                        promoted_pp.append(_d_pr)
-                    if promoted_pp:
-                        _c_pp.commit()
-                        logger.info("[P595_PP_PURE_BACKFILL] Promoted %d PP-Pure candidate(s) (EUR-first) -> PENDING for EST day %s (pp_slots=%d)", len(promoted_pp), day, pp_slots)
-                finally:
-                    _c_pp.close()
-            except Exception as _ppbf_exc:
-                logger.warning("P595 PP pure backfill failed: %s", _ppbf_exc)
+                        _pp_filter = "AND (c.power_pool_corr IS NULL OR ABS(c.power_pool_corr) < 0.50) " if _has_cc else ""
+                        _pp_rows = _c_pp.execute(
+                            f"""
+                            SELECT p.alpha_id, p.sharpe, p.fitness, p.turnover, p.margin, p.score,
+                                   COALESCE(p.expression, '') AS expression,
+                                   COALESCE(q.settings_json, '') AS settings_json,
+                                   COALESCE(q.source, 'P595_PP_BACKFILL') AS source,
+                                   q.sub_universe_sharpe
+                                   {_cc_sel}
+                            FROM brain_candidate_pool p
+                            LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id
+                            {_cc_join}
+                            WHERE p.status IN ('THEME_STANDBY', 'LOW_VF_STANDBY', 'CONSULTANT_RESERVE')
+                              AND COALESCE(p.sharpe, 0.0) >= 1.25
+                              AND COALESCE(p.fitness, 0.0) >= 0.50
+                              AND COALESCE(p.turnover, 0.0) BETWEEN 0.01 AND 0.70
+                              AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fnd110_%'
+                              AND LOWER(COALESCE(p.expression, '')) NOT LIKE '%fundamental110%'
+                              {_pp_filter}
+                              AND p.alpha_id NOT IN (SELECT alpha_id FROM brain_daily_submissions)
+                            ORDER BY p.created_at DESC, p.fitness DESC, p.sharpe DESC
+                            LIMIT 120
+                            """
+                        ).fetchall()
+                        _ranked_pp: list[tuple[tuple[int, int, float, float], dict[str, Any]]] = []
+                        for _pr in _pp_rows:
+                            _p_aid = str(_pr["alpha_id"] or "")
+                            _p_expr = str(_pr["expression"] or "")
+                            _p_sh = safe_float(_pr["sharpe"], 0.0)
+                            _p_fit = safe_float(_pr["fitness"], 0.0)
+                            _p_to = safe_float(_pr["turnover"], 0.0)
+                            _p_sett = parse_settings_json(_pr["settings_json"])
+                            _p_reg = str(_p_sett.get("region") or "USA").strip().upper()
+                            _p_dly = safe_int(_p_sett.get("delay"), 1)
+                            if _p_reg == "USA" and _p_dly == 0 and ("fnd110_" in _p_expr.lower() or "fundamental110" in _p_expr.lower()):
+                                continue
+                            _p_ppc = _pr["power_pool_correlation"]
+                            _trk_p = _cls_pp_bf(
+                                _p_expr,
+                                sharpe=_p_sh,
+                                fitness=_p_fit,
+                                turnover=_p_to,
+                                margin=_pr["margin"],
+                                region=_p_reg,
+                                delay=_p_dly,
+                                self_correlation=_pr["local_self_correlation"],
+                                prod_correlation=_pr["prod_correlation"],
+                                power_pool_correlation=_p_ppc,
+                            )
+                            if str(_trk_p.get("track") or "") != "POWER_POOL_PURE":
+                                continue
+                            _eur_boost = 1 if (_p_reg == "EUR" and _p_dly == 1) else 0
+                            _ppc_ok = 1 if (_p_ppc is not None and abs(safe_float(_p_ppc, 1.0)) < 0.50) else 0
+                            _d_pr = dict(_pr)
+                            _d_pr["settings"] = _p_sett
+                            _d_pr["region"] = _p_reg
+                            _d_pr["delay"] = _p_dly
+                            _d_pr["status"] = "PENDING"
+                            _d_pr["_p210_active_pp_pure"] = True
+                            _d_pr["_p221_tier"] = 1
+                            _ranked_pp.append(((_eur_boost, _ppc_ok, _p_fit, _p_sh), _d_pr))
+                        _ranked_pp.sort(key=lambda t: t[0], reverse=True)
+                        _cap_pp_bf = max(2, int(pp_slots) * 2)
+                        _cand_pp_batch = _ranked_pp[:_cap_pp_bf]
+                        for _k_pp, _d_pr in _cand_pp_batch:
+                            _c_pp.execute(
+                                "UPDATE brain_candidate_pool SET status = 'PENDING', candidate_date = ? WHERE alpha_id = ? AND status IN ('THEME_STANDBY', 'LOW_VF_STANDBY', 'CONSULTANT_RESERVE')",
+                                (day, str(_d_pr["alpha_id"])),
+                            )
+                            promoted_pp.append(_d_pr)
+                        if promoted_pp:
+                            _c_pp.commit()
+                            logger.info("[P595_PP_PURE_BACKFILL] Promoted %d PP-Pure candidate(s) (EUR-first) -> PENDING for EST day %s (pp_slots=%d)", len(promoted_pp), day, pp_slots)
+                    finally:
+                        _c_pp.close()
+                    return promoted_pp
+                except sqlite3.OperationalError as _ppbf_oe:
+                    promoted_pp.clear()
+                    if "locked" in str(_ppbf_oe).lower() and _ppbf_attempt < len(_ppbf_delays):
+                        _t_ppbf.sleep(_ppbf_delays[_ppbf_attempt])
+                        continue
+                    logger.warning("P595 PP pure backfill failed: %s", _ppbf_oe)
+                    return promoted_pp
+                except Exception as _ppbf_exc:
+                    promoted_pp.clear()
+                    logger.warning("P595 PP pure backfill failed: %s", _ppbf_exc)
+                    return promoted_pp
             return promoted_pp
 
         if not eligible_rows and is_consultant_mode_enabled():

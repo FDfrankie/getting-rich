@@ -51,7 +51,8 @@ def _count_funnel_rows(db_path: Path) -> int:
     if not db_path.is_file():
         return 0
     try:
-        with closing(sqlite3.connect(str(db_path), timeout=5.0)) as conn:
+        with closing(sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=10.0)) as conn:
+            conn.execute("PRAGMA busy_timeout=10000")
             row = conn.execute(
                 "SELECT COUNT(*) FROM funnel_reference_db WHERE expression IS NOT NULL AND expression != ''"
             ).fetchone()
@@ -104,7 +105,8 @@ def _read_crypto_live_stats_with_hygiene(state_dir: Path) -> tuple[str, dict[str
         if not db_p.is_file():
             continue
         try:
-            with closing(sqlite3.connect(str(db_p), timeout=5.0)) as conn:
+            with closing(sqlite3.connect(f"file:{db_p.as_posix()}?mode=ro", uri=True, timeout=10.0)) as conn:
+                conn.execute("PRAGMA busy_timeout=10000")
                 tbls = {
                     str(r[0])
                     for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()

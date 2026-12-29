@@ -2894,16 +2894,50 @@ def run_headless_miner(
             if (not r.get("success"))
             and "MULTI_SIM_TIMEOUT" in str(r.get("error") or r.get("status") or "").upper()
         )
+        _batch_res_regs = {
+            str(((r.get("settings") or {}).get("region") if isinstance(r.get("settings"), Mapping) else r.get("region")) or "").strip().upper()
+            for r in results
+            if isinstance(r, Mapping)
+        } - {""}
         _majority_timeout_all = batch_failed > 0 and _timeout_cnt_all >= max(1, (len(results) + 1) // 2)
         if _majority_timeout_all:
             _timeout_backoff["remaining"] = 2
             _timeout_backoff["cap"] = max(4, min(int(_timeout_backoff.get("cap", 6)), max(4, len(results) - 2)))
+            _timeout_backoff_regions.update(_batch_res_regs)
         elif batch_completed > 0 and _timeout_backoff["remaining"] > 0:
-            _timeout_backoff["remaining"] = max(0, int(_timeout_backoff["remaining"]) - 1)
-            if batch_completed >= 4:
-                _timeout_backoff["cap"] = min(8, int(_timeout_backoff.get("cap", 6)) + 2)
-            if _timeout_backoff["remaining"] == 0:
-                _timeout_backoff["cap"] = max(6, min(8, eff_batch))
+            if (not _timeout_backoff_regions) or bool(_batch_res_regs & _timeout_backoff_regions):
+                _timeout_backoff["remaining"] = max(0, int(_timeout_backoff["remaining"]) - 1)
+                if batch_completed >= 4:
+                    _timeout_backoff["cap"] = min(8, int(_timeout_backoff.get("cap", 6)) + 2)
+                if _timeout_backoff["remaining"] == 0:
+                    _timeout_backoff["cap"] = max(6, min(8, eff_batch))
+                    _timeout_backoff_regions.clear()
+        if _underutil_producer is not None and results and hasattr(_underutil_producer, "quarantine_dataset"):
+            _uf_ds_stats: dict[tuple[str, int, str], list[int]] = {}
+            for _ur in results:
+                if not isinstance(_ur, Mapping):
+                    continue
+                _u_stg = str(_ur.get("stage") or "").upper()
+                if not _u_stg.startswith("UNDERUTILIZED_FREE"):
+                    continue
+                _u_s = _ur.get("settings") if isinstance(_ur.get("settings"), Mapping) else {}
+                _u_reg = str(_u_s.get("region") or _ur.get("region") or "").strip().upper()
+                try:
+                    _u_dly = int(_u_s.get("delay") if _u_s.get("delay") is not None else 1)
+                except (TypeError, ValueError):
+                    _u_dly = 1
+                _u_ds = str(_ur.get("dataset_id") or "").strip().lower()
+                if not _u_reg or not _u_ds:
+                    continue
+                _rec = _uf_ds_stats.setdefault((_u_reg, _u_dly, _u_ds), [0, 0])
+                _rec[0] += 1
+                _u_err = str(_ur.get("error") or _ur.get("status") or "").upper()
+                if (not _ur.get("success")) and ("TOO MUCH RESOURCE" in _u_err or "MULTI_SIM_TIMEOUT" in _u_err):
+                    _rec[1] += 1
+            for (_q_reg, _q_dly, _q_ds), (_q_tot, _q_bad) in _uf_ds_stats.items():
+                if _q_tot >= 2 and _q_bad * 2 >= _q_tot:
+                    _underutil_producer.quarantine_dataset(_q_reg, _q_dly, _q_ds)
+                    _logger.warning("[P601_UF_QUARANTINE] Quarantined (%s, D%d, %s) bad=%d/%d", _q_reg, _q_dly, _q_ds, _q_bad, _q_tot)
         if batch_completed == 0 and batch_failed > 0:
             if all_rate_limited:
                 _consec_429["count"] += 1
@@ -3283,6 +3317,7 @@ def run_headless_miner(
             print(f"[AFV2_BOOT_WARN] Falling back to legacy funnel: {_af_boot_exc}", flush=True)
     _aimd: dict[str, int] = {"cap": max(1, min(_init_cap, eff_workers, _max_ms_cap)), "clean_streak": 0}
     _timeout_backoff: dict[str, int] = {"remaining": 0, "cap": max(6, min(8, eff_batch))}
+    _timeout_backoff_regions: set[str] = set()
     _overflow_batches: list[list[dict[str, Any]]] = []
     _underutil_producer = None
     try:
@@ -3889,6 +3924,7 @@ def run_headless_miner(
                         cooldown_until = 0.0
                         _empty_dispatch_streak = 0
                         _timeout_backoff["remaining"] = 0
+                        _timeout_backoff_regions.clear()
                         _consec_zero["count"] = 0
                         _last_session_keepalive_ts = time.monotonic()
                     if not _check_and_apply_hot_cookie_wakeup():
@@ -4011,6 +4047,7 @@ def run_headless_miner(
                                 cooldown_until = 0.0
                                 _empty_dispatch_streak = 0
                                 _timeout_backoff["remaining"] = 0
+                                _timeout_backoff_regions.clear()
                                 _consec_zero["count"] = 0
                                 _last_session_keepalive_ts = time.monotonic()
                         if not _check_and_apply_hot_cookie_wakeup():
@@ -5213,11 +5250,11 @@ def run_headless_miner(
                             and _underutil_producer.has_available_catalog()
                         ):
                             _pad_cap = min(10, eff_batch)
-                            if _timeout_backoff["remaining"] > 0:
-                                _pad_cap = min(_pad_cap, int(_timeout_backoff["cap"]))
                             _b0_pad_s = dict(batch[0].get("settings") or {})
                             _b0_pad_reg = str(_b0_pad_s.get("region") or "").strip().upper()
                             _b0_pad_mode = str(_b0_pad_s.get("simulationMode") or "QUICK").strip().upper()
+                            if _timeout_backoff["remaining"] > 0 and _b0_pad_reg in _timeout_backoff_regions:
+                                _pad_cap = min(_pad_cap, int(_timeout_backoff["cap"]))
                             if _b0_pad_mode == "FULL" and _b0_pad_reg in ("ASI", "JPN", "GLB"):
                                 _pad_cap = min(_pad_cap, max(4, min(10, int(os.getenv("BRAIN_FULL_SIM_SAFE_BATCH_SIZE", "10") or "10"))))
                             _b0_stage_u = str(batch[0].get("stage") or "").upper()
@@ -5262,7 +5299,7 @@ def run_headless_miner(
                         _pre_b0_reg = str(_pre_b0_s.get("region") or "").strip().upper()
                         _pre_b0_mode = str(_pre_b0_s.get("simulationMode") or "").strip().upper()
                         _pre_b0_stg = str(batch[0].get("stage") or "").upper()
-                        _eff_disp_cap = _timeout_backoff["cap"] if _timeout_backoff["remaining"] > 0 else 10
+                        _eff_disp_cap = _timeout_backoff["cap"] if (_timeout_backoff["remaining"] > 0 and _pre_b0_reg in _timeout_backoff_regions) else 10
                         if _pre_b0_reg in ("IND", "ASI", "JPN") and (_pre_b0_mode == "FULL" or "RESERVE" in _pre_b0_stg or "STAGE2" in _pre_b0_stg):
                             _eff_disp_cap = min(_eff_disp_cap, _heavy_full_cap)
                         if len(batch) > _eff_disp_cap:

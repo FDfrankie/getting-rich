@@ -1463,6 +1463,97 @@ _TURBO_REGION_ROTATION: tuple[tuple[str, int], ...] = (
     ("JPN", 1),
 )
 _TURBO_RR_STATE: dict[str, int] = {"idx": 0}
+_GENERIC_DATASET_IDS: frozenset[str] = frozenset({
+    "",
+    "ai_tuned_pool",
+    "ai_tuned",
+    "unknown",
+    "mixed",
+    "pool",
+    "general",
+    "none",
+})
+_PV1_CORE_FIELDS: frozenset[str] = frozenset({
+    "close",
+    "open",
+    "high",
+    "low",
+    "volume",
+    "vwap",
+    "returns",
+    "adv20",
+    "cap",
+    "sharesout",
+    "split",
+    "dividend",
+})
+_CLUSTER_IGNORE_TOKS: frozenset[str] = frozenset({
+    "subindustry",
+    "industry",
+    "sector",
+    "market",
+    "country",
+    "exchange",
+    "currency",
+    "true",
+    "false",
+    "nan",
+    "inf",
+    "none",
+    "std",
+    "driver",
+    "gaussian",
+    "uniform",
+    "cauchy",
+    "hump",
+    "scale",
+    "filter",
+    "ignore",
+    "range",
+    "buckets",
+    "pct",
+    "rate",
+    "target",
+    "sigma",
+    "clip",
+    "mode",
+    "dense",
+})
+_DS_PREFIX_RE = re.compile(r"\b([a-z]{2,8}\d{1,4})_[a-z0-9_]+\b")
+_IDENT_NON_CALL_RE = re.compile(r"\b([a-z][a-z0-9_]{1,})\b(?!\s*\()")
+_GLB_OOM_VECTOR_PATTERNS: tuple[str, ...] = (
+    "relation_strength_",
+    "entity_connection_type_",
+)
+
+
+def _infer_expr_dataset_cluster(expr: str, dataset_id: str) -> str:
+    ds_raw = str(dataset_id or "").strip().lower()
+    if ds_raw not in _GENERIC_DATASET_IDS:
+        return ds_raw
+    expr_l = str(expr or "").lower()
+    cleaned = re.sub(r'"[^"]*"|\'[^\']*\'', " ", expr_l)
+    kw_names = {m.group(1) for m in re.finditer(r"\b([a-z_][a-z0-9_]*)\s*=(?!=)", cleaned)}
+    pref = _DS_PREFIX_RE.search(cleaned)
+    if pref:
+        return pref.group(1)
+    stem_counts: Counter[str] = Counter()
+    pv1_hits = 0
+    for m in _IDENT_NON_CALL_RE.finditer(cleaned):
+        tok = m.group(1)
+        if tok in kw_names or tok in _CLUSTER_IGNORE_TOKS:
+            continue
+        if tok in _PV1_CORE_FIELDS:
+            pv1_hits += 1
+            continue
+        parts = tok.split("_")
+        stem = "_".join(parts[:2]) if len(parts) >= 2 and len(parts[0]) <= 4 else parts[0]
+        stem_counts[stem] += 1
+    if stem_counts:
+        return stem_counts.most_common(1)[0][0]
+    if pv1_hits > 0:
+        return "pv1_core"
+    return "ai_tuned_pool"
 
 
 def get_triage_indexed_at_epoch(index_path: str | Path | None = None) -> float:
@@ -1559,17 +1650,22 @@ def pop_triage_turbo_candidates(
                 "  AND expression IS NOT NULL AND trim(expression) != '' "
                 "ORDER BY CASE WHEN LENGTH(expression) <= 160 THEN 0 WHEN LENGTH(expression) <= 200 THEN 1 ELSE 2 END, "
                 "CASE WHEN tier = 'A' THEN 0 ELSE 1 END, ev_score DESC "
-                "LIMIT 400",
+                "LIMIT 800",
                 (reg, int(dly)),
             ).fetchall()
             if not rows:
                 continue
-            picked: list[dict[str, Any]] = []
+            pool_target = min(80, reg_limit * 8)
+            clusters: dict[str, list[dict[str, Any]]] = {}
+            total_pool = 0
             local_norms: set[str] = set()
             for chash_t, tier_t, ds_id_t, ev_t, corr_t, pass_t, bf_t, expr_t in rows:
                 ch_t = str(chash_t or "").strip()
                 expr = str(expr_t or "").strip()
                 if not ch_t or not expr or ch_t in seen_hashes:
+                    continue
+                expr_l = expr.lower()
+                if reg == "GLB" and any(pat in expr_l for pat in _GLB_OOM_VECTOR_PATTERNS):
                     continue
                 norm = _canon_norm(expr)
                 if norm in local_norms or (exclude_canon_norms and norm in exclude_canon_norms):
@@ -1606,12 +1702,15 @@ def pop_triage_turbo_candidates(
                 }
                 if not lint_fastexpr(expr, sett, consultant_mode=True).get("ok", False):
                     continue
+                raw_ds = str(ds_id_t or "").strip().lower()
+                cluster_key = _infer_expr_dataset_cluster(expr, raw_ds)
+                eff_ds = str(ds_id_t or "").strip() if raw_ds not in _GENERIC_DATASET_IDS else cluster_key
                 local_norms.add(norm)
-                picked.append({
+                cand_obj = {
                     "expression": expr,
                     "settings": sett,
                     "stage": "AI_TUNED_QUICK" if sim_mode == "QUICK" else "AI_TUNED_RESCUE",
-                    "dataset_id": str(ds_id_t or "ai_tuned_pool"),
+                    "dataset_id": eff_ds or "ai_tuned_pool",
                     "source": "AI_TUNED_TRIAGE_TURBO_P599",
                     "parent_alpha_id": "",
                     "track_hint": "EXPERT_USA_D0" if (reg == "USA" and dly == 0) else "REGULAR",
@@ -1623,9 +1722,45 @@ def pop_triage_turbo_candidates(
                     "surrogate_corr_risk": round(float(corr_t or 0.0), 4),
                     "ev_score": round(float(ev_t or 0.0), 6),
                     "triage_tier": str(tier_t or "B"),
-                })
-                if len(picked) >= reg_limit:
+                }
+                clusters.setdefault(cluster_key, []).append(cand_obj)
+                total_pool += 1
+                if total_pool >= pool_target:
                     break
+            if not clusters:
+                continue
+            full_clusters = [items for items in clusters.values() if len(items) >= reg_limit]
+            if full_clusters:
+                best_cluster = max(
+                    full_clusters,
+                    key=lambda items: sum(float(x.get("ev_score") or 0.0) for x in items[:reg_limit]),
+                )
+                picked = best_cluster[:reg_limit]
+            else:
+                ranked_clusters = sorted(
+                    clusters.values(),
+                    key=lambda items: (
+                        len(items),
+                        sum(float(x.get("ev_score") or 0.0) for x in items),
+                    ),
+                    reverse=True,
+                )
+                picked = []
+                for items in ranked_clusters[:2]:
+                    for x in items:
+                        picked.append(x)
+                        if len(picked) >= reg_limit:
+                            break
+                    if len(picked) >= reg_limit:
+                        break
+                if len(picked) < min(reg_limit, 4):
+                    for items in ranked_clusters[2:]:
+                        for x in items:
+                            picked.append(x)
+                            if len(picked) >= reg_limit:
+                                break
+                        if len(picked) >= reg_limit:
+                            break
             if len(picked) >= min(reg_limit, 4) or (picked and len(candidate_order) == 1):
                 return picked
     return []

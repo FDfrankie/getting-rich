@@ -46,12 +46,17 @@ _DEFAULT_NEUT_BY_REGION: dict[str, str] = {
 
 _ONE_SLOT_PRIORITY_REGIONS: tuple[str, ...] = ("USA", "EUR", "ASI", "CHN", "IND", "JPN", "USA", "EUR", "ASI", "GLB")
 _ONE_SLOT_PRIORITY_TARGETS: tuple[tuple[str, int], ...] = (
-    ("EUR", 1), ("IND", 1), ("ASI", 1), ("GLB", 1), ("EUR", 1), ("CHN", 1), ("JPN", 1), ("IND", 1),
-    ("USA", 0), ("EUR", 1), ("ASI", 1), ("GLB", 1), ("CHN", 1), ("IND", 1), ("USA", 1),
+    ("EUR", 1), ("USA", 1), ("CHN", 1), ("EUR", 1), ("IND", 1),
+    ("USA", 0), ("ASI", 1), ("EUR", 1), ("USA", 1), ("CHN", 1),
+    ("EUR", 1), ("IND", 1), ("GLB", 1), ("JPN", 1), ("ASI", 1),
 )
 _BANNED_FREE_REGION_DATASETS: frozenset[tuple[str, str]] = frozenset({
     ("IND", "pv70"),
     ("JPN", "pv70"),
+    ("GLB", "event_relation"),
+    ("JPN", "pattern_scores"),
+    ("IND", "pv106"),
+    ("EUR", "multifactor_return_pred"),
 })
 _BANNED_FREE_USA_D0_DATASETS: frozenset[str] = frozenset({
     "ai_news_scores",
@@ -337,7 +342,18 @@ class UnderutilizedFreeTrackProducer:
         self._field_cursor: dict[str, int] = {}
         self._tmpl_cursor: dict[str, int] = {}
         self._seen_keys: set[str] = set()
+        self._runtime_banned_ds: set[tuple[str, int, str]] = set()
         self._db_loaded: bool = False
+
+    def quarantine_dataset(self, region: str, delay: int, dataset_id: str) -> None:
+        reg_u = str(region or "").strip().upper()
+        ds_l = str(dataset_id or "").strip().lower()
+        try:
+            dly_i = int(delay)
+        except (TypeError, ValueError):
+            dly_i = 1
+        if reg_u and ds_l:
+            self._runtime_banned_ds.add((reg_u, dly_i, ds_l))
 
     def _load_seen_from_db(self) -> None:
         if self._db_loaded or self.vault_db_path is None or not self.vault_db_path.is_file():
@@ -434,6 +450,7 @@ class UnderutilizedFreeTrackProducer:
                     if (reg, str(did).strip().lower()) not in _BANNED_FREE_REGION_DATASETS
                     and not (reg == "USA" and int(dly) == 0 and str(did).strip().lower() in _BANNED_FREE_USA_D0_DATASETS)
                     and (reg, int(dly), str(did).strip().lower()) not in dead_ds
+                    and (reg, int(dly), str(did).strip().lower()) not in self._runtime_banned_ds
                 ),
                 key=lambda did: (
                     0 if any(isinstance(x, Mapping) and bool(x.get("recommended_jan27")) for x in (ds_map.get(did) or [])) else 1,
@@ -591,6 +608,7 @@ class UnderutilizedFreeTrackProducer:
                 if (reg_u, str(did).strip().lower()) not in _BANNED_FREE_REGION_DATASETS
                 and not (reg_u == "USA" and dly == 0 and str(did).strip().lower() in _BANNED_FREE_USA_D0_DATASETS)
                 and (reg_u, dly, str(did).strip().lower()) not in dead_ds_pad
+                and (reg_u, dly, str(did).strip().lower()) not in self._runtime_banned_ds
             ),
             key=lambda did: (
                 0 if any(isinstance(x, Mapping) and bool(x.get("recommended_jan27")) for x in (ds_map.get(did) or [])) else 1,
