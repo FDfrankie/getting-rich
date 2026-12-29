@@ -823,8 +823,19 @@ class MultiSymbolBotManager:
                     _byp = bool(getattr(getattr(_bt, "strategy", None), "bypass_external_regime_filter", False))
                     _cached_1h = getattr(_bt, "_cached_1h_df", None)
                     _cached_1h_ts = float(getattr(_bt, "_cached_1h_ts", 0.0) or 0.0)
-                    _need_1h = (not _byp) and (_cached_1h is None or len(_cached_1h) < 95 or (_now_1h_m - _cached_1h_ts) >= 60.0)
+                    _need_1h = (not _byp) and (_cached_1h is None or len(_cached_1h) < 95 or (_now_1h_m - _cached_1h_ts) >= 300.0)
                     _h_lim = 5 if (_cached_1h is not None and len(_cached_1h) >= 95) else 100
+                    _is_flat_passive = (
+                        type(getattr(_bt, "strategy", None)).__name__ == "PassiveNeutralSleeveStrategy"
+                        and abs(float(getattr(_bt, "position", 0.0) or 0.0)) == 0.0
+                        and abs(float(getattr(_bt, "position_qty", 0.0) or 0.0)) == 0.0
+                    )
+                    _cached_e_ts = float(getattr(_bt, "_cached_exec_ts", 0.0) or 0.0)
+                    if _is_flat_passive and _use_inc and (_now_1h_m - _cached_e_ts) < 300.0 and _cached_e is not None:
+                        _out_d = {(_tf_e, _f_lim): _cached_e.tail(_f_lim)}
+                        if (not _byp) and _cached_1h is not None:
+                            _out_d[("1h", 100)] = _cached_1h
+                        return (_bt, _out_d)
                     _out_d: dict[tuple[str, int], Any] = {}
                     try:
                         if hasattr(_ldr, "fetch_ohlcv_result"):
@@ -832,6 +843,7 @@ class MultiSymbolBotManager:
                             _se = getattr(getattr(_re, "source", None), "value", str(getattr(_re, "source", "")))
                             if _allow_syn_pf or ((not getattr(_re, "is_synthetic", False)) and _se in ("LIVE", "EXCHANGE", "CACHE")):
                                 _out_d[(_tf_e, _f_lim)] = _re.df
+                                _bt._cached_exec_ts = _now_1h_m
                             else:
                                 return (_bt, None)
                             if _need_1h:
@@ -851,6 +863,7 @@ class MultiSymbolBotManager:
                                 _out_d[("1h", 100)] = _cached_1h
                         elif hasattr(_ldr, "fetch_ohlcv"):
                             _out_d[(_tf_e, _f_lim)] = _ldr.fetch_ohlcv(limit=_f_lim, timeframe=_tf_e, allow_synthetic=_allow_syn_pf)
+                            _bt._cached_exec_ts = _now_1h_m
                             if _need_1h:
                                 _h_df = _ldr.fetch_ohlcv(limit=_h_lim, timeframe="1h", allow_synthetic=_allow_syn_pf)
                                 if _h_lim == 5 and _cached_1h is not None and _h_df is not None and not getattr(_h_df, "empty", False):
