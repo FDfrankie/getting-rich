@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -110,7 +111,11 @@ class MakerOrderState:
             side=str(raw.get("side") or "BUY"),
             target_qty=float(raw.get("target_qty") or raw.get("amount") or 0.0),
             filled_qty=float(raw.get("filled_qty") or 0.0),
-            remaining_qty=float(raw.get("remaining_qty") or raw.get("amount") or 0.0),
+            remaining_qty=float(
+                raw["remaining_qty"]
+                if raw.get("remaining_qty") is not None
+                else (raw["amount"] if raw.get("amount") is not None else 0.0)
+            ),
             limit_price=float(raw.get("limit_price") or raw.get("price") or 0.0),
             arrival_mid=float(raw.get("arrival_mid") or raw.get("limit_price") or raw.get("price") or 0.0),
             replaces_count=int(raw.get("replaces_count") or 0),
@@ -214,7 +219,7 @@ class MakerFirstExecutionStateMachine:
         self.taker_fills: int = 0
         self.cancels: int = 0
         self.replaces: int = 0
-        self.is_bps_samples: list[float] = []
+        self.is_bps_samples: deque[float] = deque(maxlen=1000)
         self.adverse_pauses: int = 0
         self.ioc_escalations: int = 0
 

@@ -26,7 +26,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import requests
 
@@ -1447,7 +1447,7 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
     _acct_line = format_account_progress_line(
         _acct_tel,
         submitted_count=sub_cnt,
-        today_count=_st_today["count"],
+        today_count=int(_st_today["regular_count"] if _st_today.get("regular_count") is not None else _st_today["count"]),
         daily_cap=_st_today["daily_cap"],
         quota_summary_label=str(_st_today.get("quota_summary_label") or ""),
     )
@@ -2238,9 +2238,11 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
         _hb_fills_n = 0
         _dt_qm_usdt = None
         _cum_is_bps = None
+        _eq_hb: dict[str, Any] = {}
         try:
             _hb_snap = _load_status_snapshot(root, state_dir, "crypto_bot_heartbeat.json")
-            _eq_hb = _hb_snap.get("execution_quality") if isinstance(_hb_snap, dict) else {}
+            _eq_hb_raw = _hb_snap.get("execution_quality") if isinstance(_hb_snap, dict) else {}
+            _eq_hb = _eq_hb_raw if isinstance(_eq_hb_raw, dict) else {}
             if isinstance(_eq_hb, dict):
                 _hb_fills_n = int(_eq_hb.get("maker_fills") or 0) + int(_eq_hb.get("taker_fills") or 0) + int(_eq_hb.get("ioc_fills") or 0)
                 if _eq_hb.get("mean_is_bps") is not None:
@@ -2325,7 +2327,7 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     _acct_line = format_account_progress_line(
         _acct_tel,
         submitted_count=pool.get("SUBMITTED", "?"),
-        today_count=_pf_today["count"],
+        today_count=int(_pf_today["regular_count"] if _pf_today.get("regular_count") is not None else _pf_today["count"]),
         daily_cap=_pf_today["daily_cap"],
         quota_summary_label=str(_pf_today.get("quota_summary_label") or ""),
     )
@@ -2835,7 +2837,7 @@ def handle_line_text_command(
         _line = format_account_progress_line(
             _acct_tel,
             submitted_count=_pool.get("SUBMITTED", "?"),
-            today_count=_td["count"],
+            today_count=int(_td["regular_count"] if _td.get("regular_count") is not None else _td["count"]),
             daily_cap=_td["daily_cap"],
             quota_summary_label=str(_td.get("quota_summary_label") or ""),
         )

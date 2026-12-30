@@ -477,6 +477,7 @@ def run_whitelisted_installer(
                     ok = False
             except Exception as texc:
                 test_summary = f"pytest_err:{texc}"
+                ok = False
 
     _sync_patch_registries(proj_root, target_path.name, ok=ok, test_summary=test_summary)
 

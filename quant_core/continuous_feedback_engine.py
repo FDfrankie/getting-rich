@@ -246,6 +246,18 @@ def run_brain_feedback_cycle(
         or ""
     )
     already_attempted_at_rows = bool(last_attempt_rows > 0 and total_rows <= last_attempt_rows)
+    _corr_deg_cooldown_sec = max(0, int(os.getenv("BRAIN_CORR_DEGRADED_RETRAIN_COOLDOWN_SEC", "1800") or 1800))
+    _corr_deg_cooling = False
+    if corr_degraded and last_attempt_utc and _corr_deg_cooldown_sec > 0:
+        try:
+            _la_dt = datetime.fromisoformat(last_attempt_utc.replace("Z", "+00:00"))
+            if _la_dt.tzinfo is None:
+                _la_dt = _la_dt.replace(tzinfo=timezone.utc)
+            _elapsed_la = (datetime.now(timezone.utc) - _la_dt).total_seconds()
+            if 0.0 <= _elapsed_la < float(_corr_deg_cooldown_sec):
+                _corr_deg_cooling = True
+        except Exception as _la_exc:
+            _logger.debug("last_attempt_utc parse skipped: %s", _la_exc)
     should_retrain = bool(
         total_rows >= 100
         and (
@@ -253,7 +265,10 @@ def run_brain_feedback_cycle(
             or model_missing
             or (
                 (not already_attempted_at_rows)
-                and ((corr_degraded and new_rows >= max(1, min(20, int(min_new_rows)))) or new_rows >= max(1, int(min_new_rows)))
+                and (
+                    ((corr_degraded and (not _corr_deg_cooling)) and new_rows >= max(1, min(20, int(min_new_rows))))
+                    or new_rows >= max(1, int(min_new_rows))
+                )
             )
         )
     )
@@ -373,6 +388,7 @@ def run_brain_feedback_cycle(
 
     return {
         "ok": True,
+        "updated_at_utc": datetime.now(timezone.utc).isoformat(),
         "retrained": retrained,
         "pass_saved": pass_saved,
         "corr_saved": corr_saved,

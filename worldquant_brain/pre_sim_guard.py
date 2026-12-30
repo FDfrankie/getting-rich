@@ -15,7 +15,7 @@ _OP_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 _TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()")
 _TS_DELTA_SHORT_RE = re.compile(r"\bts_delta\s*\([^()]+,\s*([123])\s*\)", re.IGNORECASE)
 _WINDOW_ARG_RE = re.compile(
-    r"\b(?:ts_delta|ts_mean|ts_std_dev|ts_sum|ts_zscore|ts_rank|ts_decay_linear|ts_delay|ts_av_diff|ts_scale|ts_skewness|ts_arg_max|ts_arg_min|ts_backfill|ts_corr|ts_covariance|ts_regression)\s*\([^;()]+,\s*(\d+)\s*(?:,|\))",
+    r"\b(?:ts_delta|ts_mean|ts_std_dev|ts_sum|ts_zscore|ts_rank|ts_decay_linear|ts_delay|ts_av_diff|ts_scale|ts_skewness|ts_arg_max|ts_arg_min|ts_corr|ts_covariance|ts_regression)\s*\([^;()]+,\s*(\d+)\s*(?:,|\))",
     re.IGNORECASE,
 )
 
@@ -220,7 +220,7 @@ class PreSimSevenGateGuard:
                             continue
                         if "SELF_CORRELATION" in codes or "SELF_CORR" in raw_rsn:
                             self_fields.setdefault((reg, dly), set()).update(non_base_core)
-                        if "PROD_CORRELATION" in codes or "PROD_CORR" in raw_rsn or "CLUSTER_TEST" in codes or "CLUSTER_TEST" in raw_rsn:
+                        if "PROD_CORRELATION" in codes or "PROD_CORR" in raw_rsn or "CLUSTER_TEST" in codes or "CLUSTER_TEST=FAIL" in raw_rsn:
                             cnt = prod_counts.setdefault((reg, dly), Counter())
                             for fld in non_base_core:
                                 cnt[fld] += 1
@@ -334,7 +334,7 @@ class PreSimSevenGateGuard:
         for _w_op in (
             "ts_delta", "ts_mean", "ts_std_dev", "ts_sum", "ts_zscore", "ts_rank",
             "ts_decay_linear", "ts_delay", "ts_av_diff", "ts_scale", "ts_skewness",
-            "ts_arg_max", "ts_arg_min", "ts_backfill", "ts_corr", "ts_covariance", "ts_regression",
+            "ts_arg_max", "ts_arg_min", "ts_corr", "ts_covariance", "ts_regression",
         ):
             for _w_call in _extract_func_calls(expr, _w_op):
                 _w_args = _split_top_args(_w_call)

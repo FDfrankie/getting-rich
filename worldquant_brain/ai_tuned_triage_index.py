@@ -1740,7 +1740,7 @@ def pop_triage_turbo_candidates(
             else:
                 sim_mode = "FULL"
                 test_period = "P0Y0M"
-            rows = conn.execute(
+            _cur_t = conn.execute(
                 f"SELECT candidate_hash, tier, dataset_id, ev_score, corr_risk, pass_prob, batch_file, expression, {_sel_dec}, {_sel_neut}, {_sel_trunc} "
                 "FROM ai_tuned_triage "
                 "WHERE tier IN ('A', 'B') AND region = ? AND delay = ? "
@@ -1748,11 +1748,11 @@ def pop_triage_turbo_candidates(
                 "ORDER BY CASE WHEN tier = 'A' THEN 0 ELSE 1 END, "
                 "ROUND(ev_score, 2) DESC, corr_risk ASC, "
                 "CASE WHEN LENGTH(expression) <= 160 THEN 0 WHEN LENGTH(expression) <= 220 THEN 1 ELSE 2 END, "
-                "ev_score DESC "
-                "LIMIT 800",
+                "ev_score DESC",
                 (reg, int(dly)),
-            ).fetchall()
-            if not rows:
+            )
+            _first_page = _cur_t.fetchmany(800)
+            if not _first_page:
                 continue
             try:
                 from worldquant_brain.catalog_value_prior import (
@@ -1767,7 +1767,17 @@ def pop_triage_turbo_candidates(
             clusters: dict[str, list[dict[str, Any]]] = {}
             total_pool = 0
             local_norms: set[str] = set()
-            for _row_t in rows:
+            def _iter_triage_rows(_cursor: Any, _first: list[Any]) -> Any:
+                _scanned_local = 0
+                _pg = _first
+                while _pg and _scanned_local < 15000:
+                    _scanned_local += len(_pg)
+                    for _r_item in _pg:
+                        yield _r_item
+                    if _scanned_local >= 15000:
+                        break
+                    _pg = _cursor.fetchmany(800)
+            for _row_t in _iter_triage_rows(_cur_t, _first_page):
                 chash_t, tier_t, ds_id_t, ev_t, corr_t, pass_t, bf_t, expr_t = _row_t[:8]
                 _row_dec = _row_t[8] if len(_row_t) > 8 else None
                 _row_neut = _row_t[9] if len(_row_t) > 9 else None

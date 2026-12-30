@@ -89,7 +89,7 @@ def compute_rebalance_order(
         and math.isfinite(raw_unrl)
         and soft_stop_pct > 0.0
         and soft_stop_pct <= raw_unrl < emg_stop_pct
-        and (abs(tgt_w) > abs(cur_w) * (1.0 - cut_frac) + 1e-6 or tgt_w * cur_w >= 0.0)
+        and (tgt_w * cur_w > 0.0 and abs(tgt_w) > abs(cur_w) * (1.0 - cut_frac) + 1e-6)
     ):
         tgt_soft = cur_w * (1.0 - cut_frac)
         if abs(tgt_soft) * eq < cfg.min_rebalance_notional_usdt:

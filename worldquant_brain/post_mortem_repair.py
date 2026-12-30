@@ -258,21 +258,6 @@ def build_failure_repair_mutations(
                 _sd0_o["target_fitness"] = _req_fit_d0
                 _so_expr = expr if _has_wrapper(expr, "vector_neut") else f"winsorize(zscore(vector_neut({expr}, rank(returns))), std=3.0)"
                 muts.append(("FIX_D0_SHARPE_ZSCORE_ORTHO", _so_expr, _sd0_o))
-            if "LOW_SUB_UNIVERSE_SHARPE" in codes_u or "LOW_ROBUST_UNIVERSE_SHARPE" in codes_u:
-                _sd0_su = dict(base_s)
-                _sd0_su["neutralization"] = _pick_supported_neutralization(reg, ("CROWDING", "INDUSTRY", "FAST", "SECTOR"), exclude=orig_neut)
-                _sd0_su["truncation"] = 0.03
-                _sd0_su["decay"] = 3
-                _su_expr = expr if (has_semicolon or _has_wrapper(expr, "winsorize")) else f"winsorize({expr}, std=2.5)"
-                muts.append(("FIX_D0_SUBUNIV_ROBUST", _su_expr, _sd0_su))
-                if not has_semicolon and _heavy_cnt < 5:
-                    _sd0_vn = dict(base_s)
-                    _sd0_vn["neutralization"] = _pick_supported_neutralization(reg, ("CROWDING", "FAST", "REVERSION_AND_MOMENTUM", "INDUSTRY"), exclude=orig_neut)
-                    _sd0_vn["truncation"] = 0.03
-                    _sd0_vn["decay"] = 2
-                    _vn_inner = expr if _has_wrapper(expr, "vector_neut") else f"vector_neut({expr}, rank(cap))"
-                    _vn_expr = _vn_inner if _has_wrapper(expr, "group_neutralize") else f"winsorize(group_neutralize({_vn_inner}, industry), std=2.5)"
-                    muts.append(("FIX_D0_SUBUNIV_VECTOR_NEUT", _vn_expr, _sd0_vn))
         if dly != 0 and not has_semicolon and not slow_has_tvr and _heavy_op_count(slow_expr) < 5:
             slow_expr = f"winsorize(zscore(ts_decay_linear({slow_expr}, 10)), std=3.0)"
             s5_hump = dict(s5)
@@ -484,14 +469,22 @@ def run_post_mortem_auto_repair(
                 }
                 _has_qa = "qualified_alpha_archive" in _tbls
                 _has_fr = "funnel_reference_db" in _tbls
+                _has_rej = "brain_rejected_alphas" in _tbls
                 _b_sett = "COALESCE(b.settings_json, '')" if "settings_json" in _b_cols else "''"
                 _b_ds = "COALESCE(b.dataset_id, '')" if "dataset_id" in _b_cols else "''"
                 _b_reg = "COALESCE(b.region, '')" if "region" in _b_cols else "''"
                 _b_dly = "b.delay" if "delay" in _b_cols else "NULL"
+                _b_pc = "b.prod_corr" if "prod_corr" in _b_cols else ("b.prod_correlation" if "prod_correlation" in _b_cols else "NULL")
+                _b_sc = "b.self_corr" if "self_corr" in _b_cols else ("b.self_correlation" if "self_correlation" in _b_cols else "NULL")
                 _joins = []
                 _sett_exprs = [_b_sett]
                 _ds_exprs = [_b_ds]
                 _rsn_exprs = []
+                if _has_rej:
+                    _rej_cols = {str(c[1]).lower() for c in conn.execute("PRAGMA table_info(brain_rejected_alphas)").fetchall() if c and len(c) > 1}
+                    if "alpha_id" in _rej_cols and "reason" in _rej_cols:
+                        _joins.append("LEFT JOIN brain_rejected_alphas r ON r.alpha_id = b.alpha_id")
+                        _rsn_exprs.append("COALESCE(UPPER(r.reason), '')")
                 if _has_qa:
                     _qa_cols = {str(c[1]).lower() for c in conn.execute("PRAGMA table_info(qualified_alpha_archive)").fetchall() if c and len(c) > 1}
                     if "alpha_id" in _qa_cols:
@@ -517,16 +510,16 @@ def run_post_mortem_auto_repair(
                 pool_rows = conn.execute(
                     f"""
                     SELECT COALESCE(b.alpha_id, ''), COALESCE(b.expression, ''), {_sel_sett}, UPPER(COALESCE(b.status, '')),
-                           {_sel_rsn}, COALESCE(b.sharpe, 0.0), {_b_tv}, {_sel_ds}, {_b_reg}, {_b_dly}
+                           {_sel_rsn}, COALESCE(b.sharpe, 0.0), {_b_tv}, {_sel_ds}, {_b_reg}, {_b_dly}, {_b_pc}, {_b_sc}
                     FROM brain_candidate_pool b {' '.join(_joins)}
-                    WHERE UPPER(COALESCE(b.status, '')) IN ('FAILED_CORR', 'FAILED_CHECKS', 'LOW_VF_STANDBY')
+                    WHERE UPPER(COALESCE(b.status, '')) IN ('NEEDS_REPAIR', 'FAILED_CORR', 'FAILED_CHECKS', 'LOW_VF_STANDBY')
                       AND COALESCE(b.sharpe, 0.0) >= 1.15
                       AND COALESCE(b.expression, '') != ''
-                    ORDER BY b.sharpe DESC
-                    LIMIT 200
+                    ORDER BY CASE WHEN UPPER(COALESCE(b.status, '')) = 'NEEDS_REPAIR' THEN 0 ELSE 1 END ASC, b.sharpe DESC
+                    LIMIT 250
                     """
                 ).fetchall()
-                for aid, expr, sjson, st_u, fr_rsn, sh_v, tv_v, ds_id, b_reg, b_dly in pool_rows:
+                for aid, expr, sjson, st_u, fr_rsn, sh_v, tv_v, ds_id, b_reg, b_dly, b_pc, b_sc in pool_rows:
                     _ex_s = str(expr or "").strip()
                     if not _ex_s or "fnd110_kic" in _ex_s.lower() or "fnd110_calendar_year" in _ex_s.lower():
                         continue
@@ -548,12 +541,15 @@ def run_post_mortem_auto_repair(
                     _max_tv = 0.95 if _row_dly == 0 else 0.75
                     if float(sh_v or 0.0) > 8.0 or float(tv_v or 0.0) > _max_tv:
                         continue
-                    codes = [code for code in _all_repair_codes if code in str(fr_rsn or "")]
+                    _rsn_str = str(fr_rsn or "")
+                    codes = [code for code in _all_repair_codes if code in _rsn_str]
+                    if "MARGIN " in _rsn_str and "LOW_MARGIN" not in codes:
+                        codes.append("LOW_MARGIN")
                     if not codes:
                         if st_u == "FAILED_CORR":
                             codes = ["PROD_CORRELATION", "SELF_CORRELATION"]
-                        elif st_u == "FAILED_CHECKS":
-                            codes = ["IS_LADDER_SHARPE", "LOW_SUB_UNIVERSE_SHARPE"]
+                        elif st_u in ("NEEDS_REPAIR", "FAILED_CHECKS"):
+                            codes = ["IS_LADDER_SHARPE", "LOW_SUB_UNIVERSE_SHARPE", "LOW_MARGIN"]
                         else:
                             codes = ["LOW_FITNESS", "LOW_SHARPE"]
                     _aid_s = str(aid or "pool")
@@ -567,7 +563,9 @@ def run_post_mortem_auto_repair(
                         "settings": sett,
                         "failed_codes": codes,
                         "dataset_id": str(ds_id or sett.get("dataset_id") or "post_mortem_repair"),
-                        "tier_prio": 3,
+                        "prod_corr": b_pc,
+                        "self_corr": b_sc,
+                        "tier_prio": 0 if st_u == "NEEDS_REPAIR" else 3,
                     })
         finally:
             conn.close()
@@ -597,6 +595,13 @@ def run_post_mortem_auto_repair(
                         _pm_lg.getLogger(__name__).debug("negative_hypotheses detail parse skipped: %s", _dj_exc)
         except Exception:
             neg_hyp_ids = set()
+        _ci_pm = None
+        try:
+            from worldquant_brain.corr_immune import CorrImmuneTracker
+            _ci_pm = CorrImmuneTracker(db_p)
+        except Exception as _ci_init_exc:
+            import logging as _pm_ci_init_lg
+            _pm_ci_init_lg.getLogger(__name__).debug("post_mortem CorrImmuneTracker init skipped: %s", _ci_init_exc)
         sources.sort(
             key=lambda s: (
                 int(s.get("tier_prio", 9)),
@@ -616,9 +621,11 @@ def run_post_mortem_auto_repair(
             _src_sc = float(src.get("self_corr") or 0.0) if src.get("self_corr") is not None else 0.0
             _src_ds_l = str(src.get("dataset_id") or "").strip().lower()
             _src_core_flds: set[str] = set()
+            _pv_base_set: frozenset[str] = frozenset()
             try:
-                from worldquant_brain.pre_sim_guard import extract_core_fields as _pm_ecf_s
+                from worldquant_brain.pre_sim_guard import _BASE_PV_FIELDS as _pm_pv_base, extract_core_fields as _pm_ecf_s
                 _src_core_flds = set(_pm_ecf_s(src["expression"]))
+                _pv_base_set = _pm_pv_base
             except Exception as _scf_exc:
                 import logging as _pm_scf_lg
                 _pm_scf_lg.getLogger(__name__).debug("src core fields skipped: %s", _scf_exc)
@@ -634,7 +641,9 @@ def run_post_mortem_auto_repair(
                     except Exception as _mcf_exc:
                         import logging as _pm_mcf_lg
                         _pm_mcf_lg.getLogger(__name__).debug("mut core fields skipped: %s", _mcf_exc)
-                    if _mut_ds_l == _src_ds_l and _mut_core_flds == _src_core_flds:
+                    _src_non_pv = _src_core_flds - _pv_base_set
+                    _mut_non_pv = _mut_core_flds - _pv_base_set
+                    if _mut_ds_l == _src_ds_l and _mut_non_pv == _src_non_pv:
                         reject_counts["HARD_CORR_80_NO_DS_SWAP"] += 1
                         continue
                 reg = str(m_sett.get("region") or "USA").upper()
@@ -708,10 +717,8 @@ def run_post_mortem_auto_repair(
                     reject_counts["SURROGATE_CORR_HIGH"] += 1
                     queue.record_negative(qid, "POST_MORTEM", "SURROGATE_CORR_HIGH", expression=m_expr, region=reg, detail={"tag": tag, "corr_risk_prob": cr, "eff_thr": _eff_corr_thr, "alpha_id": src["alpha_id"]})
                     continue
-                if tag != "FIX_OLD_SIM_REFRESH":
+                if tag != "FIX_OLD_SIM_REFRESH" and _ci_pm is not None:
                     try:
-                        from worldquant_brain.corr_immune import CorrImmuneTracker
-                        _ci_pm = CorrImmuneTracker(db_p)
                         _pm_blocked, _pm_reason = _ci_pm.should_block_candidate(
                             reg,
                             m_expr,
@@ -752,7 +759,7 @@ def run_post_mortem_auto_repair(
                     "expression": m_expr,
                     "region": reg,
                     "delay": dly,
-                    "dataset_id": "post_mortem_repair",
+                    "dataset_id": _src_ds,
                     "settings": m_sett,
                     "pass_prob": pp,
                     "corr_risk_prob": cr,

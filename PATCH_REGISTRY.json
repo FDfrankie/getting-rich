@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-30T11:20:32.905476+00:00",
-  "head_applied_patch": "P606",
-  "next_patch_id": 607,
+  "updated_at_utc": "2026-12-30T18:20:00.000000+00:00",
+  "head_applied_patch": "P608",
+  "next_patch_id": 609,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -557,10 +557,44 @@
         "observability/pnl_attribution.py",
         "tests/test_p606_bug_hunt_and_quant_fixes.py"
       ]
+    },
+    {
+      "patch_id": "P607",
+      "applied_at_utc": "2026-12-30T11:30:00.000000+00:00",
+      "summary": "BRAIN post_mortem_repair + CrowdedFactorBank root fixes: (1) include NEEDS_REPAIR (45 corr-clean alphas) at tier_prio=0 with brain_rejected_alphas.reason + prod_corr/self_corr join, preserve real dataset_id in EVQ survivors, hoist CorrImmuneTracker outside inner loop, and remove duplicate FIX_D0_SUBUNIV_* mutations; (2) eliminate double-nested winsorize(zscore(...)) in CrowdedFactorBank.auto_orthogonalize when vector_neut is already wrapped.",
+      "files": [
+        "worldquant_brain/post_mortem_repair.py",
+        "worldquant_brain/crowded_factor_bank.py"
+      ]
+    },
+    {
+      "patch_id": "P608",
+      "applied_at_utc": "2026-12-30T18:20:00.000000+00:00",
+      "summary": "Full-stack P608 hardening, CorrModel xgb_lr_blend_raw promotion & EUR_D1 Osmosis sprint: (1) Crypto SOFT_UNWIND same-side guard, bot_runner min_quantity/cancel_order success/exec_timeframe, maker_execution_engine remaining_qty=0.0 + bounded deque(1000), multi_symbol_runner 15s bookTicker future timeout/cancel; (2) BRAIN post_mortem_repair HARD_CORR_80_NO_DS_SWAP subtracts _BASE_PV_FIELDS, crowded_factor_bank dedupes nested wrappers, local_alpha_prescreener exact op_counts + regional_delay_metrics key + _imp_auc_brier promotion gate (xgb_lr_blend_raw dict/full_data_refit=True, auc 0.8573->0.8648, brier 0.1064->0.1024, wr_auc 0.6525->0.6559), ai_tuned_triage_index streaming fetchmany(800) pagination past LIMIT 800, whitespace_discovery small-gap Osmosis priority + 24 verified EUR_D1 seeds enqueued; (3) continuous_feedback_engine corr_degraded 30m cooldown + brain updated_at_utc, line_remote_ops fail-closed pytest ok=False, line_bot_handler Mapping/_eq_hb/regular_count, watchdog WMI Name filters; (4) Keep-or-Revert CORE5 multi-horizon/decouple ablation (REVERT_ALL, keep BASE_SINGLE_IV Testnet live=false) + BTC PBO variance root-cause.",
+      "files": [
+        "crypto_trading/continuous_rebalance_engine.py",
+        "crypto_trading/bot_runner.py",
+        "crypto_trading/maker_execution_engine.py",
+        "crypto_trading/multi_symbol_runner.py",
+        "worldquant_brain/post_mortem_repair.py",
+        "worldquant_brain/crowded_factor_bank.py",
+        "worldquant_brain/local_alpha_prescreener.py",
+        "worldquant_brain/ai_tuned_triage_index.py",
+        "worldquant_brain/ai_tuned_pool_loader.py",
+        "worldquant_brain/multi_sim_client.py",
+        "worldquant_brain/pre_sim_guard.py",
+        "worldquant_brain/submit_api.py",
+        "worldquant_brain/whitespace_discovery.py",
+        "quant_core/continuous_feedback_engine.py",
+        "notifications/line_remote_ops.py",
+        "notifications/line_bot_handler.py",
+        "scripts/watchdog_check.ps1",
+        "tests/test_p608_quant_hardening.py"
+      ]
     }
   ],
-  "latest_patch_id": "P606",
-  "last_updated": "2026-12-29T18:26:43Z",
+  "latest_patch_id": "P608",
+  "last_updated": "2026-12-30T18:20:00Z",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "patch_notes": {

@@ -917,7 +917,12 @@ class MultiSymbolBotManager:
                         if _pf_map is not None:
                             _bt_obj._cycle_prefetched_ohlcv = _pf_map
                     if _bt_fut is not None:
-                        _tkr_map = _bt_fut.result()
+                        try:
+                            _tkr_map = _bt_fut.result(timeout=15.0)
+                        except Exception as _bt_to_exc:
+                            _bt_fut.cancel()
+                            _logger.debug("bulk bookTicker future timeout/error: %s", _bt_to_exc)
+                            _tkr_map = None
                         if _tkr_map:
                             for _bt_o in self.bots.values():
                                 _sk_o = str(getattr(_bt_o, "symbol", "") or "").split(":", 1)[0].replace("/", "").upper()

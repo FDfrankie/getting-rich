@@ -1440,7 +1440,7 @@ class BrainSubmitAPIMixin:
 
         staged = 0
         try:
-            act_resp = self.session.get(url, params={"status": "ACTIVE", "limit": 100, "offset": 0}, timeout=min(self.timeout, 15.0))
+            act_resp = self.session.get(url, params={"status": "ACTIVE", "limit": 100, "offset": 0, "order": "-dateSubmitted"}, timeout=min(self.timeout, 15.0))
             if act_resp.status_code == 200 and act_resp.content:
                 act_payload = act_resp.json()
                 act_items = act_payload.get("results") if isinstance(act_payload, dict) else []
@@ -1456,15 +1456,34 @@ class BrainSubmitAPIMixin:
                     a_to = self._number(a_is, "turnover")
                     if a_id and a_expr and a_sh is not None and a_fit is not None and a_to is not None:
                         a_norm_to = a_to / 100.0 if 1.0 <= a_to <= 100.0 else a_to
+                        a_sett = a_it.get("settings") if isinstance(a_it.get("settings"), dict) else {}
                         self.archive_qualified_alpha(
                             a_id, a_expr, float(a_sh), float(a_fit), float(a_norm_to),
                             float(self._number(a_is, "margin") or 0.0),
-                            settings=a_it.get("settings") if isinstance(a_it.get("settings"), dict) else {},
+                            settings=a_sett,
                             returns=float(self._number(a_is, "returns") or 0.0),
                             drawdown=float(self._number(a_is, "drawdown") or 0.0),
                             submit_status="SUBMITTED",
                             source="ACTIVE_SYNC",
                         )
+                        try:
+                            _ds_raw = str(a_it.get("dateSubmitted") or "").strip()
+                            if _ds_raw:
+                                from datetime import datetime as _as_dt, timedelta as _as_td, timezone as _as_tz
+                                _as_t = _as_dt.fromisoformat(_ds_raw.replace("Z", "+00:00"))
+                                _as_day = _as_t.astimezone(_as_tz(_as_td(hours=-5))).strftime("%Y-%m-%d")
+                                _a_type = str(a_it.get("type") or "").strip().upper()
+                                _a_tags = [str(t or "").strip().lower() for t in (a_it.get("tags") or [])]
+                                _a_sub_t = "SUPERALPHA" if _a_type == "SUPER" else ("POWER_POOL_PURE" if any("powerpool" in t or "power_pool" in t for t in _a_tags) else "REGULAR")
+                                self._record_daily_submission(
+                                    a_id,
+                                    day_str=_as_day,
+                                    submission_type=_a_sub_t,
+                                    region=str(a_sett.get("region") or "USA"),
+                                    delay=safe_int(a_sett.get("delay"), 1),
+                                )
+                        except Exception as _as_rds_exc:
+                            logger.debug("ACTIVE_SYNC daily submission reconcile skipped for %s: %s", a_id, _as_rds_exc)
         except Exception as _act_exc:
             logger.debug("ACTIVE submitted alpha sync skipped: %s", _act_exc)
 
@@ -3212,19 +3231,6 @@ class BrainSubmitAPIMixin:
                     or ("POWER_POOL_CORR" in err_txt)
                     or ("CLUSTER_TEST=FAIL" in err_txt)
                 )
-                if is_corr and skel:
-                    failed_corr_skels[skel] = max(safe_float(failed_corr_skels.get(skel), 0.0), sh_val)
-                if is_corr and not getattr(self, "offline_mode", True) and hasattr(self, "cache_failed_corr_alpha_pnl"):
-                    try:
-                        self.cache_failed_corr_alpha_pnl(
-                            aid,
-                            region=_p315_r_reg,
-                            delay=_p315_r_dly,
-                            fail_kind="SELF_CORRELATION" if "SELF" in err_txt else "PROD_CORRELATION",
-                            expression=expr,
-                        )
-                    except Exception as _pnl_cache_exc:
-                        logger.debug("Failed caching failed corr alpha PnL for %s: %s", aid, _pnl_cache_exc)
                 new_status = "FAILED_CORR" if is_corr else "FAILED_CHECKS"
                 _err_low = str(res.get("error") or status_val or "").lower()
                 _err_no_metric_limit = re.sub(r"\([^)]*\b(?:value|limit)\s*=[^)]*\)", "", _err_low)
@@ -3252,6 +3258,19 @@ class BrainSubmitAPIMixin:
                 _quota_or_bio = any(k in _err_no_metric_limit for k in _quota_tokens) or bool(
                     re.search(r"(?:http[_\s]*429|\b429\b)", _err_no_metric_limit)
                 )
+                if is_corr and (not _quota_or_bio) and skel:
+                    failed_corr_skels[skel] = max(safe_float(failed_corr_skels.get(skel), 0.0), sh_val)
+                if is_corr and (not _quota_or_bio) and not getattr(self, "offline_mode", True) and hasattr(self, "cache_failed_corr_alpha_pnl"):
+                    try:
+                        self.cache_failed_corr_alpha_pnl(
+                            aid,
+                            region=_p315_r_reg,
+                            delay=_p315_r_dly,
+                            fail_kind="SELF_CORRELATION" if "SELF" in err_txt else "PROD_CORRELATION",
+                            expression=expr,
+                        )
+                    except Exception as _pnl_cache_exc:
+                        logger.debug("Failed caching failed corr alpha PnL for %s: %s", aid, _pnl_cache_exc)
                 try:
                     _is_per_alpha_transient = any(
                         k in _err_low
@@ -3299,7 +3318,7 @@ class BrainSubmitAPIMixin:
                 "attempted": _p171_attempts,
                 "submitted": submitted_count,
                 "remaining": remaining,
-                "already_today": _p173_already_today,
+                "already_today": int(_p593_sub_bd.get("regular", _p173_already_today)),
                 "power_pool_pure_today": int(_p593_sub_bd.get("power_pool_pure", 0)),
                 "superalpha_today": int(_p593_sub_bd.get("superalpha", 0)),
                 "total_submitted_today": int(_p593_sub_bd.get("total", 0)),
@@ -3313,7 +3332,7 @@ class BrainSubmitAPIMixin:
                     "attempted": _p171_attempts,
                     "submitted": submitted_count,
                     "remaining": remaining,
-                    "already_today": _p173_already_today,
+                    "already_today": int(_p593_sub_bd.get("regular", _p173_already_today)),
                     "power_pool_pure_today": int(_p593_sub_bd.get("power_pool_pure", 0)),
                     "superalpha_today": int(_p593_sub_bd.get("superalpha", 0)),
                     "total_submitted_today": int(_p593_sub_bd.get("total", 0)),

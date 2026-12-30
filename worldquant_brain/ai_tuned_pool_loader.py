@@ -680,7 +680,9 @@ def load_ai_tuned_pool_batch(
                                     try:
                                         from worldquant_brain.underutilized_free_track import _load_empirical_dead_datasets as _load_emp_dead
                                         for _ed_item in (_load_emp_dead(db_p) or ()):
-                                            if isinstance(_ed_item, tuple) and len(_ed_item) == 2:
+                                            if isinstance(_ed_item, tuple) and len(_ed_item) >= 3:
+                                                _t_qdatasets.add((str(_ed_item[0]).strip().upper(), str(_ed_item[2]).strip().lower()))
+                                            elif isinstance(_ed_item, tuple) and len(_ed_item) == 2:
                                                 _t_qdatasets.add((str(_ed_item[0]).strip().upper(), str(_ed_item[1]).strip().lower()))
                                             elif isinstance(_ed_item, str) and _ed_item.strip():
                                                 _t_qdatasets.add(("ALL", _ed_item.strip().lower()))

@@ -86,9 +86,8 @@ def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
             else:
                 return False
 
-        ok_ts = float(getattr(client, "_multi_sim_last_auth_ok_ts", 0.0) or 0.0)
         if getattr(client, "is_authenticated", False):
-            if not force_refresh or (ok_ts > 0.0 and (now - ok_ts) < _AUTH_REFRESH_REUSE_SEC):
+            if not force_refresh:
                 return True
 
         if force_refresh:
@@ -114,6 +113,7 @@ def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
                 client.authenticated = True
                 now_alive = time.monotonic()
                 _LAST_AUTH_FAIL_TS = 0.0
+                _LAST_AUTH_FAIL_WALL_TS = 0.0
                 try:
                     setattr(client, "_multi_sim_last_auth_fail_ts", 0.0)
                     setattr(client, "_multi_sim_last_auth_ok_ts", now_alive)
@@ -1479,6 +1479,9 @@ def simulate_multi_alpha(
                     status = str(parent_data.get("status") or "").upper()
                     if status in ("COMPLETE", "COMPLETED", "WARNING", "ERROR", "FAIL", "FAILED"):
                         break
+            elif p_code in (401, 403, 404):
+                parent_data = {"status": "ERROR", "error": f"POLL_HTTP_{p_code}"}
+                break
             _now_m = time.monotonic()
             if _now_m >= deadline:
                 _cur_p_raw = parent_data.get("progress") if isinstance(parent_data, Mapping) else None

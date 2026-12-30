@@ -1662,7 +1662,7 @@ def extract_alpha_surrogate_features(
     feats["op_per_field"] = round(float(tot_ops) / float(max(1, field_count)), 4)
     feats["depth_per_op"] = round(float(feats["ast_depth"]) / float(max(1, tot_ops)), 4)
     for op in _SURROGATE_OPS:
-        feats[f"op_{op}"] = float(low.count(f"{op}("))
+        feats[f"op_{op}"] = float(op_counts.get(op, 0))
     for r_code in _SURROGATE_REGIONS:
         feats[f"reg_{r_code}"] = float(1.0 if reg_u == r_code else 0.0)
     return feats
@@ -2701,7 +2701,7 @@ def train_brain_surrogate_models(
         corr_cols = list(corr_lowdim_cols)
         _deploy_corr_clf = corr_clf
         _deploy_corr_calibrator = corr_calibrator
-        _deploy_corr_sw: np.ndarray | None = sw_c if corr_estimator_kind in ("xgb_prior_shift", "xgb_lr_smooth_eb", "xgb_raw") else None
+        _deploy_corr_sw: np.ndarray | None = sw_c if corr_estimator_kind in ("xgb_prior_shift", "xgb_lr_smooth_eb", "xgb_raw", "xgb_lr_blend_raw") else None
         corr_rate_stats = dict(_tr_rate_stats)
         if len(Xc_va) >= 20 and len(np.unique(yc_tr)) >= 2 and len(np.unique(yc_va)) >= 2:
             try:
@@ -2713,7 +2713,7 @@ def train_brain_surrogate_models(
                     reg_alpha=corr_reg_alpha,
                     core_pow=corr_core_pow,
                 )
-                if corr_estimator_kind == "xgb_lr_smooth_eb":
+                if corr_estimator_kind in ("xgb_lr_smooth_eb", "xgb_lr_blend_raw"):
                     _full_xgb = _make_corr_xgb_estimator()
                     _full_lr_b = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.02, random_state=42))
                     if _full_xgb is not None:
@@ -2959,22 +2959,49 @@ def train_brain_surrogate_models(
             _prev_tr_n = int(_prev_m.get("corr_train_rows") or 0)
             _imp_ece = (_prev_ece is not None) and (float(corr_ece) <= (_prev_ece - 0.005))
             _imp_brier = (_prev_brier is not None) and (float(corr_brier) <= (_prev_brier - 0.005))
+            _imp_auc_brier = (
+                float(corr_auc) >= (_prev_auc + 0.005)
+                and (_prev_brier is None or float(corr_brier) <= _prev_brier - 0.002)
+            )
             _no_reg_ece = (_prev_ece is None) or (float(corr_ece) <= (_prev_ece + 0.015))
             _no_reg_brier = (_prev_brier is None) or (float(corr_brier) <= (_prev_brier + 0.010))
+            _prev_wr_raw = _prev_m.get("within_region_corr_auc")
+            _prev_wr = float(_prev_wr_raw) if _prev_wr_raw is not None else None
+            _no_reg_wr = (_prev_wr is None) or (corr_within_auc is None) or (float(corr_within_auc) >= _prev_wr - 0.02)
+            _prev_rd_m = (
+                _prev_m.get("corr_region_delay_metrics")
+                if isinstance(_prev_m.get("corr_region_delay_metrics"), dict) and _prev_m.get("corr_region_delay_metrics")
+                else (_prev_m.get("regional_delay_metrics") if isinstance(_prev_m.get("regional_delay_metrics"), dict) else {})
+            )
+            _slice_collapsed = False
+            for _sk, _prev_sm in _prev_rd_m.items():
+                if not isinstance(_prev_sm, dict):
+                    continue
+                _new_sm = corr_rd_metrics.get(_sk) if isinstance(corr_rd_metrics, dict) else None
+                if not isinstance(_new_sm, dict):
+                    continue
+                _sn = int(_new_sm.get("n") or 0)
+                _p_sauc = _prev_sm.get("auc")
+                _n_sauc = _new_sm.get("auc")
+                if _sn >= 15 and _p_sauc is not None and _n_sauc is not None and float(_p_sauc) >= 0.55 and float(_n_sauc) < 0.45:
+                    _slice_collapsed = True
+                    break
             _fresh_non_regress = (
                 corr_train_n > _prev_tr_n
                 and float(corr_auc) >= _prev_auc - 0.02
                 and _no_reg_ece
                 and _no_reg_brier
+                and _no_reg_wr
+                and (not _slice_collapsed)
             )
-            _prev_wr_raw = _prev_m.get("within_region_corr_auc")
-            _prev_wr = float(_prev_wr_raw) if _prev_wr_raw is not None else None
             _v5_upgrade = (
                 _prev_est in ("", "xgb_prior_shift", "xgb_lr_smooth_eb")
                 and corr_estimator_kind in ("xgb_raw", "xgb_lr_blend_raw")
                 and float(corr_auc) >= _prev_auc - 0.04
                 and float(corr_ece) <= 0.10
                 and (_prev_brier is None or float(corr_brier) <= _prev_brier + 0.015)
+                and _no_reg_wr
+                and (not _slice_collapsed)
                 and (
                     (_prev_ece is None or float(corr_ece) <= _prev_ece - 0.003)
                     or (
@@ -2989,8 +3016,10 @@ def train_brain_surrogate_models(
                 and corr_estimator_kind in ("xgb_raw", "xgb_lr_blend_raw")
                 and float(corr_auc) >= _prev_auc + 0.03
                 and float(corr_ece) <= 0.10
+                and _no_reg_wr
+                and (not _slice_collapsed)
             )
-            if ((_prev_ece is None and _prev_brier is None) and float(corr_auc) >= _prev_auc - 0.01) or _v5_upgrade or _auc_jump_upgrade or _fresh_non_regress or ((_imp_ece or _imp_brier) and _no_reg_ece and _no_reg_brier):
+            if ((_prev_ece is None and _prev_brier is None) and float(corr_auc) >= _prev_auc - 0.01) or _v5_upgrade or _auc_jump_upgrade or _fresh_non_regress or ((_imp_ece or _imp_brier or _imp_auc_brier) and _no_reg_ece and _no_reg_brier and _no_reg_wr and (not _slice_collapsed)):
                 corr_accept = True
             else:
                 corr_accept = False

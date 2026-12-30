@@ -122,8 +122,30 @@ class CrowdedFactorBank:
             return ""
         low = expr.lower()
         if "vector_neut(" in low:
+            if low.startswith("group_neutralize(winsorize(zscore("):
+                if "quantile(" not in low:
+                    return f"quantile({expr}, driver=gaussian, sigma=1.0)"
+                return f"signed_power(zscore({expr}), 1.5)"
+            if low.startswith("winsorize(zscore("):
+                if "group_neutralize(" not in low:
+                    return f"group_neutralize({expr}, subindustry)"
+                if "quantile(" not in low:
+                    return f"quantile({expr}, driver=gaussian, sigma=1.0)"
+                return expr
             if low.startswith("group_neutralize("):
+                if "winsorize(" in low and "zscore(" in low:
+                    return f"quantile({expr}, driver=gaussian, sigma=1.0)" if "quantile(" not in low else expr
+                if "winsorize(" in low:
+                    return f"zscore({expr})"
+                if "zscore(" in low:
+                    return f"winsorize({expr}, std=3.0)"
                 return f"winsorize(zscore({expr}), std=3.0)"
+            if low.startswith("quantile(") or low.startswith("hump("):
+                return f"group_neutralize({expr}, subindustry)" if "group_neutralize(" not in low else expr
+            if low.startswith("winsorize("):
+                return f"zscore({expr})" if "zscore(" not in low else f"group_neutralize({expr}, subindustry)"
+            if low.startswith("zscore("):
+                return f"winsorize({expr}, std=3.0)" if "winsorize(" not in low else f"group_neutralize({expr}, subindustry)"
             return f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
         f_ref = str(factor_expr or "").strip()
         f_low = f_ref.lower()
@@ -135,7 +157,13 @@ class CrowdedFactorBank:
         )
         if _unsafe_ref:
             f_ref = "ts_zscore(returns, 20)"
-        return f"winsorize(zscore(vector_neut({expr}, {f_ref})), std=3.0)"
+        _base_ortho = f"vector_neut({expr}, {f_ref})"
+        _wrap = _base_ortho
+        if not low.startswith("zscore(") and not low.startswith("winsorize(zscore("):
+            _wrap = f"zscore({_wrap})"
+        if not low.startswith("winsorize("):
+            _wrap = f"winsorize({_wrap}, std=3.0)"
+        return _wrap
 
     @property
     def factor_count(self) -> int:

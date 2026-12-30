@@ -194,7 +194,7 @@ try {
     if ($env:QUANT_FORCE_ZERO_MINERS -eq "1") {
         $minerProcs = @()
     } else {
-        $minerProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+        $minerProcs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
     }
     if ($minerProcs.Count -eq 0) {
         $nowUtc = [DateTimeOffset]::UtcNow
@@ -245,7 +245,7 @@ try {
                     if (-not $isDryRun) {
                         Start-ScheduledTask -TaskName "Quant_BrainMiner" -ErrorAction SilentlyContinue
                         Start-Sleep -Seconds 2
-                        $chkBm = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' })
+                        $chkBm = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' })
                         $startedMinerOk = ($chkBm.Count -gt 0)
                     }
                     if ($startedMinerOk) {
@@ -322,11 +322,11 @@ try {
                         Write-Audit "P462_STALE_BRAIN_MINER brain_pending_status.json (age=$([int]$brainStatusAge)s > 1800s, uptime=$([int]$minerUptimeSec)s) -> recycling hung Quant_BrainMiner"
                         $minerProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
                         Start-Sleep -Seconds 2
-                        $remMiners = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' })
+                        $remMiners = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' })
                         if ($remMiners.Count -eq 0) {
                             Start-ScheduledTask -TaskName "Quant_BrainMiner" -ErrorAction SilentlyContinue
                             Start-Sleep -Seconds 2
-                            $newMiners = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' })
+                            $newMiners = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_brain_miner\.py(?:\s|["'']|$)' })
                             Write-Audit "RESTARTED Quant_BrainMiner (P462 stale heartbeat recovery, alive=$($newMiners.Count))"
                             Send-WebhookAlert "[WARN] WATCHDOG_BRAIN_RECYCLE" "Quant_BrainMiner recycled (stale $([int]$brainStatusAge)s > 1800s, alive=$($newMiners.Count))"
                             Set-Content -Path $p462CdFile -Value ([DateTimeOffset]::UtcNow.ToString("o")) -Encoding UTF8 -Force
@@ -347,7 +347,7 @@ if ($isDryRun) { exit 0 }
 # 2. P98 Heartbeat Freshness Monitor (kill stale hung crypto bot BEFORE launch check so same-cycle restart runs)
 $cryptoProcs = @()
 try {
-    $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+    $cryptoProcs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
     $hbCandidates = @(
         (Join-Path $localStateDir "crypto_bot_heartbeat.json"),
         "$dir\data_persistence\crypto_bot_heartbeat.json"
@@ -407,7 +407,7 @@ try {
     $p422HitFlags = @($p422FlagPaths | Where-Object { Test-Path $_ })
     if ($p422HitFlags.Count -gt 0) {
         if ($cryptoProcs.Count -eq 0) {
-            $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+            $cryptoProcs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
         }
         Write-Audit "P422_WATCHDOG_CRYPTO_RESTART_FLAG: recycling headless_crypto_bot.py on restart flag (count=$($cryptoProcs.Count))"
         if ($cryptoProcs.Count -gt 0) {
@@ -415,7 +415,7 @@ try {
             Start-Sleep -Seconds 2
         }
         $p425Tag = "P425_VERIFY_CRYPTO_EXIT_BEFORE_CONSUMING_FLAG"
-        $p422Remaining = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+        $p422Remaining = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
         if ($p422Remaining.Count -eq 0) {
             $cryptoProcs = @()
             foreach ($fp in $p422HitFlags) {
@@ -434,7 +434,7 @@ try {
 # P118_RESPECT_DOTENV_AUTO_SUBMIT: Do not override .env BRAIN_AUTO_SUBMIT_ENABLED
 try {
     if ($cryptoProcs.Count -eq 0) {
-        $cryptoProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+        $cryptoProcs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]headless_crypto_bot\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
     }
     if ($cryptoProcs.Count -eq 0) {
         $chosenProfile = "vol_target_tsmom_4h"
@@ -543,7 +543,7 @@ try {
 try {
     $lineWebhookScript = Join-Path $dir "scripts\line_webhook_server.py"
     if ((-not $isDryRun) -and (Test-Path $lineWebhookScript)) {
-        $lineWebProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]line_webhook_server\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
+        $lineWebProcs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]line_webhook_server\.py(?:\s|["'']|$)' } | Sort-Object CreationDate)
         if ($lineWebProcs.Count -eq 0) {
             $env:PYTHONIOENCODING = "utf-8"
             $env:PYTHONUTF8 = "1"
@@ -565,7 +565,7 @@ try {
 try {
     $lineOpsCli = Join-Path $dir "scripts\line_ops_cli.py"
     if ((-not $isDryRun) -and (Test-Path $lineOpsCli)) {
-        $tunnelProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]line_ops_cli\.py["'']?\s+tunnel(?:\s|["'']|$)' } | Sort-Object CreationDate)
+        $tunnelProcs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction Stop | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match '(?:^|[\s"''\\/])scripts[\\/]line_ops_cli\.py["'']?\s+tunnel(?:\s|["'']|$)' } | Sort-Object CreationDate)
         $needTunnelRestart = $false
         $tunnelHealReason = ""
         if ($tunnelProcs.Count -gt 1) {
@@ -581,7 +581,7 @@ try {
                 $procAgeSec = 999
             }
             if ($procAgeSec -ge 45) {
-                $cfAlive = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -like "cloudflared*" -or $_.Name -like "ssh*") -and $_.CommandLine -match '127\.0\.0\.1:8788' })
+                $cfAlive = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'cloudflared%' OR Name LIKE 'ssh%'" -ErrorAction SilentlyContinue | Where-Object { ($_.Name -like "cloudflared*" -or $_.Name -like "ssh*") -and $_.CommandLine -match '127\.0\.0\.1:8788' })
                 $healthRaw = ""
                 try {
                     $healthRaw = (& curl.exe -s --noproxy "*" --max-time 4 "http://127.0.0.1:8789/health" 2>$null) -join ""
@@ -605,7 +605,7 @@ try {
                 $tunnelProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
                 Start-Sleep -Milliseconds 600
             }
-            $orphanCf = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -like "cloudflared*" -or $_.Name -like "ssh*") -and $_.CommandLine -match '127\.0\.0\.1:8788' })
+            $orphanCf = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'cloudflared%' OR Name LIKE 'ssh%'" -ErrorAction SilentlyContinue | Where-Object { ($_.Name -like "cloudflared*" -or $_.Name -like "ssh*") -and $_.CommandLine -match '127\.0\.0\.1:8788' })
             $orphanCf | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
             $env:PYTHONIOENCODING = "utf-8"
             $env:PYTHONUTF8 = "1"
@@ -645,7 +645,7 @@ if (-not $isDryRun) {
     $quantOpsCli = Join-Path $dir "scripts\quant_ops_cli.py"
     if ((Test-Path $quantOpsCli) -and ((-not (Test-Path $fbStatePath)) -or (((Get-Date) - (Get-Item $fbStatePath).LastWriteTime).TotalMinutes -ge 60))) {
         try {
-            $fbProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match 'quant_ops_cli\.py.*feedback-loop' })
+            $fbProcs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "python*" -and $_.CommandLine -match 'quant_ops_cli\.py.*feedback-loop' })
             $fbCdFile = Join-Path $localStateDir "feedback_loop_trigger_cooldown.txt"
             $fbCdOk = $true
             if (Test-Path $fbCdFile) {
@@ -670,7 +670,7 @@ if (-not $isDryRun) {
     try {
         $authLock = Join-Path $localStateDir "brain_auth_state.json.lock"
         if ((Test-Path $authLock) -and (((Get-Date) - (Get-Item $authLock).LastWriteTime).TotalMinutes -gt 30)) {
-            $minerLiveForLock = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^python' -and $_.CommandLine -match 'headless_brain_miner\.py' })
+            $minerLiveForLock = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^python' -and $_.CommandLine -match 'headless_brain_miner\.py' })
             if ($minerLiveForLock.Count -eq 0) {
                 try {
                     $lfs = New-Object System.IO.FileStream($authLock, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None, 4096, [System.IO.FileOptions]::DeleteOnClose)
@@ -686,7 +686,7 @@ if (-not $isDryRun) {
         }
         $chaoBiName = ([char]0x7092) + ([char]0x5e63)
         $hbLocks = @("$dir\data_persistence\crypto_bot_heartbeat.lock", "C:\quant\$chaoBiName\data_persistence\crypto_bot_heartbeat.lock", (Join-Path $localStateDir "crypto_bot_heartbeat.lock"))
-        $cryptoLiveForLock = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^python' -and $_.CommandLine -match 'headless_crypto_bot\.py' })
+        $cryptoLiveForLock = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^python' -and $_.CommandLine -match 'headless_crypto_bot\.py' })
         foreach ($hl in $hbLocks) {
             if (-not (Test-Path $hl)) { continue }
             $lockPid = 0

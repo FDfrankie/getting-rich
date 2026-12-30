@@ -2471,7 +2471,11 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                                 except Exception as _fo_exc:
                                                     _logger.debug("CROSS_IOC pre-cancel fetch_order skipped for %s: %s", self.symbol, _fo_exc)
                                             _ioc_qty = max(0.0, _orig_amt - _filled_pre)
-                                            _min_ioc_q = float(getattr(getattr(self, "instrument_spec", None), "min_qty", 0.0) or 0.0)
+                                            _spec_obj = getattr(self, "instrument_spec", None)
+                                            _spec_min_q = getattr(_spec_obj, "min_quantity", None)
+                                            if _spec_min_q is None:
+                                                _spec_min_q = getattr(_spec_obj, "min_qty", 0.0)
+                                            _min_ioc_q = float(_spec_min_q or 0.0)
                                             _ioc_side = str(pend.get("side") or "").upper()
                                             _ioc_px = float(_rep_dec.get("ioc_price") or (_ra if _ioc_side == "BUY" else _rb))
                                             if _filled_pre > 0.0 and _ioc_qty <= max(1e-12, _min_ioc_q):
@@ -2486,8 +2490,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                                             if _ioc_qty > 0.0 and _ioc_side in ("BUY", "SELL") and _ioc_px > 0.0:
                                                 _cancel_ok = False
                                                 try:
-                                                    adapter.cancel_order(ex_oid or cid, self.symbol)
-                                                    _cancel_ok = True
+                                                    _c_res = adapter.cancel_order(ex_oid or cid, self.symbol)
+                                                    _cancel_ok = bool(_c_res.get("success", True)) if isinstance(_c_res, dict) else (_c_res is not False)
                                                 except Exception as _ioc_c_exc:
                                                     _logger.debug("CROSS_IOC cancel failed for %s: %s", self.symbol, _ioc_c_exc)
                                                 _fo2_obj: dict[str, Any] = {}
@@ -2846,7 +2850,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 self._post_exit_cooldown = max(0, int(cfg.emergency_exit_cooldown_bars))
             return dec
         if act == "SOFT_UNWIND":
-            _su_tf = str(getattr(self, "timeframe", "4h") or "4h").lower()
+            _su_tf = str(getattr(self, "exec_timeframe", None) or getattr(self, "timeframe", "4h") or "4h").lower()
             _su_bar_sec = 14400.0 if _su_tf == "4h" else (86400.0 if _su_tf == "1d" else 3600.0)
             _su_now_t = time.time()
             _su_last_t = float(getattr(self, "_last_soft_unwind_ts", 0.0) or 0.0)

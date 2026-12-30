@@ -113,12 +113,45 @@ def run_whitespace_discovery(
         import logging as _ws_lg
         _ws_lg.getLogger(__name__).debug("whitespace_discovery cooldown load skipped: %s", _crd_exc)
     cov_info = compute_vault_coverage(vault_json)
+    _osm_gaps: dict[tuple[str, int], int] = {}
+    try:
+        _osm_p = Path(__file__).resolve().parents[1] / "data_persistence" / "osmosis_allocation_plan.json"
+        if _osm_p.is_file():
+            _osm_raw = json.loads(_osm_p.read_text(encoding="utf-8-sig"))
+            _osm_scopes = _osm_raw.get("scopes") if isinstance(_osm_raw, Mapping) else None
+            if isinstance(_osm_scopes, Mapping):
+                for _osk, _osv in _osm_scopes.items():
+                    if isinstance(_osv, Mapping) and int(_osv.get("gap_ic_clean") or 0) > 0:
+                        _oparts = str(_osk).upper().split("_D")
+                        if len(_oparts) == 2 and _oparts[1].isdigit():
+                            _osm_gaps[(_oparts[0].strip(), int(_oparts[1]))] = int(_osv.get("gap_ic_clean") or 0)
+    except Exception as _osm_exc:
+        import logging as _ws_osm_lg
+        _ws_osm_lg.getLogger(__name__).debug("whitespace_discovery osmosis gap load skipped: %s", _osm_exc)
     deficit_map = {
         (d["region"], int(d["delay"])): d
         for d in cov_info["deficits"]
         if not (_skip_amr and str(d["region"]).upper() == "AMR")
-        and (str(d["region"]).upper(), int(d["delay"])) not in _cooled_rd
+        and ((str(d["region"]).upper(), int(d["delay"])) not in _cooled_rd or (str(d["region"]).upper(), int(d["delay"])) in _osm_gaps)
     }
+    for (_or, _od), _ogap in _osm_gaps.items():
+        if _skip_amr and _or == "AMR":
+            continue
+        if (_or, _od) not in deficit_map:
+            _osm_entry = {
+                "region": _or,
+                "delay": _od,
+                "current_count": int((cov_info.get("coverage") or {}).get(f"{_or}_D{_od}", 0)),
+                "deficit_score": round(
+                    (1.8 + 0.25 * max(1.0, 10.0 - float(_ogap)))
+                    if 1 <= int(_ogap) <= 4
+                    else (1.8 + 0.10 * max(1.0, 10.0 - float(_ogap))),
+                    4,
+                ),
+                "pyramid_multiplier": 1.8,
+            }
+            deficit_map[(_or, _od)] = _osm_entry
+            cov_info["deficits"].insert(0, _osm_entry)
     if not deficit_map:
         return {"ok": True, "coverage": cov_info, "scanned": 0, "survivors": 0, "enqueued": 0, "by_target": {}}
 
@@ -227,7 +260,7 @@ def run_whitespace_discovery(
                             if "CONCENTRATED_WEIGHT" in rsn_u and "winsorize(" not in e_clean:
                                 e_clean = f"winsorize({e_clean}, std=2.5)"
                             elif "HIGH_TURNOVER" in rsn_u and (not contains_turnover_wrapper(e_clean)):
-                                e_clean = f"ts_target_tvr_decay({e_clean}, lambda_min=0, lambda_max=1, target_tvr=0.18)"
+                                e_clean = f"ts_decay_linear({e_clean}, 6)"
                             elif "SUB_UNIVERSE" in rsn_u and "group_neutralize(" not in e_clean:
                                 e_clean = f"group_neutralize({e_clean}, subindustry)"
                         def_univ_r, _ = REGION_UNIVERSE_DEFAULTS.get(reg_r, ("TOP500", "OFF"))
@@ -429,6 +462,7 @@ def run_whitespace_discovery(
                 "neutralization": sett["neutralization"],
                 "decay": sett["decay"],
                 "truncation": sett["truncation"],
+                "maxTrade": sett.get("maxTrade", "OFF"),
                 "ev_per_sec": ev_ps,
                 "pass_prob": round(pass_p, 4),
                 "corr_risk_prob": round(corr_p, 4),
