@@ -394,7 +394,8 @@ def _load_4h_and_funding_panel(
             cands = sorted(market_cache_dir.glob(f"{sym}_4h.csv"))
         if not cands:
             continue
-        df = pd.read_csv(cands[0])
+        from crypto_trading.market_data_store import load_ohlcv_cached as _mds_load_cached
+        df = _mds_load_cached(cands[0], ttl_sec=30.0).copy()
         if df.empty or "OpenTime" not in df.columns:
             continue
         df["OpenTime"] = pd.to_numeric(df["OpenTime"], errors="coerce").astype("int64")

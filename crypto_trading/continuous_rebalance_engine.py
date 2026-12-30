@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+
+from crypto_trading.execution_core import RebalanceDecision as _CoreRebalanceDecision
 from typing import Any, Callable
 
 import numpy as np
@@ -113,6 +115,16 @@ def compute_rebalance_order(
         delta_w = tgt_soft - cur_w
         notional = abs(delta_w) * eq
         if notional >= cfg.min_rebalance_notional_usdt or tgt_soft == 0.0:
+            _su_side = "SELL" if cur_w > 0.0 else "BUY"
+            _su_qty = round(notional / px, 8) if px > 0.0 else 0.0
+            _CoreRebalanceDecision(
+                action="SOFT_UNWIND",
+                side=_su_side,
+                qty=float(_su_qty),
+                reason=f"SOFT_MAKER_UNWIND({raw_unrl:.4f}>={soft_stop_pct:.4f})",
+                target_notional=float(tgt_soft * eq),
+                current_notional=float(cur_w * eq),
+            )
             return {
                 "action": "SOFT_UNWIND",
                 "order_type": "LIMIT_MAKER",
@@ -120,7 +132,7 @@ def compute_rebalance_order(
                 "target_weight": round(tgt_soft, 6),
                 "delta_weight": round(delta_w, 6),
                 "notional_usdt": round(notional, 4),
-                "qty": round(notional / px, 8) if px > 0.0 else 0.0,
+                "qty": _su_qty,
                 "soft_stop_pct": round(soft_stop_pct, 4),
                 "emergency_stop_pct": round(emg_stop_pct, 4),
                 "reason": f"SOFT_MAKER_UNWIND({raw_unrl:.4f}>={soft_stop_pct:.4f})",

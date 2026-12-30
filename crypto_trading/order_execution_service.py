@@ -29,6 +29,18 @@ class OrderIntent:
     time_in_force: str | None = None
     is_ioc: bool = False
 
+    def to_core_intent(self) -> Any:
+        from crypto_trading.execution_core import OrderIntent as _CoreOrderIntent
+        return _CoreOrderIntent(
+            symbol=self.symbol,
+            side=self.side,
+            qty=float(self.quantity),
+            price=float(self.price) if self.price is not None else None,
+            reduce_only=bool(self.reduce_only),
+            post_only=bool(self.post_only) if self.post_only is not None else (not self.is_ioc),
+            tag=self.client_tag,
+        )
+
 
 class OrderExecutionService:
     """Single choke point for all order submissions (Bot, UI manual, Partial Reduce, Flatten)."""

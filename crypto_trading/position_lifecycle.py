@@ -18,6 +18,16 @@ class PositionLifecycleMixin:
         return {"1m": 20, "3m": 15, "5m": 10, "15m": 6, "1h": 4, "4h": 2}.get(tf, 10)
 
     def _reset_flat_state(self) -> None:
+        from crypto_trading.execution_core import OrderState as _CoreOrderState
+        self._last_flat_order_state = _CoreOrderState(
+            order_id="",
+            symbol=str(getattr(self, "symbol", "") or ""),
+            side="BUY",
+            target_qty=0.0,
+            filled_qty=0.0,
+            remaining_qty=0.0,
+            status="CANCELLED",
+        )
         """Reset all position-scoped fields cleanly when position reaches FLAT."""
         if float(getattr(self, "entry_price", 0.0) or 0.0) > 0.0:
             self._last_known_entry_price = float(self.entry_price)

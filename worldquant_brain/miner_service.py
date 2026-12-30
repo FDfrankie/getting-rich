@@ -30,6 +30,7 @@ import time
 from quant_core.db import managed_connection
 from quant_core.multiple_testing import stepwise_cauchy_fwer
 from quant_core.settings import get_bool_env, get_float_env, get_int_env, is_auto_submit_enabled
+from worldquant_brain.dispatch_scheduler import compute_scope_dispatch_weights as _ds_compute_weights, extract_osmosis_gaps as _ds_extract_osmosis_gaps
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path

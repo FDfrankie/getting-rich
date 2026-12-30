@@ -364,9 +364,11 @@ def _resolve_installer_root_flag(target_path: Path) -> str:
         return "--root"
     has_root = bool(re.search(r"['\"]--root['\"]", src))
     has_repo_root = bool(re.search(r"['\"]--repo-root['\"]", src))
-    if has_repo_root and not has_root:
+    if has_root:
+        return "--root"
+    if has_repo_root:
         return "--repo-root"
-    return "--root"
+    return ""
 
 
 def _registry_head_patch_num(proj_root: Path) -> int:
@@ -381,6 +383,37 @@ def _registry_head_patch_num(proj_root: Path) -> int:
     return int(m_head.group(1)) if m_head else 0
 
 
+def _is_patch_already_applied(proj_root: Path, patch_num: int, head_num: int) -> bool:
+    if head_num <= 0 or patch_num >= head_num:
+        return False
+    log_path = proj_root / "data_persistence" / "line_applied_patches.json"
+    if log_path.exists():
+        log_data = _load_json(log_path, {})
+        applied_map = log_data.get("applied") if isinstance(log_data, dict) else None
+        if isinstance(applied_map, dict):
+            pat = re.compile(rf"^install_(?:[a-z_]+_)?p{patch_num}(?:_|$)", re.IGNORECASE)
+            for k_name, rec_val in applied_map.items():
+                if isinstance(rec_val, dict) and rec_val.get("ok") and pat.search(str(k_name)):
+                    return True
+    reg_path = proj_root / "PATCH_REGISTRY.json"
+    reg = _load_json(reg_path, {}) if reg_path.exists() else {}
+    if not isinstance(reg, dict):
+        return True
+    reconciled = reg.get("host_applied_patches_reconciled")
+    if not isinstance(reconciled, list) or not reconciled:
+        return True
+    rec_nums: set[int] = set()
+    for item in reconciled:
+        m_item = re.match(r"^P(\d+)$", str(item or "").strip(), re.IGNORECASE)
+        if m_item:
+            rec_nums.add(int(m_item.group(1)))
+    if not rec_nums:
+        return True
+    if patch_num in rec_nums:
+        return True
+    return patch_num < min(rec_nums)
+
+
 def run_whitelisted_installer(
     proj_root: Path,
     target_path: Path,
@@ -391,7 +424,7 @@ def run_whitelisted_installer(
     if m_obsolete:
         patch_num = int(m_obsolete.group(1))
         head_num = _registry_head_patch_num(proj_root)
-        if head_num > 0 and patch_num < head_num:
+        if _is_patch_already_applied(proj_root, patch_num, head_num):
             deleted_obsolete = False
             try:
                 if target_path.exists():
@@ -412,13 +445,21 @@ def run_whitelisted_installer(
             }
 
     primary_flag = _resolve_installer_root_flag(target_path)
-    alt_flag = "--repo-root" if primary_flag == "--root" else "--root"
-    candidate_cmds = [
-        [sys.executable, str(target_path), primary_flag, str(proj_root)],
-        [sys.executable, str(target_path), alt_flag, str(proj_root)],
-        [sys.executable, str(target_path), str(proj_root)],
-        [sys.executable, str(target_path)],
-    ]
+    if primary_flag:
+        alt_flag = "--repo-root" if primary_flag == "--root" else "--root"
+        candidate_cmds = [
+            [sys.executable, str(target_path), primary_flag, str(proj_root)],
+            [sys.executable, str(target_path), alt_flag, str(proj_root)],
+            [sys.executable, str(target_path), str(proj_root)],
+            [sys.executable, str(target_path)],
+        ]
+    else:
+        candidate_cmds = [
+            [sys.executable, str(target_path), str(proj_root)],
+            [sys.executable, str(target_path)],
+            [sys.executable, str(target_path), "--root", str(proj_root)],
+            [sys.executable, str(target_path), "--repo-root", str(proj_root)],
+        ]
     proc = None
     ok = False
     stdout_s = ""
@@ -439,7 +480,8 @@ def run_whitelisted_installer(
             stderr_s = (proc.stderr or "").strip()[-500:]
             if ok or idx == len(candidate_cmds) - 1:
                 break
-            if "unrecognized arguments:" not in stderr_s:
+            stderr_l = stderr_s.lower()
+            if not any(tok in stderr_l for tok in ("unrecognized arguments:", "no such option:", "unknown option")):
                 break
     except subprocess.TimeoutExpired:
         return {"ok": False, "name": target_path.name, "error": f"執行逾時（>{timeout_sec}s）"}

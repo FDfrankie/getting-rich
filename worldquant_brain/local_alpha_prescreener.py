@@ -1286,12 +1286,42 @@ def apply_causal_prior_shift(
 
 
 def _predict_corr_estimator_proba(model_obj: Any, X: np.ndarray) -> np.ndarray:
+    if isinstance(model_obj, dict) and model_obj.get("xgb") is not None and model_obj.get("lgb") is not None and model_obj.get("lr") is not None:
+        w_xgb = float(model_obj.get("w_xgb", 0.35))
+        w_lgb = float(model_obj.get("w_lgb", 0.35))
+        w_lr = max(0.0, 1.0 - w_xgb - w_lgb)
+        p_x = np.asarray(model_obj["xgb"].predict_proba(X)[:, 1], dtype=np.float64)
+        p_g = np.asarray(model_obj["lgb"].predict_proba(X)[:, 1], dtype=np.float64)
+        p_l = np.asarray(model_obj["lr"].predict_proba(X)[:, 1], dtype=np.float64)
+        return w_xgb * p_x + w_lgb * p_g + w_lr * p_l
     if isinstance(model_obj, dict) and model_obj.get("xgb") is not None and model_obj.get("lr") is not None:
         w_xgb = float(model_obj.get("w_xgb", 0.5))
         p_x = np.asarray(model_obj["xgb"].predict_proba(X)[:, 1], dtype=np.float64)
         p_l = np.asarray(model_obj["lr"].predict_proba(X)[:, 1], dtype=np.float64)
         return w_xgb * p_x + (1.0 - w_xgb) * p_l
     return np.asarray(model_obj.predict_proba(X)[:, 1], dtype=np.float64)
+
+
+def _make_corr_lgb_estimator() -> Any | None:
+    try:
+        from lightgbm import LGBMClassifier
+        return LGBMClassifier(
+            n_estimators=140,
+            num_leaves=15,
+            max_depth=4,
+            learning_rate=0.04,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            reg_lambda=5.0,
+            reg_alpha=1.0,
+            min_child_samples=15,
+            random_state=42,
+            n_jobs=2,
+            verbose=-1,
+        )
+    except Exception as _lgb_exc:
+        _logger.debug("LGBMClassifier unavailable for CorrModel v6: %s", _lgb_exc)
+        return None
 
 
 def _make_corr_xgb_estimator() -> Any | None:
@@ -1607,6 +1637,8 @@ def extract_alpha_surrogate_features(
     region: str = "USA",
     dataset_id: str = "unknown",
     delay: int = 1,
+    *,
+    include_ek_ast: bool = True,
 ) -> dict[str, float]:
     import hashlib as _hlib
     low = str(expression or "").lower()
@@ -1665,6 +1697,11 @@ def extract_alpha_surrogate_features(
         feats[f"op_{op}"] = float(op_counts.get(op, 0))
     for r_code in _SURROGATE_REGIONS:
         feats[f"reg_{r_code}"] = float(1.0 if reg_u == r_code else 0.0)
+    if include_ek_ast:
+        from worldquant_brain.surrogate.features import extract_ast_corr_features as _ek_ast_feats
+        _ek_fm = _ek_ast_feats(expression)
+        for _ek_k, _ek_v in _ek_fm.items():
+            feats[f"ek_{_ek_k}"] = float(_ek_v)
     return feats
 
 
@@ -1672,7 +1709,12 @@ def _compute_brier_and_ece(y_true: np.ndarray, probs: np.ndarray | None, n_bins:
     if probs is None or len(y_true) == 0 or len(probs) != len(y_true):
         return 0.0, 0.0
     yt = np.asarray(y_true, dtype=np.float64)
-    pr = np.clip(np.asarray(probs, dtype=np.float64), 0.0, 1.0)
+    pr = np.asarray(probs, dtype=np.float64)
+    finite_m = np.isfinite(yt) & np.isfinite(pr)
+    if not np.any(finite_m):
+        return 0.0, 0.0
+    yt = yt[finite_m]
+    pr = np.clip(pr[finite_m], 0.0, 1.0)
     brier = float(np.mean((pr - yt) ** 2))
     edges = np.linspace(0.0, 1.0, max(2, int(n_bins)) + 1)
     ece = 0.0
@@ -1722,24 +1764,36 @@ def apply_region_delay_reliability_shrinkage(
     *,
     default_prior: float = 0.25,
 ) -> tuple[float, float]:
-    rp = max(0.0, min(1.0, float(raw_prob)))
+    def _finite_prob(val: Any, fallback: float) -> float:
+        if val is None or isinstance(val, bool):
+            return fallback
+        try:
+            fv = float(val)
+        except (TypeError, ValueError):
+            return fallback
+        return fv if math.isfinite(fv) else fallback
+
+    prior_f = max(0.01, min(0.99, _finite_prob(default_prior, 0.25)))
+    rp = max(0.0, min(1.0, _finite_prob(raw_prob, prior_f)))
     if not isinstance(rd_metric, Mapping):
         return (rp, 1.0)
-    n_val = int(rd_metric.get("n") or 0)
+    base_rate = max(0.01, min(0.99, _finite_prob(rd_metric.get("pos_rate"), prior_f)))
+    try:
+        n_val = max(0, int(rd_metric.get("n") or 0))
+    except (TypeError, ValueError):
+        n_val = 0
     auc_raw = rd_metric.get("auc")
     if auc_raw is None or isinstance(auc_raw, bool):
-        return (float(rd_metric.get("pos_rate", default_prior) or default_prior), 0.0)
+        return (base_rate, 0.0)
     try:
         auc_v = float(auc_raw)
     except (TypeError, ValueError):
-        return (float(rd_metric.get("pos_rate", default_prior) or default_prior), 0.0)
+        return (base_rate, 0.0)
     if not math.isfinite(auc_v):
-        return (float(rd_metric.get("pos_rate", default_prior) or default_prior), 0.0)
+        return (base_rate, 0.0)
     n_w = min(1.0, max(0.0, float(n_val) / 40.0))
     auc_w = 0.0 if auc_v <= 0.50 else min(1.0, (auc_v - 0.50) / 0.08)
     rel_w = round(n_w * auc_w, 4)
-    base_rate = float(rd_metric.get("pos_rate") if rd_metric.get("pos_rate") is not None else default_prior)
-    base_rate = max(0.01, min(0.99, base_rate))
     shrunk = (rel_w * rp) + ((1.0 - rel_w) * base_rate)
     return (max(0.0, min(1.0, shrunk)), rel_w)
 
@@ -1840,9 +1894,19 @@ def _calibrate_corr_threshold(
             "val_corr_recall": 0.0,
             "val_pass_fp_rate": 0.0,
         }
-    probs = np.asarray(corr_probs_val, dtype=np.float64)
-    y_p = np.asarray(y_pass_val, dtype=np.int32)
-    y_c = np.asarray(y_corr_val, dtype=np.int32)
+    probs_all = np.asarray(corr_probs_val, dtype=np.float64)
+    y_p_all = np.asarray(y_pass_val, dtype=np.int32)
+    y_c_all = np.asarray(y_corr_val, dtype=np.int32)
+    finite_mask = np.isfinite(probs_all)
+    if not np.any(finite_mask):
+        return {
+            "recommended_corr_threshold": round(float(max_thr), 4),
+            "val_corr_recall": 0.0,
+            "val_pass_fp_rate": 0.0,
+        }
+    probs = probs_all[finite_mask]
+    y_p = y_p_all[finite_mask]
+    y_c = y_c_all[finite_mask]
     q_grid = [float(np.quantile(probs, q)) for q in (0.35, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.93, 0.95, 0.97, 0.99)]
     emp_grid = [float(v) for v in np.unique(np.round(probs[np.isfinite(probs)], 6))]
     if len(emp_grid) > 512:
@@ -1880,8 +1944,13 @@ def resolve_effective_corr_threshold(
     configured_max: float,
     surrogate_result: Mapping[str, Any] | None,
 ) -> float:
-    cfg = float(configured_max or 0.0)
-    if cfg <= 0.0:
+    if configured_max is None or isinstance(configured_max, bool):
+        return 0.0
+    try:
+        cfg = float(configured_max)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(cfg) or cfg <= 0.0:
         return 0.0
     if isinstance(surrogate_result, Mapping):
         if surrogate_result.get("corr_gate_trusted") is False:
@@ -1948,7 +2017,7 @@ def train_brain_surrogate_models(
     for expr, reg, ds, dly, outc, rsn, _ts in rows:
         reg_u = str(reg or "USA").strip().upper() or "USA"
         _dly_clean = int(dly) if dly is not None else 1
-        feat_rows.append(extract_alpha_surrogate_features(expr, reg_u, str(ds), _dly_clean))
+        feat_rows.append(extract_alpha_surrogate_features(expr, reg_u, str(ds), _dly_clean, include_ek_ast=False))
         reg_list.append(reg_u)
         y_pass_list.append(1 if outc in ("PASSED", "SUBMITTED", "ACCEPTED", "NEAR_MISS") else 0)
         rsn_u = str(rsn or "").upper()
@@ -2072,6 +2141,10 @@ def train_brain_surrogate_models(
         "rdd_corr_rate_tr", "rdd_7d_corr_rate_tr", "rdd_30d_corr_rate_tr",
         "skel_corr_rate_tr", "skel_cnt_log1p", "non_pv_density",
         "core_sig_corr_rate_tr", "core_sig_cnt_log1p", "rd_7d_corr_rate_tr", "has_outer_ortho_ast",
+        "ek_ast_op_total", "ek_ast_field_count", "ek_ast_non_pv_ratio", "ek_ast_ts_op_ratio",
+        "ek_ast_group_op_ratio", "ek_ast_has_vector_neut", "ek_ast_has_ts_corr",
+        "ek_ast_has_ts_decay", "ek_ast_has_winsorize", "ek_ast_has_quantile",
+        "ek_ast_max_window_log", "ek_ast_has_semicolon",
     ]
     corr_rd_metrics: dict[str, dict[str, Any]] = {}
     corr_estimator_kind = "logistic_calibrated"
@@ -2123,6 +2196,10 @@ def train_brain_surrogate_models(
                 purge_gap = c_cut - c_tr_end
 
         chk_feat_dicts = [feat_rows[i] for i, m in enumerate(checked_arr) if m]
+        from worldquant_brain.surrogate.features import extract_ast_corr_features as _ek_ast_feats_chk
+        for _cf_d, _cx_r in zip(chk_feat_dicts, X_chk_raw):
+            for _ek_k, _ek_v in _ek_ast_feats_chk(str(_cx_r[0] or "")).items():
+                _cf_d[f"ek_{_ek_k}"] = float(_ek_v)
         chk_tok_sets = [tok_sets[i] for i, m in enumerate(checked_arr) if m]
         chk_skels = [_sk_hash(r[0]) for r in X_chk_raw]
         chk_core_sigs = [_surrogate_core_signature(r[0]) for r in X_chk_raw]
@@ -2240,6 +2317,18 @@ def train_brain_surrogate_models(
                     ta_mean, ta_max, float(math.log1p(ta_max_cnt)),
                     _rdd_r, _rdd_7, _rdd_30, _sk_r, _sk_cnt, chk_npv_dens[idx_c],
                     _cs_r, _cs_cnt, _rd_7, chk_outer_ortho[idx_c],
+                    float(fm_c.get("ek_ast_op_total", 0.0)),
+                    float(fm_c.get("ek_ast_field_count", 0.0)),
+                    float(fm_c.get("ek_ast_non_pv_ratio", 0.0)),
+                    float(fm_c.get("ek_ast_ts_op_ratio", 0.0)),
+                    float(fm_c.get("ek_ast_group_op_ratio", 0.0)),
+                    float(fm_c.get("ek_ast_has_vector_neut", 0.0)),
+                    float(fm_c.get("ek_ast_has_ts_corr", 0.0)),
+                    float(fm_c.get("ek_ast_has_ts_decay", 0.0)),
+                    float(fm_c.get("ek_ast_has_winsorize", 0.0)),
+                    float(fm_c.get("ek_ast_has_quantile", 0.0)),
+                    float(fm_c.get("ek_ast_max_window_log", 0.0)),
+                    float(fm_c.get("ek_ast_has_semicolon", 0.0)),
                 ]
 
             x_tr_rows: list[list[float]] = []
@@ -2631,6 +2720,25 @@ def train_brain_surrogate_models(
                     selected_raw_probs_va = blend_raw_va
                     selected_model_obj = blend_obj
                     selected_cal_obj = None
+                lgb_va_clf = _make_corr_lgb_estimator()
+                if lgb_va_clf is not None:
+                    lgb_va_clf.fit(Xc_tr, yc_tr, sample_weight=sw_c)
+                    tri_obj = {"xgb": xgb_va_clf, "lgb": lgb_va_clf, "lr": lr_blend_clf, "w_xgb": 0.35, "w_lgb": 0.35}
+                    tri_raw_va = _predict_corr_estimator_proba(tri_obj, Xc_va)
+                    tri_raw_auc = round(_safe_roc_auc(yc_va, tri_raw_va), 4)
+                    tri_raw_brier, tri_raw_ece = _compute_brier_and_ece(yc_va, tri_raw_va)
+                    corr_candidates_report["xgb_lgb_lr_blend_raw"] = {
+                        "auc": tri_raw_auc,
+                        "brier": round(float(tri_raw_brier), 4),
+                        "ece": round(float(tri_raw_ece), 4),
+                    }
+                    if _cand_obj(tri_raw_brier, tri_raw_ece, tri_raw_auc) < best_obj - 1e-4:
+                        best_obj = _cand_obj(tri_raw_brier, tri_raw_ece, tri_raw_auc)
+                        selected_kind = "xgb_lgb_lr_blend_raw"
+                        corr_probs_va = tri_raw_va
+                        selected_raw_probs_va = tri_raw_va
+                        selected_model_obj = tri_obj
+                        selected_cal_obj = None
             except Exception as _xgb_fit_exc:
                 _logger.debug("XGB corr training skipped: %s", _xgb_fit_exc)
         else:
@@ -2701,7 +2809,7 @@ def train_brain_surrogate_models(
         corr_cols = list(corr_lowdim_cols)
         _deploy_corr_clf = corr_clf
         _deploy_corr_calibrator = corr_calibrator
-        _deploy_corr_sw: np.ndarray | None = sw_c if corr_estimator_kind in ("xgb_prior_shift", "xgb_lr_smooth_eb", "xgb_raw", "xgb_lr_blend_raw") else None
+        _deploy_corr_sw: np.ndarray | None = sw_c if corr_estimator_kind in ("xgb_prior_shift", "xgb_lr_smooth_eb", "xgb_raw", "xgb_lr_blend_raw", "xgb_lgb_lr_blend_raw") else None
         corr_rate_stats = dict(_tr_rate_stats)
         if len(Xc_va) >= 20 and len(np.unique(yc_tr)) >= 2 and len(np.unique(yc_va)) >= 2:
             try:
@@ -2713,7 +2821,20 @@ def train_brain_surrogate_models(
                     reg_alpha=corr_reg_alpha,
                     core_pow=corr_core_pow,
                 )
-                if corr_estimator_kind in ("xgb_lr_smooth_eb", "xgb_lr_blend_raw"):
+                if corr_estimator_kind == "xgb_lgb_lr_blend_raw":
+                    _full_xgb = _make_corr_xgb_estimator()
+                    _full_lgb = _make_corr_lgb_estimator()
+                    _full_lr_b = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.02, random_state=42))
+                    if _full_xgb is not None and _full_lgb is not None:
+                        _full_xgb.fit(_Xc_full, yc_chk, sample_weight=_sw_full)
+                        _full_lgb.fit(_Xc_full, yc_chk, sample_weight=_sw_full)
+                        _full_lr_b.fit(_Xc_full, yc_chk, logisticregression__sample_weight=_sw_full)
+                        _deploy_corr_clf = {"xgb": _full_xgb, "lgb": _full_lgb, "lr": _full_lr_b, "w_xgb": 0.35, "w_lgb": 0.35}
+                        _deploy_corr_calibrator = None
+                        _deploy_corr_sw = _sw_full
+                        corr_rate_stats = dict(_full_rate_stats)
+                        corr_cal["full_data_refit"] = True
+                elif corr_estimator_kind in ("xgb_lr_smooth_eb", "xgb_lr_blend_raw"):
                     _full_xgb = _make_corr_xgb_estimator()
                     _full_lr_b = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.02, random_state=42))
                     if _full_xgb is not None:

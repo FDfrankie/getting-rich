@@ -96,7 +96,8 @@ def fetch_binance_usdt_klines(
         cache_dir.mkdir(parents=True, exist_ok=True)
         cache_file = cache_dir / f"{symbol}_{interval}_{total_bars}.csv"
         if cache_file.exists() and (time.time() - cache_file.stat().st_mtime) < 1800:
-            df_cached = pd.read_csv(cache_file)
+            from crypto_trading.market_data_store import load_ohlcv as _mds_load
+            df_cached = _mds_load(cache_file)
             if len(df_cached) >= min(total_bars, 500):
                 return df_cached
 
@@ -134,7 +135,8 @@ def fetch_binance_usdt_klines(
     df = df.drop_duplicates(subset=["OpenTime"]).sort_values("OpenTime").reset_index(drop=True)
 
     if cache_dir is not None and not df.empty:
-        df.to_csv(cache_dir / f"{symbol}_{interval}_{total_bars}.csv", index=False)
+        from crypto_trading.market_data_store import save_ohlcv as _mds_save
+        _mds_save(cache_dir / f"{symbol}_{interval}_{total_bars}.csv", df, columns=list(df.columns))
     return df
 
 

@@ -104,7 +104,17 @@ _DEFAULT_FEEDBACK_PATH = Path(__file__).resolve().parents[1] / "data_persistence
 
 
 def extract_core_fields(expression: str) -> frozenset[str]:
-    low = str(expression or "").lower()
+    from worldquant_brain.expr_kernel import extract_data_fields as _ek_fields, try_parse_ast as _ek_try_parse
+    s = str(expression or "")
+    parsed, _ = _ek_try_parse(s)
+    if parsed is not None:
+        ek_f = [t for t in _ek_fields(s) if t not in _NON_FIELD_LOWER and not t.isdigit() and len(t) >= 3]
+        if ek_f:
+            return frozenset(ek_f)
+        ek_pv = [t for t in _ek_fields(s) if t in _BASE_PV_FIELDS]
+        if ek_pv:
+            return frozenset(ek_pv)
+    low = s.lower()
     raw_toks = _TOKEN_RE.findall(low)
     core = {t for t in raw_toks if t not in _NON_FIELD_LOWER and not t.isdigit() and len(t) >= 3}
     if not core:

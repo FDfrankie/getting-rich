@@ -261,7 +261,8 @@ class CryptoDataLoader:
                     if candidates:
                         break
                 if candidates:
-                    cdf = pd.read_csv(candidates[0])
+                    from crypto_trading.market_data_store import load_ohlcv_cached as _mds_load_cached
+                    cdf = _mds_load_cached(candidates[0], ttl_sec=15.0).copy()
                     ts_col = "timestamp" if "timestamp" in cdf.columns else ("datetime" if "datetime" in cdf.columns else None)
                     if ts_col:
                         cdf[ts_col] = pd.to_datetime(cdf[ts_col], utc=True)

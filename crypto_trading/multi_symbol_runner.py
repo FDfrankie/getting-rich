@@ -783,28 +783,35 @@ class MultiSymbolBotManager:
                     ),
                     None,
                 )
+                _btc_ldr = getattr(self, "_cached_btc_loader", None)
+                if _btc_ldr is None:
+                    _btc_ldr = CryptoDataLoader("BTC/USDT")
+                    self._cached_btc_loader = _btc_ldr
+                _shared_ex = getattr(self, "_shared_prefetch_executor", None)
+                if _shared_ex is None:
+                    _shared_ex = ThreadPoolExecutor(max_workers=12)
+                    self._shared_prefetch_executor = _shared_ex
                 def _prefetch_btc(_tf: str) -> tuple[str, Any]:
                     try:
                         _ce_b = self._btc_df_ttl_cache.get(_tf)
                         _prev_bdf = _ce_b[1] if _ce_b is not None else None
                         if _prev_bdf is not None and len(_prev_bdf) >= 950 and _tf in ("4h", "1d"):
-                            _inc_df = CryptoDataLoader("BTC/USDT").fetch_ohlcv(limit=5, timeframe=_tf, allow_synthetic=False, allow_cache=True)
+                            _inc_df = _btc_ldr.fetch_ohlcv(limit=5, timeframe=_tf, allow_synthetic=False, allow_cache=True)
                             if _inc_df is not None and not getattr(_inc_df, "empty", False):
                                 _merged_b = pd.concat([_prev_bdf, _inc_df])
                                 _merged_b = _merged_b[~_merged_b.index.duplicated(keep="last")].sort_index().tail(1000)
                                 return (_tf, _merged_b)
                             return (_tf, _prev_bdf)
-                        _df = CryptoDataLoader("BTC/USDT").fetch_ohlcv(limit=1000, timeframe=_tf, allow_synthetic=False, allow_cache=True)
+                        _df = _btc_ldr.fetch_ohlcv(limit=1000, timeframe=_tf, allow_synthetic=False, allow_cache=True)
                         return (_tf, _df)
                     except Exception:
                         _ce_fb = self._btc_df_ttl_cache.get(_tf)
                         return (_tf, _ce_fb[1] if _ce_fb is not None else None)
                 if _needed_tfs and _btc_bot_avail is None:
                     _now_pm = time.monotonic()
-                    with ThreadPoolExecutor(max_workers=min(6, max(1, len(_needed_tfs)))) as _ex:
-                        for _tf_k, _tf_df in _ex.map(_prefetch_btc, sorted(_needed_tfs)):
-                            if _tf_df is not None and not getattr(_tf_df, "empty", False):
-                                self._btc_df_ttl_cache[_tf_k] = (_now_pm, _tf_df)
+                    for _tf_k, _tf_df in _shared_ex.map(_prefetch_btc, sorted(_needed_tfs)):
+                        if _tf_df is not None and not getattr(_tf_df, "empty", False):
+                            self._btc_df_ttl_cache[_tf_k] = (_now_pm, _tf_df)
                 _allow_syn_pf = os.getenv("CRYPTO_ALLOW_SYNTHETIC_IN_BOT", "false").strip().lower() == "true"
                 _now_1h_m = time.monotonic()
                 def _prefetch_bot_ohlcv(_item: tuple[str, Any]) -> tuple[Any, dict[tuple[str, int], Any] | None]:
@@ -911,42 +918,44 @@ class MultiSymbolBotManager:
                     except Exception as _bt_exc:
                         _logger.debug("bulk bookTicker prefetch skipped: %s", _bt_exc)
                         return None
-                with ThreadPoolExecutor(max_workers=min(8, max(2, len(self.bots) + 1))) as _bex:
-                    _bt_fut = _bex.submit(_pf_book_ticker) if callable(_bulk_fn) else None
-                    for _bt_obj, _pf_map in _bex.map(_prefetch_bot_ohlcv, list(self.bots.items())):
-                        if _pf_map is not None:
-                            _bt_obj._cycle_prefetched_ohlcv = _pf_map
-                    if _bt_fut is not None:
-                        try:
-                            _tkr_map = _bt_fut.result(timeout=15.0)
-                        except Exception as _bt_to_exc:
-                            _bt_fut.cancel()
-                            _logger.debug("bulk bookTicker future timeout/error: %s", _bt_to_exc)
-                            _tkr_map = None
-                        if _tkr_map:
-                            for _bt_o in self.bots.values():
-                                _sk_o = str(getattr(_bt_o, "symbol", "") or "").split(":", 1)[0].replace("/", "").upper()
-                                _bt_o._cycle_ticker_override = _tkr_map.get(_sk_o)
-                        else:
-                            for _bt_o in self.bots.values():
-                                _bt_o._cycle_ticker_override = None
                 _oo_bots = [
                     _bo for _bo in self.bots.values()
                     if getattr(_bo, "pending_limit_order", None) is not None
                     and getattr(_bo, "exchange_adapter", None) is not None
                     and callable(getattr(getattr(_bo, "exchange_adapter", None), "fetch_open_orders", None))
                 ]
-                if _oo_bots:
-                    _oo_ts = time.monotonic()
-                    def _pf_oo(_bo: Any) -> tuple[Any, list[Any] | None]:
-                        try:
-                            return (_bo, list(_bo.exchange_adapter.fetch_open_orders(_bo.symbol) or []))
-                        except Exception:
-                            return (_bo, None)
-                    with ThreadPoolExecutor(max_workers=min(4, len(_oo_bots))) as _ooex:
-                        for _bo_o, _oo_list in _ooex.map(_pf_oo, _oo_bots):
-                            if _oo_list is not None:
-                                _bo_o._cycle_open_orders_override = (_oo_ts, _oo_list)
+                _oo_ts = time.monotonic()
+                def _pf_oo(_bo: Any) -> tuple[Any, list[Any] | None]:
+                    try:
+                        return (_bo, list(_bo.exchange_adapter.fetch_open_orders(_bo.symbol) or []))
+                    except Exception:
+                        return (_bo, None)
+                _bt_fut = _shared_ex.submit(_pf_book_ticker) if callable(_bulk_fn) else None
+                _oo_futs = [_shared_ex.submit(_pf_oo, _bo) for _bo in _oo_bots]
+                for _bt_obj, _pf_map in _shared_ex.map(_prefetch_bot_ohlcv, list(self.bots.items())):
+                    if _pf_map is not None:
+                        _bt_obj._cycle_prefetched_ohlcv = _pf_map
+                if _bt_fut is not None:
+                    try:
+                        _tkr_map = _bt_fut.result(timeout=12.0)
+                    except Exception as _bt_to_exc:
+                        _bt_fut.cancel()
+                        _logger.debug("bulk bookTicker future timeout/error: %s", _bt_to_exc)
+                        _tkr_map = None
+                    if _tkr_map:
+                        for _bt_o in self.bots.values():
+                            _sk_o = str(getattr(_bt_o, "symbol", "") or "").split(":", 1)[0].replace("/", "").upper()
+                            _bt_o._cycle_ticker_override = _tkr_map.get(_sk_o)
+                    else:
+                        for _bt_o in self.bots.values():
+                            _bt_o._cycle_ticker_override = None
+                for _oof in _oo_futs:
+                    try:
+                        _bo_o, _oo_list = _oof.result(timeout=10.0)
+                        if _oo_list is not None:
+                            _bo_o._cycle_open_orders_override = (_oo_ts, _oo_list)
+                    except Exception as _oo_exc:
+                        _logger.debug("open orders prefetch skipped: %s", _oo_exc)
             except Exception as _pf_exc:
                 _logger.debug("step_all parallel btc prefetch skipped: %s", _pf_exc)
         _fetch_ms += (time.perf_counter() - _t_f0) * 1000.0

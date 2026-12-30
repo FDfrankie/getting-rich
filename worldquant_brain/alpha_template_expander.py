@@ -5,6 +5,8 @@ import math
 import random
 from typing import Callable
 
+from worldquant_brain.expr_kernel import split_last_semicolon_stmt as _ek_split_last_semicolon_stmt
+
 
 def _grp() -> str:
     return random.choice(["subindustry", "industry", "sector"])
@@ -27,30 +29,7 @@ def _hump() -> float:
 
 
 def _split_top_level_last_stmt(expr: str) -> tuple[str, str]:
-    s = str(expr or "").strip()
-    if ";" not in s:
-        return "", s
-    depth = 0
-    in_sq = False
-    in_dq = False
-    last_semi = -1
-    for idx, ch in enumerate(s):
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-        elif ch == '"' and not in_sq:
-            in_dq = not in_dq
-        elif not in_sq and not in_dq:
-            if ch == "(":
-                depth += 1
-            elif ch == ")" and depth > 0:
-                depth -= 1
-            elif ch == ";" and depth == 0:
-                last_semi = idx
-    if last_semi < 0:
-        return "", s
-    prefix = s[:last_semi].strip()
-    tail = s[last_semi + 1 :].strip()
-    return (prefix, tail) if tail else ("", s)
+    return _ek_split_last_semicolon_stmt(expr)
 
 
 def _wrap_hygiene(

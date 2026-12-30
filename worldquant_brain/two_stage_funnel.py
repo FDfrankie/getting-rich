@@ -682,7 +682,11 @@ def _field_family_prefix(raw_field: str) -> str:
 
 def _extract_primary_field(expression: str) -> str:
     m = _FIELD_IN_BF_RE.search(expression or "")
-    return m.group(1) if m else ""
+    if m:
+        return m.group(1)
+    from worldquant_brain.expr_kernel import extract_data_fields as _ek_fields
+    flds = _ek_fields(str(expression or ""))
+    return flds[0] if flds else ""
 
 
 _TS_OP_HEAD_RE = re.compile(r"\b(ts_(?:zscore|rank|delta|mean|std_dev|av_diff|decay_linear|corr|regression))\s*\(")

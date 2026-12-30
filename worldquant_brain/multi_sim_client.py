@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -590,6 +591,16 @@ def build_sim_payload(
     }
 
 
+def _safe_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
 def _extract_alpha_metrics(alpha_data: Mapping[str, Any]) -> dict[str, Any]:
     is_blk = alpha_data.get("is") if isinstance(alpha_data.get("is"), Mapping) else alpha_data
     checks = is_blk.get("checks") if isinstance(is_blk, Mapping) else None
@@ -612,16 +623,16 @@ def _extract_alpha_metrics(alpha_data: Mapping[str, Any]) -> dict[str, Any]:
     ic_turnover = ic_blk.get("turnover") if isinstance(ic_blk, Mapping) else None
     ic_margin = ic_blk.get("margin") if isinstance(ic_blk, Mapping) else None
     return {
-        "sharpe": float(sharpe) if sharpe is not None else None,
-        "fitness": float(fitness) if fitness is not None else None,
-        "turnover": float(turnover) if turnover is not None else None,
-        "margin": float(margin) if margin is not None else None,
-        "returns": float(returns) if returns is not None else None,
-        "drawdown": float(drawdown) if drawdown is not None else None,
-        "ic_sharpe": float(ic_sharpe) if ic_sharpe is not None else None,
-        "ic_fitness": float(ic_fitness) if ic_fitness is not None else None,
-        "ic_turnover": float(ic_turnover) if ic_turnover is not None else None,
-        "ic_margin": float(ic_margin) if ic_margin is not None else None,
+        "sharpe": _safe_finite_float(sharpe),
+        "fitness": _safe_finite_float(fitness),
+        "turnover": _safe_finite_float(turnover),
+        "margin": _safe_finite_float(margin),
+        "returns": _safe_finite_float(returns),
+        "drawdown": _safe_finite_float(drawdown),
+        "ic_sharpe": _safe_finite_float(ic_sharpe),
+        "ic_fitness": _safe_finite_float(ic_fitness),
+        "ic_turnover": _safe_finite_float(ic_turnover),
+        "ic_margin": _safe_finite_float(ic_margin),
         "checks_passed": bool(isinstance(checks, list) and len(checks) > 0 and len(failed_checks) == 0),
         "failed_checks": failed_checks,
     }
@@ -1415,34 +1426,40 @@ def simulate_multi_alpha(
     if code == 401 or _is_auth_rate_or_captcha_error(resp_text):
         err_msg = f"Multi-sim auth/CAPTCHA blocked (HTTP {code})"
         return [
-            {
-                "success": False,
-                "status": "AUTH_FAILED",
-                "expression": payloads[idx]["regular"],
-                "settings": payloads[idx]["settings"],
-                "stage": items[idx].get("stage", "STAGE1"),
-                "dataset_id": items[idx].get("dataset_id", ""),
-                "probe": items[idx].get("probe", ""),
-                "job_id": items[idx].get("job_id", ""),
-                "error": err_msg,
-            }
+            _carry_afv2_metadata(
+                {
+                    "success": False,
+                    "status": "AUTH_FAILED",
+                    "expression": payloads[idx]["regular"],
+                    "settings": payloads[idx]["settings"],
+                    "stage": items[idx].get("stage", "STAGE1"),
+                    "dataset_id": items[idx].get("dataset_id", ""),
+                    "probe": items[idx].get("probe", ""),
+                    "job_id": items[idx].get("job_id", ""),
+                    "error": err_msg,
+                },
+                items[idx],
+            )
             for idx in range(len(items))
         ]
     if code == 429 or _is_rate_limit_error(resp_text):
         _detail_429 = str(resp_text or "").strip()[:180]
         err_msg = f"Multi-sim rate-limited (HTTP {code}: {_detail_429 or '429 Too Many Requests'})"
         return [
-            {
-                "success": False,
-                "status": "RATE_LIMITED",
-                "expression": payloads[idx]["regular"],
-                "settings": payloads[idx]["settings"],
-                "stage": items[idx].get("stage", "STAGE1"),
-                "dataset_id": items[idx].get("dataset_id", ""),
-                "probe": items[idx].get("probe", ""),
-                "job_id": items[idx].get("job_id", ""),
-                "error": err_msg,
-            }
+            _carry_afv2_metadata(
+                {
+                    "success": False,
+                    "status": "RATE_LIMITED",
+                    "expression": payloads[idx]["regular"],
+                    "settings": payloads[idx]["settings"],
+                    "stage": items[idx].get("stage", "STAGE1"),
+                    "dataset_id": items[idx].get("dataset_id", ""),
+                    "probe": items[idx].get("probe", ""),
+                    "job_id": items[idx].get("job_id", ""),
+                    "error": err_msg,
+                },
+                items[idx],
+            )
             for idx in range(len(items))
         ]
 
@@ -1453,17 +1470,20 @@ def simulate_multi_alpha(
     elif code not in (200, 201, 202) or not location:
         err_msg = f"Multi-sim POST failed (HTTP {code})"
         return [
-            {
-                "success": False,
-                "status": "SUBMIT_ERROR",
-                "expression": payloads[idx]["regular"],
-                "settings": payloads[idx]["settings"],
-                "stage": items[idx].get("stage", "STAGE1"),
-                "dataset_id": items[idx].get("dataset_id", ""),
-                "probe": items[idx].get("probe", ""),
-                "job_id": items[idx].get("job_id", ""),
-                "error": err_msg,
-            }
+            _carry_afv2_metadata(
+                {
+                    "success": False,
+                    "status": "SUBMIT_ERROR",
+                    "expression": payloads[idx]["regular"],
+                    "settings": payloads[idx]["settings"],
+                    "stage": items[idx].get("stage", "STAGE1"),
+                    "dataset_id": items[idx].get("dataset_id", ""),
+                    "probe": items[idx].get("probe", ""),
+                    "job_id": items[idx].get("job_id", ""),
+                    "error": err_msg,
+                },
+                items[idx],
+            )
             for idx in range(len(items))
         ]
     else:
@@ -1480,7 +1500,11 @@ def simulate_multi_alpha(
             poll = _request_with_retry(client, "GET", _poll_location, max_retries=1, max_sleep_sec=15.0)
             p_code = int(getattr(poll, "status_code", 0) or 0)
             if p_code == 200 and getattr(poll, "content", None):
-                pdata = poll.json() if hasattr(poll, "json") else {}
+                try:
+                    pdata = poll.json() if hasattr(poll, "json") else {}
+                except Exception as _poll_json_exc:
+                    logger.debug("Parent multi-sim poll JSON decode failed: %s", _poll_json_exc)
+                    pdata = {}
                 if isinstance(pdata, Mapping):
                     parent_data = dict(pdata)
                     _raw_p_live = parent_data.get("progress")

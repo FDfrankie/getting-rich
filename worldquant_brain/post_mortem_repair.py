@@ -46,7 +46,12 @@ _SHORT_WIN_OPS_RE = re.compile(r"\b(ts_delta|ts_rank|ts_zscore|ts_mean|ts_std_de
 
 
 def _has_wrapper(expr: str, op: str) -> bool:
-    return bool(re.search(rf"\b{re.escape(op.lower())}\s*\(", str(expr or "").lower()))
+    from worldquant_brain.expr_kernel import extract_operator_counts as _ek_ops, try_parse_ast as _ek_try_parse
+    s = str(expr or "")
+    parsed, _ = _ek_try_parse(s)
+    if parsed is not None:
+        return _ek_ops(s).get(op.lower(), 0) > 0
+    return bool(re.search(rf"\b{re.escape(op.lower())}\s*\(", s.lower()))
 
 
 def _replace_short_window(expr: str, min_win: int = 20) -> str:

@@ -639,6 +639,7 @@ def canonical_equivalence_key(expression: str) -> str:
     """P122: Mathematical equivalence key collapsing monotone rank wrappers & vec_avg/mean_ aliases."""
     import hashlib
     import re
+    from worldquant_brain.expr_kernel import canonical_expression as _ek_canon, try_parse_ast as _ek_try_parse
 
     s = re.sub(r"\s+", "", str(expression or "")).lower()
     if not s:
@@ -647,6 +648,9 @@ def canonical_equivalence_key(expression: str) -> str:
     s = re.sub(r"\bvec_sum\(([a-z0-9_]*(?:is_active_filer|flag|indicator)[a-z0-9_]*)\)", r"vec_avg(\1)", s)
     s = _p122_strip_balanced_call(s, "rank")
     s = _p122_strip_balanced_call(s, "group_rank")
+    parsed, _ = _ek_try_parse(s)
+    if parsed is not None:
+        s = _ek_canon(s)
     return hashlib.sha256(s.encode("utf-8")).hexdigest()[:24]
 
 

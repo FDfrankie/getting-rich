@@ -141,41 +141,18 @@ def lint_fastexpr(
     if not expr:
         return {"ok": False, "errors": ["FE15: empty expression"], "warnings": [], "rules_triggered": ["FE15"]}
 
-    _paren_depth = 0
-    _paren_bad = False
-    _semi_in_paren = False
-    _brace_bad = False
-    _in_q: str | None = None
-    for _idx, _ch in enumerate(expr):
-        if _in_q:
-            if _ch == _in_q and (_idx == 0 or expr[_idx - 1] != "\\"):
-                _in_q = None
-            continue
-        if _ch in ('"', "'"):
-            _in_q = _ch
-        elif _ch == "(":
-            _paren_depth += 1
-        elif _ch == ")":
-            _paren_depth -= 1
-            if _paren_depth < 0:
-                _paren_bad = True
-                break
-        elif _ch == ";" and _paren_depth > 0:
-            _semi_in_paren = True
-        elif _ch in ("{", "}"):
-            _brace_bad = True
-    if _paren_bad or _paren_depth != 0:
-        errors.append("FE10: unbalanced parentheses")
-        rules.append("FE10")
-    if _brace_bad:
-        errors.append("FE10: unexpected brace character (template leak)")
-        rules.append("FE10")
-    if _in_q is not None:
-        errors.append("FE10: unclosed string literal")
-        rules.append("FE10")
-    if _semi_in_paren:
-        errors.append("FE10: semicolon statement separator inside parentheses")
-        rules.append("FE10")
+    from worldquant_brain.expr_kernel import validate_syntax as _ek_validate_syntax
+    _ek_syn = _ek_validate_syntax(expr)
+    if not _ek_syn.ok:
+        for _ek_err in _ek_syn.errors:
+            if _ek_err not in errors:
+                errors.append(_ek_err)
+        for _ek_r in _ek_syn.rules_triggered:
+            if _ek_r not in rules:
+                rules.append(_ek_r)
+    _semi_in_paren = any("semicolon" in e.lower() for e in _ek_syn.errors)
+    _brace_bad = any("brace" in e.lower() for e in _ek_syn.errors)
+    _paren_bad = any("parenthes" in e.lower() for e in _ek_syn.errors)
 
     ph = _PLACEHOLDER_RE.findall(expr)
     if ph:

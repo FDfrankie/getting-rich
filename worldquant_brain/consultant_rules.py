@@ -612,9 +612,12 @@ def compute_expected_alpha_value(
     is_power_pool_combined: bool = False,
 ) -> float:
     """Estimate expected Consultant Alpha EV from fitness, prod correlation, pyramid multiplier, and Power Pool."""
-    corr_factor = max(0.10, 1.0 - max(0.0, min(0.95, float(prod_correlation))))
+    pc = safe_float(prod_correlation, 0.45)
+    fit = safe_float(fitness, 0.0)
+    pm = safe_float(pyramid_multiplier, 1.0)
+    corr_factor = max(0.10, 1.0 - max(0.0, min(0.95, pc)))
     pp_boost = 1.20 if is_power_pool_combined else 1.0
-    return round(max(0.0, float(fitness)) * corr_factor * max(0.10, float(pyramid_multiplier)) * pp_boost, 6)
+    return round(max(0.0, fit) * corr_factor * max(0.10, pm) * pp_boost, 6)
 
 
 def order_candidates_cluster_ladder(
@@ -2564,7 +2567,7 @@ def is_prod_corr_rescuable(max_prod_corr: float | None, count_in_070_080: int | 
         return False
     if count_in_070_080 is None:
         return True
-    return int(count_in_070_080) <= 100
+    return safe_int(count_in_070_080, 101) <= 100
 
 
 def score_v186_value_factor_priority(
@@ -2646,7 +2649,7 @@ def score_multi_sigmoid_alpha(
     fit = safe_float(fitness, 0.0)
     to_raw = safe_float(turnover, 0.25)
     to = to_raw / 100.0 if 2.0 < to_raw <= 100.0 else to_raw
-    ops = int(operator_count or 4)
+    ops = safe_int(operator_count, 4) if operator_count is not None else 4
 
     def _sig(x: float, c: float, k: float = 3.5) -> float:
         z = max(-30.0, min(30.0, -k * (x - c)))
@@ -2695,19 +2698,32 @@ def is_cac_2026_active(now_utc: datetime | None = None) -> bool:
     return start <= dt <= end
 
 
-def score_cac_2026_ac_priority(rec: dict[str, Any]) -> float:
+def score_cac_2026_ac_priority(rec: Mapping[str, Any]) -> float:
     """Score a CHN candidate specifically for Combined OS After-Cost Sharpe + OS Fitness."""
-    reg = str(rec.get("region") or "").strip().upper()
+    if not isinstance(rec, Mapping):
+        return 0.0
+    _cac_sett = rec.get("settings") if isinstance(rec.get("settings"), Mapping) else {}
+    reg = str(rec.get("region") or _cac_sett.get("region") or "").strip().upper()
     if reg != "CHN":
         return 0.0
-    delay = int(rec.get("delay") if rec.get("delay") is not None else 1)
+    delay = _resolve_delay(rec, default=1)
     if delay not in (0, 1):
         return 0.0
-    sharpe = float(rec.get("sharpe") or 0.0)
-    fitness = float(rec.get("fitness") or 0.0)
-    turnover = float(rec.get("turnover") if rec.get("turnover") is not None else 0.50)
-    margin_bps = float(rec.get("margin_bps") if rec.get("margin_bps") is not None else (float(rec.get("margin") or 0.0) * 10000.0))
-    op_count = int(rec.get("op_count") or 6)
+    sharpe = safe_float(rec.get("sharpe"), 0.0)
+    fitness = safe_float(rec.get("fitness"), 0.0)
+    to_raw = safe_float(rec.get("turnover"), 0.50) if rec.get("turnover") is not None else 0.50
+    turnover = to_raw / 100.0 if 2.0 < to_raw <= 100.0 else to_raw
+    if rec.get("margin_bps") is not None:
+        margin_bps = safe_float(rec.get("margin_bps"), 0.0)
+    else:
+        m_raw = safe_float(rec.get("margin"), 0.0)
+        margin_bps = m_raw * 10000.0 if abs(m_raw) < 0.5 else m_raw
+    if rec.get("op_count") is not None:
+        op_count = safe_int(rec.get("op_count"), 6)
+    elif rec.get("expression"):
+        op_count = count_expression_operators(str(rec.get("expression") or ""), exclude_backfill=True)
+    else:
+        op_count = 6
 
     if delay == 0 and (sharpe < _SC_CHN_D0_MIN_SHARPE or fitness < 1.50):
         return 0.0

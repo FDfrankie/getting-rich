@@ -30,7 +30,12 @@ from typing import Any, Mapping
 
 import requests
 
-from notifications.line_v2 import resolve_regular_count as _lv2_resolve_regular_count
+from notifications.line_v2 import (
+    classify_command as _lv2_classify_command,
+    format_quota_summary as _lv2_format_quota_summary,
+    format_today_submissions_lines as _lv2_format_today_submissions_lines,
+    resolve_regular_count as _lv2_resolve_regular_count,
+)
 from notifications.line_notifier import (
     DEFAULT_BRAIN_LOGIN_URL,
     TAIPEI_TZ,
@@ -2599,6 +2604,8 @@ def handle_line_text_command(
 
     cmd = " ".join(str(text or "").strip().split())
     low = cmd.lower()
+    _route_key = _lv2_classify_command(cmd)
+    _logger.debug("LINE v2 route classified %r -> %s", cmd[:40], _route_key)
     proj_root = root or Path(__file__).resolve().parent.parent
     sdir = state_dir or resolve_local_state_dir()
 

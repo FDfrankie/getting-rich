@@ -8,6 +8,12 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import os
 from typing import Any
 
+from crypto_trading.execution_core import (
+    BoundedEventLog as _CoreBoundedEventLog,
+    CancelResult as _CoreCancelResult,
+    OrderState as _CoreOrderState,
+)
+
 
 def is_urgency_ioc_enabled(*, live_order_entry_approved: bool = False) -> bool:
     venue = os.getenv("CRYPTO_VENUE", "BINANCE_TESTNET").strip().upper()
@@ -257,6 +263,7 @@ class MakerFirstExecutionStateMachine:
         self.is_bps_samples: deque[float] = deque(maxlen=1000)
         self.adverse_pauses: int = 0
         self.ioc_escalations: int = 0
+        self.event_log: _CoreBoundedEventLog[dict[str, Any]] = _CoreBoundedEventLog(maxlen=1000)
 
     def start_order(
         self,

@@ -6,6 +6,7 @@ from typing import Any
 
 from crypto_trading.order_execution_service import is_exchange_risk_event_order
 from crypto_trading.order_manager import OrderManager, OrderState
+from crypto_trading.execution_core import CancelResult as _CoreCancelResult
 
 _logger = logging.getLogger(__name__)
 

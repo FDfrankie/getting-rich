@@ -72,15 +72,20 @@ def _family_signature(fields: Iterable[str], operators: Iterable[str]) -> str:
 
 def fingerprint(expression: str) -> AlphaFingerprint:
     from worldquant_brain.canonical_ast import parse_fastexpr
+    from worldquant_brain.expr_kernel import (
+        extract_data_fields as _ek_fields,
+        extract_operator_counts as _ek_ops,
+        structural_hash as _ek_shash,
+    )
 
     parsed = parse_fastexpr(expression)
-    flds = parsed.fields
-    ops = parsed.operators
+    flds = parsed.fields or tuple(_ek_fields(expression))
+    ops = parsed.operators or tuple(sorted(_ek_ops(expression).keys()))
     fam = _family_signature(flds, ops)
     return AlphaFingerprint(
         exact_hash=parsed.exact_hash,
         normalized_hash=parsed.normalized_hash,
-        structural_hash=parsed.structural_hash,
+        structural_hash=parsed.structural_hash or _ek_shash(expression),
         fields=flds,
         operators=ops,
         family=fam,

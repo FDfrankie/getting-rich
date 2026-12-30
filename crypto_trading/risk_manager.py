@@ -1044,7 +1044,7 @@ def compute_hmm_posterior_throttle(p_high_vol: float, *, min_scale: float = 0.25
 
 
 def compute_cvar_position_cap(
-    returns_window: list[float] | tuple[float, ...],
+    returns_window: list[float] | tuple[float, ...] | None,
     *,
     alpha: float = 0.05,
     max_cvar_pct: float = 0.03,
@@ -1053,26 +1053,34 @@ def compute_cvar_position_cap(
 ) -> float:
     """P103: Direction-aware, NaN-safe CVaR cap (SHORT flips return sign so crashes are profit, not tail loss)."""
     import math
+    ms_raw = RiskManager._safe_finite(min_scale)
+    ms = max(0.0, min(1.0, ms_raw)) if ms_raw is not None else 0.20
+    a_raw = RiskManager._safe_finite(alpha)
+    eff_alpha = max(0.001, min(0.5, a_raw)) if a_raw is not None else 0.05
+    mc_raw = RiskManager._safe_finite(max_cvar_pct)
+    if mc_raw is None or mc_raw <= 0.0:
+        return round(ms, 6)
     side_sign = -1.0 if str(proposed_side or "LONG").strip().upper() in ("SHORT", "SELL") else 1.0
     clean_vals: list[float] = []
-    for r in returns_window:
-        if r is None or isinstance(r, bool):
-            continue
-        try:
-            rf = float(r)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(rf):
-            clean_vals.append(side_sign * rf)
+    if returns_window is not None:
+        for r in returns_window:
+            if r is None or isinstance(r, bool):
+                continue
+            try:
+                rf = float(r)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(rf):
+                clean_vals.append(side_sign * rf)
     vals = sorted(clean_vals)
     if len(vals) < 10:
         return 1.0
-    k = max(1, int(len(vals) * float(alpha)))
+    k = max(1, int(len(vals) * eff_alpha))
     tail = vals[:k]
     cvar = abs(min(0.0, sum(tail) / len(tail)))
-    if cvar <= 1e-9 or cvar <= float(max_cvar_pct):
+    if cvar <= 1e-9 or cvar <= mc_raw:
         return 1.0
-    return round(max(float(min_scale), min(1.0, float(max_cvar_pct) / cvar)), 6)
+    return round(max(ms, min(1.0, mc_raw / cvar)), 6)
 
 
 def compute_ewma_garch_vol_scale(
@@ -1105,24 +1113,35 @@ def compute_ewma_garch_vol_scale(
     sample_var = max(1e-10, sum(x * x for x in clean) / len(clean))
     ewma_var = sample_var
     garch_var = sample_var
-    lam = max(0.5, min(0.99, float(ewma_lambda)))
-    ga = max(0.0, float(garch_alpha))
-    gb = max(0.0, float(garch_beta))
-    go = max(0.0, float(garch_omega))
+    lam_raw = RiskManager._safe_finite(ewma_lambda)
+    lam = max(0.5, min(0.99, lam_raw if lam_raw is not None else 0.94))
+    ga_raw = RiskManager._safe_finite(garch_alpha)
+    gb_raw = RiskManager._safe_finite(garch_beta)
+    go_raw = RiskManager._safe_finite(garch_omega)
+    ga = max(0.0, min(0.98, ga_raw if ga_raw is not None else 0.10))
+    gb = max(0.0, min(0.98, gb_raw if gb_raw is not None else 0.85))
+    go = max(0.0, go_raw if go_raw is not None else 0.000005)
     if ga + gb >= 0.99:
         gb = max(0.0, 0.98 - ga)
     for r in clean:
         r2 = r * r
         ewma_var = lam * ewma_var + (1.0 - lam) * r2
         garch_var = go + ga * r2 + gb * garch_var
-    ann = max(1.0, float(bars_per_year))
+    ann_raw = RiskManager._safe_finite(bars_per_year)
+    ann = max(1.0, ann_raw if ann_raw is not None else 2190.0)
     ewma_vol_ann = math.sqrt(max(0.0, ewma_var) * ann)
     garch_vol_ann = math.sqrt(max(0.0, garch_var) * ann)
     forecast_vol = max(ewma_vol_ann, garch_vol_ann)
     if not math.isfinite(forecast_vol) or forecast_vol <= 1e-6:
         return {"vol_scale": 1.0, "ewma_vol_ann": 0.0, "garch_vol_ann": 0.0, "forecast_vol_ann": 0.0}
-    raw_scale = float(target_vol_annual) / forecast_vol
-    clamped = max(float(min_scale), min(float(max_scale), raw_scale))
+    lo_raw = RiskManager._safe_finite(min_scale)
+    hi_raw = RiskManager._safe_finite(max_scale)
+    lo = max(0.0, lo_raw if lo_raw is not None else 0.25)
+    hi = max(lo, hi_raw if hi_raw is not None else 1.0)
+    tv_raw = RiskManager._safe_finite(target_vol_annual)
+    tv = max(0.0, tv_raw if tv_raw is not None else 0.45)
+    raw_scale = tv / forecast_vol
+    clamped = max(lo, min(hi, raw_scale))
     return {
         "vol_scale": round(clamped, 6),
         "ewma_vol_ann": round(ewma_vol_ann, 6),
@@ -1139,14 +1158,16 @@ def compute_funding_oi_crowding_scale(
     kb_rules: dict[str, Any] | None = None,
 ) -> tuple[bool, float, str]:
     """Deleverage/block when funding carry AND open-interest growth indicate leveraged crowding."""
+    dir_raw = RiskManager._safe_finite(signal_dir)
+    eff_dir = 1 if (dir_raw is not None and dir_raw > 0) else (-1 if (dir_raw is not None and dir_raw < 0) else 0)
     ok_base, scale_base, reason_base = RiskManager.evaluate_kb_crowding_filter(
-        signal_dir, funding_rate_8h, kb_rules=kb_rules
+        eff_dir, funding_rate_8h, kb_rules=kb_rules
     )
-    if not ok_base or int(signal_dir or 0) == 0:
+    if not ok_base or eff_dir == 0:
         return ok_base, scale_base, reason_base
     fr = RiskManager._safe_finite(funding_rate_8h) or 0.0
     oi_chg = RiskManager._safe_finite(oi_change_pct) or 0.0
-    adverse_fr = fr if signal_dir > 0 else -fr
+    adverse_fr = fr if eff_dir > 0 else -fr
     if adverse_fr > 0.0001 and oi_chg >= 0.12:
         return True, min(scale_base, 0.50), f"KB_FUNDING_OI_CROWDING_DELEVERAGE(fr={fr:+.5f},oi={oi_chg:+.2%},scale=0.50)"
     if adverse_fr > 0.0 and oi_chg >= 0.06:

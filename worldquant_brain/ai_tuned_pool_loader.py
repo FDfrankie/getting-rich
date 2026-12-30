@@ -22,6 +22,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from worldquant_brain.expr_kernel import (
+    validate_syntax as _ek_validate_syntax,
+)
+
 _logger = logging.getLogger(__name__)
 
 _DEFAULT_POOL_DIR = Path(__file__).resolve().parents[1] / "ai_tuned_alphas"
@@ -157,26 +161,7 @@ def _is_gold_safe_expression(expression: str) -> bool:
     ops = {m.lower() for m in raw_ops}
     if ops & _LOCKED_ABOVE_GOLD_OPS:
         return False
-    depth = 0
-    in_q: str | None = None
-    for idx, ch in enumerate(expr):
-        if in_q:
-            if ch == in_q and (idx == 0 or expr[idx - 1] != "\\"):
-                in_q = None
-            continue
-        if ch in ('"', "'"):
-            in_q = ch
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth < 0:
-                return False
-        elif ch == ";" and depth > 0:
-            return False
-        elif ch in ("{", "}"):
-            return False
-    return depth == 0 and in_q is None
+    return _ek_validate_syntax(expr).ok
 
 
 _VALUE_SORT_PYRAMID_REGIONS = frozenset({"GLB", "ASI", "JPN", "EUR", "CHN", "AMR", "IND", "GBR", "DEU"})
@@ -381,10 +366,7 @@ def _infer_blended_arm_tilt(region: str, delay: int, dataset_id: str, expr: str,
         raw = blended_map.get(f"{reg_u}|D{dly_i}|{cat}")
     if raw is None:
         return 1.0
-    try:
-        return max(0.85, min(1.25, float(raw)))
-    except (TypeError, ValueError):
-        return 1.0
+    return _safe_float(raw, 1.0, lo=0.85, hi=1.25)
 
 
 def compute_eiv_priority_score(
@@ -393,10 +375,10 @@ def compute_eiv_priority_score(
     freshness_decay: float = 1.0,
     expert_gap_weight: float = 1.0,
 ) -> float:
-    pp = max(0.0, min(1.0, float(pass_prob or 0.0)))
-    cp = max(0.0, min(1.0, float(corr_prob or 0.0)))
-    fd = max(0.05, min(1.5, float(freshness_decay if freshness_decay is not None else 1.0)))
-    egw = max(0.25, float(expert_gap_weight if expert_gap_weight is not None else 1.0))
+    pp = _safe_float(pass_prob, 0.0, lo=0.0, hi=1.0)
+    cp = _safe_float(corr_prob, 0.0, lo=0.0, hi=1.0)
+    fd = _safe_float(freshness_decay, 1.0, lo=0.05, hi=1.5)
+    egw = _safe_float(expert_gap_weight, 1.0, lo=0.25)
     return round(egw * pp * (1.0 - cp) * fd, 6)
 
 
@@ -407,8 +389,12 @@ def compute_freshness_decay(batch_date_str: str, *, half_life_days: float = 14.0
     try:
         dt_b = datetime.strptime(ds, "%Y%m%d").replace(tzinfo=timezone.utc)
         ref = now_utc or datetime.now(timezone.utc)
+        if ref.tzinfo is None:
+            ref = ref.replace(tzinfo=timezone.utc)
+        else:
+            ref = ref.astimezone(timezone.utc)
         age_days = max(0.0, (ref - dt_b).total_seconds() / 86400.0)
-        hl = max(1.0, float(half_life_days))
+        hl = _safe_float(half_life_days, 14.0, lo=1.0)
         return round(float(math.exp(-age_days / hl)), 6)
     except Exception:
         return 0.75
@@ -420,10 +406,10 @@ def compute_candidate_ev_score(
     pyramid_deficit: float = 1.0,
     region_unlock_value: float = 1.0,
 ) -> float:
-    pp = max(0.0, min(1.0, float(pass_prob or 0.0)))
-    cp = max(0.0, min(1.0, float(corr_risk_prob or 0.0)))
-    pd_val = max(0.25, float(pyramid_deficit) if pyramid_deficit is not None else 1.0)
-    ru_val = max(0.5, float(region_unlock_value or 1.0))
+    pp = _safe_float(pass_prob, 0.0, lo=0.0, hi=1.0)
+    cp = _safe_float(corr_risk_prob, 0.0, lo=0.0, hi=1.0)
+    pd_val = _safe_float(pyramid_deficit, 1.0, lo=0.25)
+    ru_val = _safe_float(region_unlock_value, 1.0, lo=0.5)
     return round(pp * (1.0 - cp) * pd_val * ru_val, 6)
 
 

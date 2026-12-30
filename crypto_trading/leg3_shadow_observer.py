@@ -252,7 +252,8 @@ def compute_deflated_sharpe_ratio(
 ) -> float:
     from statistics import NormalDist
 
-    arr = np.asarray(pd.to_numeric(pd.Series(daily_returns), errors="coerce").dropna().to_numpy(dtype=float), dtype=float)
+    arr = np.asarray(pd.to_numeric(pd.Series(daily_returns), errors="coerce").to_numpy(dtype=float), dtype=float)
+    arr = arr[np.isfinite(arr)]
     n = int(len(arr))
     if n < 30:
         return 0.0
@@ -263,13 +264,21 @@ def compute_deflated_sharpe_ratio(
     z = (arr - float(np.mean(arr))) / sd
     skew = float(np.mean(z ** 3))
     kurt = float(np.mean(z ** 4))
+    if not (math.isfinite(sr_daily) and math.isfinite(skew) and math.isfinite(kurt)):
+        return 0.0
     nd = NormalDist()
-    nt = max(2, int(n_trials))
+    try:
+        nt_raw = int(n_trials) if not isinstance(n_trials, bool) else 12
+    except (TypeError, ValueError):
+        nt_raw = 12
+    nt = max(2, nt_raw)
     gamma_e = 0.5772156649
     e_max_z = (1.0 - gamma_e) * nd.inv_cdf(1.0 - 1.0 / nt) + gamma_e * nd.inv_cdf(1.0 - 1.0 / (nt * math.e))
     sr_std = math.sqrt(max(1e-9, (1.0 - skew * sr_daily + ((kurt - 1.0) / 4.0) * (sr_daily ** 2)) / max(1.0, n - 1.0)))
     sr0 = max(0.0, e_max_z / math.sqrt(max(1.0, n - 1.0)))
     z_stat = (sr_daily - sr0) / sr_std
+    if not math.isfinite(z_stat):
+        return 0.0
     z_stat = max(-10.0, min(10.0, z_stat))
     return round(float(nd.cdf(z_stat)), 4)
 
@@ -283,19 +292,40 @@ def simulate_shadow_nav(
     funding_df: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     common_cols = [c for c in weights_df.columns if c in close_df.columns]
-    w = weights_df[common_cols].fillna(0.0).to_numpy(dtype=float)
-    ret = close_df[common_cols].pct_change().fillna(0.0).to_numpy(dtype=float)
+    if not common_cols or weights_df.empty or close_df.empty:
+        empty_s = pd.Series(dtype=float)
+        return {
+            "days": 0,
+            "final_nav": 1.0,
+            "net_return_pct": 0.0,
+            "cagr_pct": 0.0,
+            "sharpe": 0.0,
+            "sortino": 0.0,
+            "max_dd_pct": 0.0,
+            "avg_daily_turnover": 0.0,
+            "fee_drag_sum_pct": 0.0,
+            "funding_carry_sum_pct": 0.0,
+            "dsr": 0.0,
+            "daily_returns": empty_s,
+            "nav_series": empty_s,
+        }
+    w_aligned = weights_df[common_cols].replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    ret_df = close_df[common_cols].pct_change().replace([np.inf, -np.inf], np.nan).reindex(w_aligned.index).fillna(0.0)
+    w = w_aligned.to_numpy(dtype=float)
+    ret = ret_df.to_numpy(dtype=float)
     w_prev = np.vstack([np.zeros((1, len(common_cols))), w[:-1]])
     gross_r = np.sum(w_prev * ret, axis=1)
     turn = np.sum(np.abs(w - w_prev), axis=1)
-    eff_bps = float(fee_bps_per_side) + float(slippage_bps_per_side)
+    fb = float(fee_bps_per_side) if math.isfinite(float(fee_bps_per_side)) else 0.0
+    sb = float(slippage_bps_per_side) if math.isfinite(float(slippage_bps_per_side)) else 0.0
+    eff_bps = max(0.0, fb) + max(0.0, sb)
     cost = turn * (eff_bps / 10000.0)
-    fund_carry = np.zeros(len(weights_df), dtype=float)
+    fund_carry = np.zeros(len(w_aligned), dtype=float)
     if funding_df is not None and not funding_df.empty:
         f_aligned = funding_df.copy()
         f_aligned.index = pd.to_datetime(f_aligned.index, utc=True).normalize()
-        w_idx_norm = pd.to_datetime(weights_df.index, utc=True).normalize()
-        f_mat = f_aligned.reindex(index=w_idx_norm, columns=common_cols).fillna(0.0).to_numpy(dtype=float)
+        w_idx_norm = pd.to_datetime(w_aligned.index, utc=True).normalize()
+        f_mat = f_aligned.reindex(index=w_idx_norm, columns=common_cols).replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy(dtype=float)
         fund_carry = -np.sum(w_prev * f_mat, axis=1)
     net_r = gross_r - cost + fund_carry
     nav = np.cumprod(np.maximum(0.01, 1.0 + net_r))
@@ -472,7 +502,7 @@ def _load_active_reference_daily_returns(market_cache_dir: Path) -> dict[str, pd
 
 
 def _corr_pair(s1: pd.Series, s2: pd.Series, tail_days: int | None = None) -> float | None:
-    df = pd.concat([s1.rename("a"), s2.rename("b")], axis=1).dropna()
+    df = pd.concat([s1.rename("a"), s2.rename("b")], axis=1).replace([np.inf, -np.inf], np.nan).dropna()
     if tail_days is not None:
         df = df.iloc[-tail_days:]
     if len(df) < 10 or float(df["a"].std()) <= 1e-12 or float(df["b"].std()) <= 1e-12:

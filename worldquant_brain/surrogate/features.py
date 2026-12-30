@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Sequence
 
 import numpy as np
@@ -49,10 +50,8 @@ AST_CORR_FEATURE_NAMES: tuple[str, ...] = (
 )
 
 
-def extract_ast_corr_features(expr: str) -> dict[str, float]:
-    s = str(expr or "").strip()
-    if not s:
-        return {k: 0.0 for k in AST_CORR_FEATURE_NAMES}
+@lru_cache(maxsize=32768)
+def _extract_ast_corr_features_cached(s: str) -> tuple[float, ...]:
     ops = extract_operator_counts(s)
     fields = extract_data_fields(s)
     local_vars = extract_local_vars(s)
@@ -69,38 +68,46 @@ def extract_ast_corr_features(expr: str) -> dict[str, float]:
     f_set = set(fields)
     denom_op = float(max(1, op_total))
     denom_f = float(max(1, f_count))
-    return {
-        "ast_depth": float(ast_depth(s)),
-        "ast_op_total": float(op_total),
-        "ast_op_unique": float(op_unique),
-        "ast_field_count": float(f_count),
-        "ast_non_pv_field_count": float(non_pv_count),
-        "ast_local_var_count": float(len(local_vars)),
-        "ast_has_semicolon": 1.0 if ";" in s else 0.0,
-        "ast_has_vector_neut": 1.0 if ops.get("vector_neut", 0) > 0 else 0.0,
-        "ast_has_regression_neut": 1.0 if ops.get("regression_neut", 0) > 0 else 0.0,
-        "ast_has_group_neut": 1.0 if ops.get("group_neutralize", 0) > 0 else 0.0,
-        "ast_has_group_rank": 1.0 if ops.get("group_rank", 0) > 0 else 0.0,
-        "ast_has_group_zscore": 1.0 if ops.get("group_zscore", 0) > 0 else 0.0,
-        "ast_has_trade_when": 1.0 if ops.get("trade_when", 0) > 0 else 0.0,
-        "ast_has_ts_decay": 1.0 if (ops.get("ts_decay_linear", 0) + ops.get("decay_linear", 0) + ops.get("ts_target_tvr_decay", 0)) > 0 else 0.0,
-        "ast_has_ts_corr": 1.0 if ops.get("ts_corr", 0) > 0 else 0.0,
-        "ast_has_ts_regression": 1.0 if ops.get("ts_regression", 0) > 0 else 0.0,
-        "ast_has_ts_backfill": 1.0 if ops.get("ts_backfill", 0) > 0 else 0.0,
-        "ast_has_winsorize": 1.0 if ops.get("winsorize", 0) > 0 else 0.0,
-        "ast_has_zscore": 1.0 if ops.get("zscore", 0) > 0 else 0.0,
-        "ast_has_quantile": 1.0 if ops.get("quantile", 0) > 0 else 0.0,
-        "ast_has_signed_power": 1.0 if ops.get("signed_power", 0) > 0 else 0.0,
-        "ast_has_bucket_or_densify": 1.0 if (ops.get("bucket", 0) + ops.get("densify", 0)) > 0 else 0.0,
-        "ast_max_window_log": float(np.log1p(max(0, max_win))),
-        "ast_non_pv_ratio": float(non_pv_count) / denom_f,
-        "ast_ts_op_ratio": float(ts_ops) / denom_op,
-        "ast_group_op_ratio": float(grp_ops) / denom_op,
-        "ast_skeleton_len_log": float(np.log1p(skel_len)),
-        "ast_canonical_len_log": float(np.log1p(canon_len)),
-        "ast_uses_returns": 1.0 if "returns" in f_set else 0.0,
-        "ast_uses_close_only": 1.0 if f_set == {"close"} else 0.0,
-    }
+    return (
+        float(ast_depth(s)),
+        float(op_total),
+        float(op_unique),
+        float(f_count),
+        float(non_pv_count),
+        float(len(local_vars)),
+        1.0 if ";" in s else 0.0,
+        1.0 if ops.get("vector_neut", 0) > 0 else 0.0,
+        1.0 if ops.get("regression_neut", 0) > 0 else 0.0,
+        1.0 if ops.get("group_neutralize", 0) > 0 else 0.0,
+        1.0 if ops.get("group_rank", 0) > 0 else 0.0,
+        1.0 if ops.get("group_zscore", 0) > 0 else 0.0,
+        1.0 if ops.get("trade_when", 0) > 0 else 0.0,
+        1.0 if (ops.get("ts_decay_linear", 0) + ops.get("decay_linear", 0) + ops.get("ts_target_tvr_decay", 0)) > 0 else 0.0,
+        1.0 if ops.get("ts_corr", 0) > 0 else 0.0,
+        1.0 if ops.get("ts_regression", 0) > 0 else 0.0,
+        1.0 if ops.get("ts_backfill", 0) > 0 else 0.0,
+        1.0 if ops.get("winsorize", 0) > 0 else 0.0,
+        1.0 if ops.get("zscore", 0) > 0 else 0.0,
+        1.0 if ops.get("quantile", 0) > 0 else 0.0,
+        1.0 if ops.get("signed_power", 0) > 0 else 0.0,
+        1.0 if (ops.get("bucket", 0) + ops.get("densify", 0)) > 0 else 0.0,
+        float(np.log1p(max(0, max_win))),
+        float(non_pv_count) / denom_f,
+        float(ts_ops) / denom_op,
+        float(grp_ops) / denom_op,
+        float(np.log1p(skel_len)),
+        float(np.log1p(canon_len)),
+        1.0 if "returns" in f_set else 0.0,
+        1.0 if f_set == {"close"} else 0.0,
+    )
+
+
+def extract_ast_corr_features(expr: str) -> dict[str, float]:
+    s = str(expr or "").strip()
+    if not s:
+        return {k: 0.0 for k in AST_CORR_FEATURE_NAMES}
+    vals = _extract_ast_corr_features_cached(s)
+    return dict(zip(AST_CORR_FEATURE_NAMES, vals))
 
 
 def build_ast_feature_matrix(exprs: Sequence[str]) -> tuple[np.ndarray, list[str]]:
