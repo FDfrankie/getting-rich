@@ -1078,7 +1078,10 @@ class SQLiteEVPriorityQueue:
                        corr_risk_prob, estimated_sec, source, skeleton_hash, payload_json
                 FROM ev_priority_queue
                 WHERE status = 'PENDING'
-                  AND UPPER(COALESCE(region, 'USA')) NOT IN ({placeholders})
+                  AND (
+                      UPPER(COALESCE(region, 'USA')) NOT IN ({placeholders})
+                      OR (UPPER(COALESCE(region, 'USA')) = 'USA' AND COALESCE(delay, 1) = 0)
+                  )
                 ORDER BY ev_per_sec DESC
                 LIMIT ?
             """
@@ -1154,11 +1157,11 @@ class SQLiteEVPriorityQueue:
                 elif b_reg in ("JPN", "ASI", "EUR", "IND", "GBR"):
                     eff_slots = min(eff_slots, heavy_cap)
                 top_slice = b_items[:eff_slots]
-                mean_ev = sum(max(0.01, float(item[0]["ev_per_sec"] or 0.01)) for item in top_slice) / max(1, len(top_slice))
+                batch_ev = sum(max(0.01, float(item[0]["ev_per_sec"] or 0.01)) for item in top_slice)
                 if b_reg == "USA" and b_dly == 0:
-                    mean_ev *= 1.15
-                if mean_ev > best_score:
-                    best_score = mean_ev
+                    batch_ev *= 1.15
+                if batch_ev > best_score:
+                    best_score = batch_ev
                     best_key = b_key
                     best_cap = eff_slots
 

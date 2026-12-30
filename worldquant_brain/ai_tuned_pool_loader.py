@@ -174,6 +174,8 @@ def _is_gold_safe_expression(expression: str) -> bool:
                 return False
         elif ch == ";" and depth > 0:
             return False
+        elif ch in ("{", "}"):
+            return False
     return depth == 0 and in_q is None
 
 

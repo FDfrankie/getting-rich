@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-30T19:04:00.000000+00:00",
-  "head_applied_patch": "P609",
-  "next_patch_id": 610,
+  "updated_at_utc": "2026-12-30T19:26:00.000000+00:00",
+  "head_applied_patch": "P610",
+  "next_patch_id": 611,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -628,10 +628,22 @@
         "worldquant_brain/whitespace_discovery.py",
         "tests/test_p609_market_cache_and_staging_hygiene.py"
       ]
+    },
+    {
+      "patch_id": "P610",
+      "applied_at_utc": "2026-12-30T19:26:00.000000+00:00",
+      "summary": "Deep-audit live-log & test-failure fixes + 12-coin backfilled Crypto validation: (1) block '{'/'}' template-leak expressions (e.g. {p['grp']}) in fastexpr_linter FE10 & ai_tuned_pool_loader _is_gold_safe_expression; (2) fix SQLiteEVPriorityQueue.pop_top_slots to exempt USA|D0 from exclude_regions (fixes p564/p567) and rank homogeneous buckets by total batch_ev instead of unweighted mean_ev (fixes p544); (3) enable semicolon-safe FIX_CORR_ORTHO_CROWDING in post_mortem_repair (fixes p532); (4) skip quarantined model354 EUR seeds and boost 22 clean P608_EUR_OSMOSIS seeds to EVQ #1 (ev/s=0.14); (5) backfilled 12-coin 2x-fee CSCV PBO ablation (REVERT db08/emg35/emg55/ALL12, KEEP CORE5 BASE_SINGLE_IV Testnet live=false).",
+      "files": [
+        "worldquant_brain/fastexpr_linter.py",
+        "worldquant_brain/ai_tuned_pool_loader.py",
+        "worldquant_brain/d0_and_ast_engine.py",
+        "worldquant_brain/post_mortem_repair.py",
+        "tests/test_p610_deep_audit_and_evq_fixes.py"
+      ]
     }
   ],
-  "latest_patch_id": "P609",
-  "last_updated": "2026-12-30T19:04:00Z",
+  "latest_patch_id": "P610",
+  "last_updated": "2026-12-30T19:26:00Z",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "patch_notes": {

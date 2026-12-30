@@ -134,7 +134,7 @@ def build_failure_repair_mutations(
 
     if "PROD_CORRELATION" in codes_u or "SELF_CORRELATION" in codes_u or "CLUSTER_TEST" in codes_u:
         crowd = bank.evaluate_crowding(expr, region=reg)
-        ortho = expr if has_semicolon else bank.auto_orthogonalize(expr, crowd.get("matched_expression") or "ts_zscore(returns, 20)")
+        ortho = bank.auto_orthogonalize(expr, crowd.get("matched_expression") or "ts_zscore(returns, 20)")
         s2 = dict(base_s)
         _neut_cands = ("CROWDING", "STATISTICAL", "SLOW_AND_FAST", "REVERSION_AND_MOMENTUM", "SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET")
         s2["neutralization"] = _pick_supported_neutralization(reg, _neut_cands, exclude=orig_neut)
