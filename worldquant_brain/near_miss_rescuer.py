@@ -9,6 +9,11 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 from quant_core.db import managed_connection
+from worldquant_brain.expr_kernel import (
+    sign_flip_expr as _ek_sign_flip_expr,
+    split_last_semicolon_stmt as _ek_split_last_semicolon_stmt,
+    wrap_last_statement as _ek_wrap_last_statement,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -82,59 +87,15 @@ _P611_RESCUER_SEMICOLON_AND_DOUBLE_WINSOR_HYGIENE = True
 
 
 def _split_last_semicolon_stmt(expr: str) -> tuple[str, str]:
-    s = str(expr or "").strip()
-    if ";" not in s:
-        return "", s
-    depth = 0
-    in_sq = False
-    in_dq = False
-    last_semi = -1
-    for idx, ch in enumerate(s):
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-        elif ch == '"' and not in_sq:
-            in_dq = not in_dq
-        elif not in_sq and not in_dq:
-            if ch == "(":
-                depth += 1
-            elif ch == ")" and depth > 0:
-                depth -= 1
-            elif ch == ";" and depth == 0:
-                last_semi = idx
-    if last_semi < 0:
-        return "", s
-    prefix = s[:last_semi].strip()
-    tail = s[last_semi + 1 :].strip()
-    if not tail:
-        return "", s
-    return prefix, tail
+    return _ek_split_last_semicolon_stmt(expr)
 
 
 def _wrap_last_stmt(expr: str, fn: Callable[[str], str]) -> str:
-    prefix, tail = _split_last_semicolon_stmt(expr)
-    wrapped = fn(tail)
-    return f"{prefix}; {wrapped}" if prefix else wrapped
+    return _ek_wrap_last_statement(expr, fn)
 
 
 def _strip_outer_neg_parens(expr: str) -> str:
-    prefix, tail = _split_last_semicolon_stmt(expr)
-    if tail.startswith("-(") and tail.endswith(")"):
-        depth = 0
-        for idx, ch in enumerate(tail[1:], start=1):
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    if idx == len(tail) - 1:
-                        inner = tail[2:-1].strip()
-                        return f"{prefix}; {inner}" if prefix else inner
-                    break
-    if tail.startswith("-") and not tail.startswith("-("):
-        inner = tail[1:].strip()
-        return f"{prefix}; {inner}" if prefix else inner
-    neg_tail = f"-({tail})"
-    return f"{prefix}; {neg_tail}" if prefix else neg_tail
+    return _ek_sign_flip_expr(expr)
 
 
 def _pick_distinct_2x_neut(preferred: str, current_neut: str, reg_u: str) -> str:

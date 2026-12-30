@@ -2946,83 +2946,18 @@ def train_brain_surrogate_models(
     pass_accept = bool(pass_clf is not None and pass_auc > float(min_auc_to_save))
     corr_accept = True
     if corr_conditional_used:
-        if float(corr_auc) < 0.65 or float(corr_ece) > 0.18:
-            corr_accept = False
-        elif _prev_m:
-            _prev_ece_raw = _prev_m.get("corr_ece")
-            _prev_ece = float(_prev_ece_raw) if _prev_ece_raw is not None else None
-            _prev_brier_raw = _prev_m.get("corr_brier")
-            _prev_brier = float(_prev_brier_raw) if _prev_brier_raw is not None else None
-            _prev_est = str(_prev_m.get("estimator_kind") or "")
-            _prev_auc_raw = _prev_m.get("corr_auc")
-            _prev_auc = float(_prev_auc_raw) if _prev_auc_raw is not None else 0.0
-            _prev_tr_n = int(_prev_m.get("corr_train_rows") or 0)
-            _imp_ece = (_prev_ece is not None) and (float(corr_ece) <= (_prev_ece - 0.005))
-            _imp_brier = (_prev_brier is not None) and (float(corr_brier) <= (_prev_brier - 0.005))
-            _imp_auc_brier = (
-                float(corr_auc) >= (_prev_auc + 0.005)
-                and (_prev_brier is None or float(corr_brier) <= _prev_brier - 0.002)
-            )
-            _no_reg_ece = (_prev_ece is None) or (float(corr_ece) <= (_prev_ece + 0.015))
-            _no_reg_brier = (_prev_brier is None) or (float(corr_brier) <= (_prev_brier + 0.010))
-            _prev_wr_raw = _prev_m.get("within_region_corr_auc")
-            _prev_wr = float(_prev_wr_raw) if _prev_wr_raw is not None else None
-            _no_reg_wr = (_prev_wr is None) or (corr_within_auc is None) or (float(corr_within_auc) >= _prev_wr - 0.02)
-            _prev_rd_m = (
-                _prev_m.get("corr_region_delay_metrics")
-                if isinstance(_prev_m.get("corr_region_delay_metrics"), dict) and _prev_m.get("corr_region_delay_metrics")
-                else (_prev_m.get("regional_delay_metrics") if isinstance(_prev_m.get("regional_delay_metrics"), dict) else {})
-            )
-            _slice_collapsed = False
-            for _sk, _prev_sm in _prev_rd_m.items():
-                if not isinstance(_prev_sm, dict):
-                    continue
-                _new_sm = corr_rd_metrics.get(_sk) if isinstance(corr_rd_metrics, dict) else None
-                if not isinstance(_new_sm, dict):
-                    continue
-                _sn = int(_new_sm.get("n") or 0)
-                _p_sauc = _prev_sm.get("auc")
-                _n_sauc = _new_sm.get("auc")
-                if _sn >= 15 and _p_sauc is not None and _n_sauc is not None and float(_p_sauc) >= 0.55 and float(_n_sauc) < 0.45:
-                    _slice_collapsed = True
-                    break
-            _fresh_non_regress = (
-                corr_train_n > _prev_tr_n
-                and float(corr_auc) >= _prev_auc - 0.02
-                and _no_reg_ece
-                and _no_reg_brier
-                and _no_reg_wr
-                and (not _slice_collapsed)
-            )
-            _v5_upgrade = (
-                _prev_est in ("", "xgb_prior_shift", "xgb_lr_smooth_eb")
-                and corr_estimator_kind in ("xgb_raw", "xgb_lr_blend_raw")
-                and float(corr_auc) >= _prev_auc - 0.04
-                and float(corr_ece) <= 0.10
-                and (_prev_brier is None or float(corr_brier) <= _prev_brier + 0.015)
-                and _no_reg_wr
-                and (not _slice_collapsed)
-                and (
-                    (_prev_ece is None or float(corr_ece) <= _prev_ece - 0.003)
-                    or (
-                        _prev_wr is not None
-                        and corr_within_auc is not None
-                        and float(corr_within_auc) >= _prev_wr + 0.05
-                    )
-                )
-            )
-            _auc_jump_upgrade = (
-                corr_train_n > _prev_tr_n
-                and corr_estimator_kind in ("xgb_raw", "xgb_lr_blend_raw")
-                and float(corr_auc) >= _prev_auc + 0.03
-                and float(corr_ece) <= 0.10
-                and _no_reg_wr
-                and (not _slice_collapsed)
-            )
-            if ((_prev_ece is None and _prev_brier is None) and float(corr_auc) >= _prev_auc - 0.01) or _v5_upgrade or _auc_jump_upgrade or _fresh_non_regress or ((_imp_ece or _imp_brier or _imp_auc_brier) and _no_reg_ece and _no_reg_brier and _no_reg_wr and (not _slice_collapsed)):
-                corr_accept = True
-            else:
-                corr_accept = False
+        from worldquant_brain.surrogate import evaluate_corr_promotion as _eval_corr_promo
+        _gate_dec = _eval_corr_promo(
+            corr_auc=float(corr_auc),
+            corr_brier=float(corr_brier),
+            corr_ece=float(corr_ece),
+            corr_within_auc=float(corr_within_auc) if corr_within_auc is not None else None,
+            corr_train_n=int(corr_train_n),
+            corr_estimator_kind=str(corr_estimator_kind),
+            corr_rd_metrics=corr_rd_metrics if isinstance(corr_rd_metrics, dict) else {},
+            prev_meta=_prev_m if isinstance(_prev_m, dict) else {},
+        )
+        corr_accept = bool(_gate_dec.accepted)
 
     _use_pass_new = pass_accept or (not _prev_art.get("pass_model"))
     _use_corr_new = corr_accept
@@ -3095,6 +3030,11 @@ def train_brain_surrogate_models(
             "chronological_split": {"train": int(cut), "val": int(len(X_arr) - cut)} if _use_pass_new else (_prev_art.get("chronological_split") or {"train": int(_prev_m.get("train_rows") or 0), "val": int(_prev_m.get("val_rows") or 0)}),
             "corr_chronological_split": _eff_corr_split,
         }
+        from worldquant_brain.surrogate import verify_estimator_kind as _verify_est_kind
+        if _use_corr_new and _eff_corr_model is not None:
+            _ek_ok, _ek_note = _verify_est_kind(_eff_corr_model, _eff_corr_est_kind)
+            if not _ek_ok:
+                raise ValueError(f"Surrogate artifact estimator_kind mismatch: {_ek_note}")
         _atomic_write_bytes(model_path, _pkl.dumps(art, protocol=_pkl.HIGHEST_PROTOCOL))
         meta = {
             "train_rows": int(art["chronological_split"]["train"]),

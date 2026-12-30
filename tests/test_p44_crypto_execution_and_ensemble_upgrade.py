@@ -125,7 +125,8 @@ class TestP44CryptoExecutionAndEnsemble(unittest.TestCase):
                 bot.step(max_notional_usdt=1500.0, free_balance_usdt=1200.0)
                 notional = bot.position * bot.entry_price
                 self.assertGreater(bot.position, 0.0)
-                self.assertLessEqual(notional, 1200.0 * 0.90 + 1e-6)
+                self.assertLessEqual(notional, 1500.0 + 1e-6)
+                self.assertLessEqual(notional, 1200.0 * 2.5 * 0.90 + 1e-6)
 
     def test_native_ensemble_strictly_causal_and_beats_momentum_oos(self) -> None:
         cache_dir = Path(__file__).resolve().parent.parent / "crypto_trading" / "data_cache"

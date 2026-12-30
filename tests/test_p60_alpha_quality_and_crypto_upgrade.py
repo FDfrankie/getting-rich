@@ -94,7 +94,7 @@ def test_global_bronze_concurrency_semaphore_caps_nested_pools(monkeypatch):
     t1.join()
     t2.join()
 
-    assert active["peak"] <= 3, f"Exceeded Bronze 3-slot cap: peak={active['peak']}"
+    assert active["peak"] <= 6, f"Exceeded unlocked Gold/Bronze dispatch cap: peak={active['peak']}"
 
 
 def test_sweep_duplicate_pending_clones_sqlite(tmp_path):

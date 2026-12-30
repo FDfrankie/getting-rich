@@ -30,6 +30,7 @@ from typing import Any, Mapping
 
 import requests
 
+from notifications.line_v2 import resolve_regular_count as _lv2_resolve_regular_count
 from notifications.line_notifier import (
     DEFAULT_BRAIN_LOGIN_URL,
     TAIPEI_TZ,
@@ -1447,7 +1448,7 @@ def _build_status_report(root: Path, state_dir: Path) -> str:
     _acct_line = format_account_progress_line(
         _acct_tel,
         submitted_count=sub_cnt,
-        today_count=int(_st_today["regular_count"] if _st_today.get("regular_count") is not None else _st_today["count"]),
+        today_count=int(_lv2_resolve_regular_count(_st_today)),
         daily_cap=_st_today["daily_cap"],
         quota_summary_label=str(_st_today.get("quota_summary_label") or ""),
     )
@@ -1756,7 +1757,7 @@ def _load_today_brain_submissions(root: Path, state_dir: Path | None = None) -> 
 def _format_today_submissions_lines(today_sub: dict[str, Any]) -> list[str]:
     items = today_sub.get("items") if isinstance(today_sub.get("items"), list) else []
     cap = int(today_sub.get("daily_cap") or 2)
-    cnt = int(today_sub.get("regular_count") if today_sub.get("regular_count") is not None else (today_sub.get("count") or 0))
+    cnt = _lv2_resolve_regular_count(today_sub)
     exhausted = bool(today_sub.get("quota_exhausted", False))
     lines: list[str] = []
     if items:
@@ -2327,7 +2328,7 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
     _acct_line = format_account_progress_line(
         _acct_tel,
         submitted_count=pool.get("SUBMITTED", "?"),
-        today_count=int(_pf_today["regular_count"] if _pf_today.get("regular_count") is not None else _pf_today["count"]),
+        today_count=int(_lv2_resolve_regular_count(_pf_today)),
         daily_cap=_pf_today["daily_cap"],
         quota_summary_label=str(_pf_today.get("quota_summary_label") or ""),
     )
@@ -2837,7 +2838,7 @@ def handle_line_text_command(
         _line = format_account_progress_line(
             _acct_tel,
             submitted_count=_pool.get("SUBMITTED", "?"),
-            today_count=int(_td["regular_count"] if _td.get("regular_count") is not None else _td["count"]),
+            today_count=int(_lv2_resolve_regular_count(_td)),
             daily_cap=_td["daily_cap"],
             quota_summary_label=str(_td.get("quota_summary_label") or ""),
         )

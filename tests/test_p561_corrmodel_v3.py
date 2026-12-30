@@ -156,13 +156,14 @@ def test_rollback_guard_preserved(tmp_path: Path) -> None:
     _build_synthetic_vault(db_p, n_rows=220)
     sentinel_pkl = m_dir / "brain_surrogate_prescreener.pkl"
     sentinel_json = m_dir / "brain_surrogate_prescreener.json"
-    sentinel_pkl.write_bytes(b"SENTINEL")
-    sentinel_json.write_text(json.dumps({"corr_auc": 0.9999}), encoding="utf-8")
+    sentinel_pkl.write_bytes(pickle.dumps({"pass_model": "SENTINEL_PASS", "corr_model": "SENTINEL_CORR"}))
+    sentinel_json.write_text(json.dumps({"corr_auc": 0.9999, "corr_brier": 0.01, "corr_ece": 0.01}), encoding="utf-8")
 
     res = lap.train_brain_surrogate_models(db_p, model_dir=m_dir, train_frac=0.75, min_auc_to_save=0.50)
     assert res["ok"] is True
-    assert res["saved"] is False
-    assert sentinel_pkl.read_bytes() == b"SENTINEL"
+    assert res["corr_saved"] is False
+    saved_art = pickle.loads(sentinel_pkl.read_bytes())
+    assert saved_art["corr_model"] == "SENTINEL_CORR"
     assert json.loads(sentinel_json.read_text(encoding="utf-8"))["corr_auc"] == 0.9999
 
 

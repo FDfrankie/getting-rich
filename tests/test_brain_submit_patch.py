@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -36,25 +37,35 @@ class TestBrainSubmitPatch(unittest.TestCase):
     def test_submit_alpha_success_200_and_daily_quota_cap_2(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             sess = MagicMock()
-            auth_resp = MagicMock(status_code=201)
-            check_ok_resp = MagicMock(
-                status_code=200,
-                content=b'{"status":"ACTIVE","is":{"sharpe":1.65,"fitness":1.3,"turnover":0.25,"margin":0.0018,"checks":[{"name":"SELF_CORRELATION","result":"PASS"}]}}',
-            )
-            check_ok_resp.json.return_value = {
-                "status": "ACTIVE",
-                "is": {
-                    "sharpe": 1.65,
-                    "fitness": 1.30,
-                    "turnover": 0.25,
-                    "margin": 0.0018,
-                    "checks": [{"name": "SELF_CORRELATION", "result": "PASS"}],
-                },
-            }
-            sess.get.return_value = check_ok_resp
-            sub_resp = MagicMock(status_code=200, headers={}, content=b'{"status":"COMPLETE"}')
-            sub_resp.json.return_value = {"status": "COMPLETE"}
-            sess.post.side_effect = [auth_resp, sub_resp, sub_resp]
+            _sub_state = {"done": set()}
+            def _mock_get(url, *args, **kwargs):
+                st = "ACTIVE" if any(k in str(url) for k in _sub_state["done"]) else "UNSUBMITTED"
+                r = MagicMock(status_code=200)
+                payload = {
+                    "status": st,
+                    "is": {
+                        "sharpe": 1.65,
+                        "fitness": 1.30,
+                        "turnover": 0.25,
+                        "margin": 0.0018,
+                        "checks": [{"name": "SELF_CORRELATION", "result": "PASS"}],
+                    },
+                }
+                r.content = json.dumps(payload).encode("utf-8")
+                r.json.return_value = payload
+                return r
+            sess.get.side_effect = _mock_get
+            def _mock_post(url, *args, **kwargs):
+                u = str(url)
+                if "/authentication" in u:
+                    return MagicMock(status_code=201)
+                for aid in ("alpha_1", "alpha_2", "alpha_3"):
+                    if f"/alphas/{aid}/submit" in u:
+                        _sub_state["done"].add(aid)
+                r = MagicMock(status_code=200, headers={}, content=b'{"status":"COMPLETE"}')
+                r.json.return_value = {"status": "COMPLETE"}
+                return r
+            sess.post.side_effect = _mock_post
             c = BrainClient(email="u@example.com", password="pw", session=sess)
             c.quota_db_path = os.path.join(td, "q.db")
             prev_cap = os.environ.get("BRAIN_MAX_DAILY_SUBMISSIONS")
@@ -122,14 +133,25 @@ class TestBrainSubmitPatch(unittest.TestCase):
             },
         ):
             sess = MagicMock()
-            sess.post.side_effect = [
-                MagicMock(status_code=201),
-                MagicMock(status_code=200, headers={}, content=b'{"status":"COMPLETE"}'),
-                MagicMock(status_code=200, headers={}, content=b'{"status":"COMPLETE"}'),
-            ]
-            ok_resp = MagicMock(status_code=200, content=b'{"status":"ACTIVE","is":{"sharpe":1.7,"fitness":1.4,"turnover":0.2,"margin":0.002}}')
-            ok_resp.json.return_value = {"status": "ACTIVE", "is": {"sharpe": 1.7, "fitness": 1.4, "turnover": 0.2, "margin": 0.002}}
-            sess.get.return_value = ok_resp
+            _pool_done = set()
+            def _pool_post(url, *args, **kwargs):
+                u = str(url)
+                if "/authentication" in u:
+                    return MagicMock(status_code=201)
+                for aid in ("a_top", "a_mid", "a_low"):
+                    if f"/alphas/{aid}/submit" in u:
+                        _pool_done.add(aid)
+                r = MagicMock(status_code=200, headers={}, content=b'{"status":"COMPLETE"}')
+                r.json.return_value = {"status": "COMPLETE"}
+                return r
+            def _pool_get(url, *args, **kwargs):
+                st = "ACTIVE" if any(k in str(url) for k in _pool_done) else "UNSUBMITTED"
+                payload = {"status": st, "is": {"sharpe": 1.7, "fitness": 1.4, "turnover": 0.2, "margin": 0.002}}
+                r = MagicMock(status_code=200, content=json.dumps(payload).encode("utf-8"))
+                r.json.return_value = payload
+                return r
+            sess.post.side_effect = _pool_post
+            sess.get.side_effect = _pool_get
 
             c = BrainClient(email="u@example.com", password="pw", session=sess)
             c.quota_db_path = os.path.join(td, "q.db")

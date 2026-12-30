@@ -108,6 +108,7 @@ def _run_partial_tp_case(side: str, tmp_path: pathlib.Path, monkeypatch):
             return out
 
     bot = CryptoTradingBot(symbol="BTC/USDT", strategy=_DummyStrat(102.5), exec_timeframe="5m")
+    bot.strategy_execution_mode = "DISCRETE"
     bot.position_side = side
     bot.position = 1.0
     bot.entry_price = 100.0
@@ -117,7 +118,7 @@ def _run_partial_tp_case(side: str, tmp_path: pathlib.Path, monkeypatch):
     bot.partial_tp_taken = False
 
     exec_orders: list[dict] = []
-    bot.execute_order = lambda s, amt, px, reason="", reduce_only=False, prefer_maker=True: exec_orders.append(
+    bot.execute_order = lambda s, amt, px, reason="", reduce_only=False, prefer_maker=True, **kwargs: exec_orders.append(
         {"side": s, "amount": amt, "price": px, "reason": reason, "reduce_only": reduce_only, "prefer_maker": prefer_maker}
     )
 

@@ -10,6 +10,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from worldquant_brain.expr_kernel import (
+    split_last_semicolon_stmt as _ek_split_last_semicolon_stmt,
+    swap_group_token as _ek_swap_group_token,
+)
 from worldquant_brain.shared_constants import (
     APAC_MAX_TRADE_REGIONS as _APAC_MAX_TRADE_REGIONS,
     LOW_TO_DECAY_REGIONS as _LOW_TO_DECAY_REGIONS,
@@ -227,41 +231,12 @@ def _pick_group(region: str, rng: random.Random) -> str:
 
 
 def _split_top_level_semicolon(expr: str) -> tuple[str, str]:
-    text = str(expr or "").strip()
-    depth = 0
-    quote = ""
-    escaped = False
-    last_semi = -1
-    for idx, ch in enumerate(text):
-        if quote:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == quote:
-                quote = ""
-            continue
-        if ch in ("'", '"'):
-            quote = ch
-        elif ch == "(":
-            depth += 1
-        elif ch == ")" and depth > 0:
-            depth -= 1
-        elif ch == ";" and depth == 0:
-            last_semi = idx
-    if last_semi < 0:
-        return "", text
-    return text[: last_semi + 1].strip(), text[last_semi + 1 :].strip()
+    prefix, tail = _ek_split_last_semicolon_stmt(expr)
+    return (f"{prefix};", tail) if prefix else ("", tail)
 
 
 def _swap_group_token(expr: str, target_group: str) -> str:
-    for g in ("subindustry", "industry", "sector", "country"):
-        if g == target_group:
-            continue
-        pattern = rf"\b{re.escape(g)}\b"
-        if re.search(pattern, expr):
-            return re.sub(pattern, target_group, expr, count=1)
-    return expr
+    return _ek_swap_group_token(expr, target_group)
 
 
 def _synth_survey_motif(

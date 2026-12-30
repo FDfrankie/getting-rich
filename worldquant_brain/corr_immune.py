@@ -15,6 +15,13 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from quant_core.db import managed_connection
+from worldquant_brain.expr_kernel import (
+    extract_data_fields as _ek_extract_data_fields,
+    extract_local_vars as _ek_extract_local_vars,
+    split_last_semicolon_stmt as _ek_split_last_semicolon_stmt,
+    strip_outer_parens as _ek_strip_outer_parens,
+    try_parse_ast as _ek_try_parse_ast,
+)
 from worldquant_brain.fastexpr_linter import _split_top_args
 
 _CI_CACHE_LOCK = threading.Lock()
@@ -132,48 +139,12 @@ _ASSIGN_LHS_RE = re.compile(r"(?:^|;)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)")
 
 
 def _last_top_level_stmt(expr: str) -> str:
-    s = str(expr or "").strip()
-    if ";" not in s:
-        return s
-    depth = 0
-    in_sq = False
-    in_dq = False
-    last_semi = -1
-    for idx, ch in enumerate(s):
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-        elif ch == '"' and not in_sq:
-            in_dq = not in_dq
-        elif not in_sq and not in_dq:
-            if ch == "(":
-                depth += 1
-            elif ch == ")" and depth > 0:
-                depth -= 1
-            elif ch == ";" and depth == 0:
-                last_semi = idx
-    if last_semi < 0:
-        return s
-    tail = s[last_semi + 1 :].strip()
-    return tail if tail else s
+    _, tail = _ek_split_last_semicolon_stmt(expr)
+    return tail
 
 
 def _strip_outer_parens(expr: str) -> str:
-    s = str(expr or "").strip()
-    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
-        depth = 0
-        matched = True
-        for i, ch in enumerate(s):
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0 and i < len(s) - 1:
-                    matched = False
-                    break
-        if not matched or depth != 0:
-            break
-        s = s[1:-1].strip()
-    return s
+    return _ek_strip_outer_parens(expr)
 
 
 def strip_cosmetic_wrappers(expr: str) -> str:
@@ -224,8 +195,14 @@ def core_signal_signature(expr: str) -> str:
 def extract_data_fields(expr: str) -> list[str]:
     """Return ordered unique non-operator identifiers used as data fields in expr."""
     s = str(expr or "")
+    parsed, _ = _ek_try_parse_ast(s)
+    if parsed is not None:
+        return [
+            f for f in _ek_extract_data_fields(s)
+            if f not in _NON_FIELD_PARAM_WORDS and not f.isdigit()
+        ]
     ops = {o.lower() for o in _OP_RE.findall(s)}
-    local_vars = {v.lower() for v in _ASSIGN_LHS_RE.findall(s)}
+    local_vars = set(_ek_extract_local_vars(s)) | {v.lower() for v in _ASSIGN_LHS_RE.findall(s)}
     out: list[str] = []
     seen: set[str] = set()
     for tok in _IDENT_RE.findall(s):

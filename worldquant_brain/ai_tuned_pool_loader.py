@@ -654,6 +654,7 @@ def load_ai_tuned_pool_batch(
                             _VAULT_CANON_NORMS_CACHE[_db_cache_k] = (_now_cn, _excl_cn)
                         _t_fidx = None
                         _t_qfields: set[tuple[str, str]] | None = None
+                        _t_qdatasets: set[tuple[str, str]] = set()
                         if (not os.getenv("PYTEST_CURRENT_TEST")) or (pool_dir is None):
                             try:
                                 _tfi_hit = _FIELD_INDEX_CACHE.get(_db_cache_k)

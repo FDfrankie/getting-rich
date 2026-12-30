@@ -58,11 +58,25 @@ def _is_auth_rate_or_captcha_error(text: str) -> bool:
 _LAST_AUTH_FAIL_WALL_TS: float = 0.0
 
 
-def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
+def _ensure_authenticated(
+    client: Any,
+    *,
+    force_refresh: bool = False,
+    caller_ts: float | None = None,
+    min_ok_gen: int | None = None,
+) -> bool:
     """Serialize authentication/refresh under _AUTH_LOCK with a 30s failure cooldown."""
     global _LAST_AUTH_FAIL_TS, _LAST_AUTH_FAIL_WALL_TS
+    _req_gen = (
+        int(min_ok_gen)
+        if min_ok_gen is not None
+        else (int(getattr(client, "_multi_sim_auth_ok_gen", 0) or 0) if caller_ts is not None else None)
+    )
     with _AUTH_LOCK:
         now = time.monotonic()
+        _cur_gen = int(getattr(client, "_multi_sim_auth_ok_gen", 0) or 0)
+        if force_refresh and getattr(client, "is_authenticated", False) and _req_gen is not None and _cur_gen > _req_gen:
+            return True
         fail_ts = max(
             float(getattr(client, "_multi_sim_last_auth_fail_ts", 0.0) or 0.0),
             float(_LAST_AUTH_FAIL_TS or 0.0),
@@ -141,6 +155,7 @@ def _ensure_authenticated(client: Any, *, force_refresh: bool = False) -> bool:
             try:
                 setattr(client, "_multi_sim_last_auth_fail_ts", 0.0)
                 setattr(client, "_multi_sim_last_auth_ok_ts", now_after)
+                setattr(client, "_multi_sim_auth_ok_gen", int(getattr(client, "_multi_sim_auth_ok_gen", 0) or 0) + 1)
             except Exception as _silent_exc:
                 logger.debug("worldquant_brain/multi_sim_client.py:L50 suppressed exception: %s", _silent_exc)
             return True
@@ -634,6 +649,7 @@ def _request_with_retry(
     refreshed_401 = False
     attempt = 0
     while True:
+        _pre_req_gen = int(getattr(client, "_multi_sim_auth_ok_gen", 0) or 0)
         try:
             resp = client.session.request(method, url, json=json_body, params=params, timeout=timeout)
         except _net_excs:
@@ -645,7 +661,7 @@ def _request_with_retry(
         code = int(getattr(resp, "status_code", 0) or 0)
         if code == 401 and not refreshed_401:
             refreshed_401 = True
-            if _ensure_authenticated(client, force_refresh=True):
+            if _ensure_authenticated(client, force_refresh=True, min_ok_gen=_pre_req_gen):
                 continue
             return resp
         if code == 403:

@@ -247,17 +247,31 @@ def test_p107_submit_api_consultant_quotas_db_sync_patch_transient_and_superalph
 
     db_flush = tmp_path / "flush_cons.db"
     sess = MagicMock()
-    sess.post.side_effect = [
-        MagicMock(status_code=201),
-        MagicMock(status_code=200, headers={}, content=b'{"status":"COMPLETE"}'),
-    ]
+    _c_done = set()
+    def _c_post(url, *args, **kwargs):
+        u = str(url)
+        if "/authentication" in u:
+            return MagicMock(status_code=201)
+        for aid in ("SK_WEAK", "SK_BEST"):
+            if f"/alphas/{aid}/submit" in u:
+                _c_done.add(aid)
+        r = MagicMock(status_code=200, headers={}, content=b'{"status":"COMPLETE"}')
+        r.json.return_value = {"status": "COMPLETE"}
+        return r
+    def _c_get(url, *args, **kwargs):
+        st = "ACTIVE" if any(k in str(url) for k in _c_done) else "UNSUBMITTED"
+        payload = {"status": st, "regular": {"code": "rank(cashflow_op / cap)"}, "settings": {"region": "USA", "delay": 1}, "is": {"sharpe": 2.4, "fitness": 1.8, "turnover": 0.15, "margin": 0.0012, "checks": [{"name": "SELF_CORRELATION", "result": "PASS"}]}}
+        r = MagicMock(status_code=200, content=json.dumps(payload).encode("utf-8"))
+        r.json.return_value = payload
+        return r
+    sess.post.side_effect = _c_post
     sess.patch.return_value = MagicMock(status_code=200)
     ok_get = MagicMock(
         status_code=200,
-        content=b'{"status":"ACTIVE","regular":{"code":"rank(cashflow_op / cap)"},"settings":{"region":"USA","delay":1},"is":{"sharpe":2.4,"fitness":1.8,"turnover":0.15,"margin":0.0012,"checks":[{"name":"SELF_CORRELATION","result":"PASS"}]}}',
+        content=b'{"status":"UNSUBMITTED","regular":{"code":"rank(cashflow_op / cap)"},"settings":{"region":"USA","delay":1},"is":{"sharpe":2.4,"fitness":1.8,"turnover":0.15,"margin":0.0012,"checks":[{"name":"SELF_CORRELATION","result":"PASS"}]}}',
     )
     ok_get.json.return_value = json.loads(ok_get.content.decode("utf-8"))
-    sess.get.return_value = ok_get
+    sess.get.side_effect = _c_get
 
     c_cons = BrainClient(
         email="u@example.com",
@@ -332,12 +346,25 @@ def test_p107_submit_api_consultant_quotas_db_sync_patch_transient_and_superalph
         st_ver = conn.execute("SELECT status FROM brain_candidate_pool WHERE alpha_id='A_VERIFY_KEEP'").fetchone()
     assert st_ver is not None and st_ver[0] in ("PENDING", "CONSULTANT_RESERVE")
 
+    _sa_done = set()
+    def _sa_post(url, *args, **kwargs):
+        u = str(url)
+        if "/authentication" in u:
+            return MagicMock(status_code=201)
+        if "/SA_DAILY_1/submit" in u:
+            _sa_done.add("SA_DAILY_1")
+        r = MagicMock(status_code=200, headers={}, content=b'{"status":"COMPLETE"}')
+        r.json.return_value = {"status": "COMPLETE"}
+        return r
+    def _sa_get(url, *args, **kwargs):
+        st = "ACTIVE" if "SA_DAILY_1" in _sa_done else "UNSUBMITTED"
+        payload = {"status": st, "regular": {"code": "rank(cashflow_op / cap)"}, "settings": {"region": "USA", "delay": 1}, "is": {"sharpe": 2.4, "fitness": 1.8, "turnover": 0.15, "margin": 0.0012, "checks": [{"name": "SELF_CORRELATION", "result": "PASS"}]}}
+        r = MagicMock(status_code=200, content=json.dumps(payload).encode("utf-8"))
+        r.json.return_value = payload
+        return r
     sess_sa = MagicMock()
-    sess_sa.post.side_effect = [
-        MagicMock(status_code=201),
-        MagicMock(status_code=200, headers={}, content=b'{"status":"COMPLETE"}'),
-    ]
-    sess_sa.get.return_value = ok_get
+    sess_sa.post.side_effect = _sa_post
+    sess_sa.get.side_effect = _sa_get
     sess_sa.patch.return_value = MagicMock(status_code=200)
     db_sa = tmp_path / "db_sa.db"
     c_sa = BrainClient(

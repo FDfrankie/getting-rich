@@ -12,6 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from worldquant_brain.consultant_rules import get_delay_submission_thresholds
+from worldquant_brain.expr_kernel import (
+    extract_local_vars as _ek_extract_local_vars,
+    try_parse_ast as _ek_try_parse_ast,
+)
 
 _TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?|[(),=+\-*/<>^]")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -112,7 +116,13 @@ def _extract_tokens(expr: str) -> List[str]:
 
 def _extract_ops_and_fields(expr: str) -> Tuple[List[str], List[str]]:
     toks = _extract_tokens(expr)
-    local_vars = {v.lower() for v in _ASSIGN_LHS_RE.findall(str(expr or ""))} if isinstance(expr, str) else set()
+    expr_s = str(expr or "") if isinstance(expr, str) else ""
+    parsed, _ = _ek_try_parse_ast(expr_s)
+    local_vars = (
+        set(_ek_extract_local_vars(expr_s))
+        if parsed is not None
+        else ({v.lower() for v in _ASSIGN_LHS_RE.findall(expr_s)} if expr_s else set())
+    )
     ops: List[str] = []
     fields: List[str] = []
     n = len(toks)

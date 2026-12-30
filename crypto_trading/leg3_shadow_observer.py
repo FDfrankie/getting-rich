@@ -543,19 +543,8 @@ def _refresh_closed_market_cache(
                     new_rows.append(row_obj)
                 if not new_rows:
                     continue
-                df_new = pd.DataFrame(new_rows)
-                cols_keep = list(df_old.columns)
-                merged = pd.concat([df_old, df_new.reindex(columns=cols_keep)], ignore_index=True)
-                merged = merged.drop_duplicates(subset=["OpenTime"], keep="last").sort_values("OpenTime")
-                if "Timestamp" in merged.columns:
-                    ts_blank = merged["Timestamp"].isna() | (merged["Timestamp"].astype(str).str.strip().isin(["", "nan", "NaN", "None"]))
-                    if bool(ts_blank.any()):
-                        ot_num = pd.to_numeric(merged.loc[ts_blank, "OpenTime"], errors="coerce")
-                        merged.loc[ts_blank, "Timestamp"] = pd.to_datetime(ot_num, unit="ms", utc=True).dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
-                tmp_csv = csv_p.with_suffix(csv_p.suffix + f".{os.getpid()}.tmp")
-                merged.to_csv(tmp_csv, index=False, lineterminator="\n")
-                os.replace(tmp_csv, csv_p)
-                appended_total += len(new_rows)
+                from crypto_trading.market_data_store import merge_and_save_ohlcv as _mds_merge_save
+                appended_total += _mds_merge_save(csv_p, df_old, new_rows)
             except Exception as exc:
                 errors += 1
                 _logger.debug("Leg3 kline refresh skipped for %s %s: %s", sym, iv, exc)

@@ -310,4 +310,4 @@ def test_corrmodel_decoupled_save_keys_present() -> None:
     assert '"pass_saved": bool(pass_accept)' in src
     assert '"corr_saved": bool(corr_accept)' in src
     assert "_use_pass_new = pass_accept or (not _prev_art.get(\"pass_model\"))" in src
-    assert "_use_corr_new = corr_accept or (not _prev_art.get(\"corr_model\"))" in src
+    assert "_use_corr_new = corr_accept" in src

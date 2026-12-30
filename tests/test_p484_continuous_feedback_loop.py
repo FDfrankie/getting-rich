@@ -80,7 +80,7 @@ def test_p484_crypto_feedback_cycle_and_clamping(tmp_path: Path) -> None:
             {
                 "live_order_entry_approved": False,
                 "profiles": [
-                    {"symbol": "SOLUSDT", "strategy": "fib_condprob_15m", "timeframe": "15m", "verdict": "PROMOTE"},
+                    {"symbol": "SOLUSDT", "strategy": "fib_condprob_15m", "timeframe": "15m", "verdict": "PROMOTE", "full_trades": 60},
                     {"symbol": "XRPUSDT", "strategy": "vol_squeeze_funding_4h", "timeframe": "4h", "verdict": "PROMOTE"},
                 ],
             }
