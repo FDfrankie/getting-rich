@@ -942,7 +942,9 @@ def build_ai_tuned_triage_index(
         "elapsed_seconds": elapsed,
     }
     target_report.parent.mkdir(parents=True, exist_ok=True)
-    target_report.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _tmp_rep = target_report.with_suffix(target_report.suffix + f".{os.getpid()}.tmp")
+    _tmp_rep.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    os.replace(_tmp_rep, target_report)
     return report
 
 

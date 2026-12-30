@@ -1756,7 +1756,7 @@ def _load_today_brain_submissions(root: Path, state_dir: Path | None = None) -> 
 def _format_today_submissions_lines(today_sub: dict[str, Any]) -> list[str]:
     items = today_sub.get("items") if isinstance(today_sub.get("items"), list) else []
     cap = int(today_sub.get("daily_cap") or 2)
-    cnt = int(today_sub.get("count") or 0)
+    cnt = int(today_sub.get("regular_count") if today_sub.get("regular_count") is not None else (today_sub.get("count") or 0))
     exhausted = bool(today_sub.get("quota_exhausted", False))
     lines: list[str] = []
     if items:
@@ -2251,7 +2251,17 @@ def _build_profit_report(root: Path, state_dir: Path | None = None) -> str:
             try:
                 _ed_snap = _load_status_snapshot(root, state_dir, "execution_drift_report.json")
                 if isinstance(_ed_snap, dict):
-                    _ed_val = _ed_snap.get("mean_is_bps") if _ed_snap.get("mean_is_bps") is not None else (_ed_snap.get("summary") or {}).get("mean_is_bps")
+                    _ed_is_top = _ed_snap.get("implementation_shortfall") if isinstance(_ed_snap.get("implementation_shortfall"), dict) else {}
+                    _ed_is_sub = _ed_is_top.get("implementation_shortfall") if isinstance(_ed_is_top.get("implementation_shortfall"), dict) else {}
+                    _ed_val = (
+                        _ed_snap.get("mean_is_bps")
+                        if _ed_snap.get("mean_is_bps") is not None
+                        else (
+                            (_ed_snap.get("summary") or {}).get("mean_is_bps")
+                            if isinstance(_ed_snap.get("summary"), dict) and (_ed_snap.get("summary") or {}).get("mean_is_bps") is not None
+                            else _ed_is_sub.get("mean_bps")
+                        )
+                    )
                     if _ed_val is not None:
                         _cum_is_bps = _num_or(_ed_val, 0.0)
             except Exception as _ed_exc:
@@ -2472,8 +2482,9 @@ def _build_deep_diagnostic_report(root: Path, state_dir: Path) -> str:
                 fb_parts.append(f"HRP {hrp_txt}{vr_txt}")
             l3_sh = fb_c.get("leg3_shadow") if isinstance(fb_c.get("leg3_shadow"), dict) else {}
             if l3_sh:
-                _b_sh = l3_sh.get("B_cs_momentum_reversal_1d_c0") if isinstance(l3_sh.get("B_cs_momentum_reversal_1d_c0"), dict) else {}
-                _c_sh = l3_sh.get("C_btc_resid_momentum_1d_c1") if isinstance(l3_sh.get("C_btc_resid_momentum_1d_c1"), dict) else {}
+                _l3_strats = l3_sh.get("strategies") if isinstance(l3_sh.get("strategies"), dict) else l3_sh
+                _b_sh = _l3_strats.get("B_cs_momentum_reversal_1d_c0") if isinstance(_l3_strats.get("B_cs_momentum_reversal_1d_c0"), dict) else {}
+                _c_sh = _l3_strats.get("C_btc_resid_momentum_1d_c1") if isinstance(_l3_strats.get("C_btc_resid_momentum_1d_c1"), dict) else {}
                 if _b_sh or _c_sh:
                     fb_parts.append(
                         f"[SHADOW] Leg3 B Sh={_num_or(_b_sh.get('m4_sharpe'), 0.0):.2f} / C Sh={_num_or(_c_sh.get('m4_sharpe'), 0.0):.2f}"

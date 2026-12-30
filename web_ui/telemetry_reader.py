@@ -1153,8 +1153,8 @@ class TelemetryReaderMixin:
     @classmethod
     def _get_cached_blueprint(cls) -> list[tuple[str, int, str]]:
         if cls._CACHED_BLUEPRINT is None:
-            from worldquant_brain.consultant_rules import MASTER_PYRAMID_BLUEPRINT
-            cls._CACHED_BLUEPRINT = [(str(r).upper(), int(d), str(c).lower()) for r, d, c in MASTER_PYRAMID_BLUEPRINT]
+            from worldquant_brain.consultant_rules import MASTER_30_PYRAMID_BLUEPRINT
+            cls._CACHED_BLUEPRINT = [(str(r).upper(), int(d), str(c).lower()) for r, d, c in MASTER_30_PYRAMID_BLUEPRINT]
         return cls._CACHED_BLUEPRINT
 
     @classmethod

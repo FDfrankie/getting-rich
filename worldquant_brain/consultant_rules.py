@@ -16,7 +16,7 @@ from pathlib import Path
 import random
 import re
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
 _logger = logging.getLogger(__name__)
@@ -1932,7 +1932,7 @@ UNDERUTILIZED_FORBIDDEN_PV_FIELDS: frozenset[str] = frozenset({
 
 
 def is_jan27_underutilized_pp_active(today_iso: str | None = None) -> bool:
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
     d = str(today_iso or datetime.now(timezone.utc).strftime("%Y-%m-%d"))[:10]
     return JAN27_PP_THEME_START <= d <= JAN27_PP_THEME_END
 
@@ -2364,7 +2364,7 @@ def _save_cached_alpha_description(db_path: str | Path | None, expr_hash: str, d
         return
     try:
         import sqlite3
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
         p = Path(db_path)
         p.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(p), timeout=5.0)
@@ -2472,7 +2472,7 @@ P120_CAMPAIGN_DATASETS_BY_REGION: dict[str, tuple[str, ...]] = {
 
 def is_kor_hkg_twn_campaign_active(now_utc: datetime | None = None) -> bool:
     """Verified live in v183: KOR/HKG/TWN D1 2X/3X theme runs 2026-12-07 to 2027-01-03."""
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
     dt = now_utc or datetime.now(timezone.utc)
     start = datetime(2026, 12, 7, 0, 0, 0, tzinfo=timezone.utc)
     end = datetime(2027, 1, 4, 5, 0, 0, tzinfo=timezone.utc)

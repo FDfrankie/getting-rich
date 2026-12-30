@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
+from worldquant_brain.sqlite_resilience import is_transient_sqlite_error
+
 _logger = logging.getLogger(__name__)
 
 
@@ -211,7 +213,7 @@ class AlphaVault:
                 conn.commit()
         except sqlite3.OperationalError as exc:
             if has_alphas_table and is_transient_sqlite_error(exc):
-                logger.warning("AlphaVault _init_db skipped due to concurrent writer lock: %s", exc)
+                _logger.warning("AlphaVault _init_db skipped due to concurrent writer lock: %s", exc)
                 return
             raise
 

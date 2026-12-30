@@ -2904,7 +2904,7 @@ def train_brain_surrogate_models(
         corr_cal = _calibrate_corr_threshold(yp_va, yc_va_f, corr_probs_va)
         corr_brier, corr_ece = _compute_brier_and_ece(yc_va_f, corr_probs_va)
         corr_reg_metrics = _regional_metrics(yc_va_f, corr_probs_va, reg_va)
-        dly_va = [int(r[3] if r[3] is not None else 1) for r in X_raw[cut:]]
+        dly_va = [int(r[3] if r[3] is not None else 1) for r in rows[cut:]]
         corr_rd_metrics = _regional_delay_metrics(yc_va_f, corr_probs_va, reg_va, dly_va)
         _wr_m_f = compute_weighted_within_region_metrics(corr_rd_metrics)
         corr_within_auc = _wr_m_f["within_region_corr_auc"]

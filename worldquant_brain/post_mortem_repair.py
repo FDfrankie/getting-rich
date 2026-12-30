@@ -639,8 +639,11 @@ def run_post_mortem_auto_repair(
                         continue
                 reg = str(m_sett.get("region") or "USA").upper()
                 dly = int(m_sett.get("delay") if m_sett.get("delay") is not None else 1)
-                _skel_dedup = extract_expression_skeleton(m_expr) if "extract_expression_skeleton" in globals() else m_expr
-                _flds_dedup = ",".join(sorted(_pm_ecf_m(m_expr))) if " _pm_ecf_m" in globals() else ""
+                try:
+                    from worldquant_brain.alpha_miner import extract_expression_skeleton as _pm_ees
+                    _skel_dedup = _pm_ees(m_expr)
+                except Exception:
+                    _skel_dedup = m_expr
                 try:
                     from worldquant_brain.pre_sim_guard import extract_core_fields as _pm_ecf_d
                     _flds_dedup = ",".join(sorted(_pm_ecf_d(m_expr)))

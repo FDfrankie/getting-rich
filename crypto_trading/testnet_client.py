@@ -1,6 +1,7 @@
 import argparse
 import os
 import sys
+import threading
 import time
 from typing import Any
 
@@ -94,6 +95,7 @@ class BinanceTestnetClient:
         self.mock_mode = False
 
         self.exchange = None
+        self._exchange_lock = threading.Lock()
         self._init_exchange()
 
         self._mock_balance = {"USDT": 15000.0, "USDC": 15000.0, "BTC": 0.05, "ETH": 0.8}
@@ -108,6 +110,7 @@ class BinanceTestnetClient:
                 "apiKey": self.api_key,
                 "secret": self.api_secret,
                 "enableRateLimit": True,
+                "timeout": int(os.getenv("BINANCE_TESTNET_TIMEOUT_MS", "8000") or 8000),
                 "options": {
                     "defaultType": "future" if self.market_type == "future" else "spot",
                     "adjustForTimeDifference": True,
@@ -714,7 +717,8 @@ class BinanceTestnetClient:
             target_symbol = self.format_symbol(symbol)
             params["symbol"] = self._to_raw_symbol(target_symbol)
             default_sym = target_symbol
-        raw_list = self.exchange.fapiPrivateGetOpenOrders(params)
+        with self._exchange_lock:
+            raw_list = self.exchange.fapiPrivateGetOpenOrders(params)
         if not isinstance(raw_list, list):
             return []
         return [self._normalize_binance_order(o, default_sym) for o in raw_list if isinstance(o, dict)]

@@ -867,7 +867,7 @@ def run_continuous_feedback_cycle(
                     _osm_pnl: dict[str, list[float]] = {}
                     _v_db_osm = st_dir / "alpha_vault.db"
                     if _v_db_osm.is_file():
-                        _conn_osm = _sq_osm.connect(f"file:{_v_db_osm}?mode=ro", uri=True, timeout=10.0)
+                        _conn_osm = _sq_osm.connect(f"file:{_v_db_osm.as_posix()}?mode=ro", uri=True, timeout=10.0)
                         try:
                             _rows_osm = _conn_osm.execute(
                                 "SELECT c.alpha_id, c.region, c.delay, c.pnl_diffs_json, q.sharpe, q.fitness, q.turnover "

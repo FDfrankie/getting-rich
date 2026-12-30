@@ -3204,7 +3204,14 @@ class BrainSubmitAPIMixin:
                     except Exception as _as_exc:
                         logger.debug("Could not mark already-submitted candidate %s: %s", aid, _as_exc)
                     continue
-                is_corr = bool(res.get("corr_rejected")) or ("CORRELATION" in err_txt) or ("CORR" in err_txt) or ("CLUSTER_TEST=FAIL" in err_txt)
+                is_corr = (
+                    bool(res.get("corr_rejected"))
+                    or ("CORRELATION" in err_txt)
+                    or ("PROD_CORR" in err_txt)
+                    or ("SELF_CORR" in err_txt)
+                    or ("POWER_POOL_CORR" in err_txt)
+                    or ("CLUSTER_TEST=FAIL" in err_txt)
+                )
                 if is_corr and skel:
                     failed_corr_skels[skel] = max(safe_float(failed_corr_skels.get(skel), 0.0), sh_val)
                 if is_corr and not getattr(self, "offline_mode", True) and hasattr(self, "cache_failed_corr_alpha_pnl"):
@@ -3555,6 +3562,13 @@ class BrainSubmitAPIMixin:
                 "reasons": check_reasons or ["ALPHA_DETAIL_NON_DICT"],
             }
 
+        if str(data.get("status") or "").strip().upper() in ("ACTIVE", "SUBMITTED"):
+            return {
+                "passed": False,
+                "status": "SUBMISSION_CHECK_FAILED",
+                "reasons": ["ALREADY_SUBMITTED=FAIL (status=" + str(data.get("status") or "") + ")"],
+            }
+
         is_block = data.get("is") if isinstance(data.get("is"), dict) else data
         reasons: list[str] = []
         try:
@@ -3585,6 +3599,7 @@ class BrainSubmitAPIMixin:
             if failed_checks:
                 reasons.append("Official IS-Check failed: " + ", ".join(failed_checks))
 
+        _cached_local_sc: dict[tuple[str, int, float], dict[str, Any]] = {}
         if (not reasons or has_side_effect) and not _skip_verify:
             _pre_sc_sett = data.get("settings") if isinstance(data.get("settings"), dict) else {}
             _pre_sc_reg = str(_pre_sc_sett.get("region") or "USA").strip().upper() or "USA"
@@ -3596,6 +3611,8 @@ class BrainSubmitAPIMixin:
                         _pre_lsc = self.check_local_active_self_correlation(alpha_id, region=_pre_sc_reg, delay=_pre_sc_dly, threshold=_pre_sc_thr)
                     except TypeError:
                         _pre_lsc = self.check_local_active_self_correlation(alpha_id, region=_pre_sc_reg, threshold=_pre_sc_thr)
+                    if isinstance(_pre_lsc, dict):
+                        _cached_local_sc[(_pre_sc_reg, _pre_sc_dly, _pre_sc_thr)] = _pre_lsc
                     if isinstance(_pre_lsc, dict) and _pre_lsc.get("blocked"):
                         reasons.append(
                             f"LOCAL_ACTIVE_SELF_CORRELATION={_pre_lsc['max_corr']:.4f} >= {_pre_sc_thr:.2f} (vs {_pre_lsc['matched_alpha_id']})"
@@ -3711,10 +3728,12 @@ class BrainSubmitAPIMixin:
             _sub_mode = str(os.getenv("BRAIN_SUBMISSION_MODE", "REGULAR") or "REGULAR").strip().upper()
             if is_power_pool or (is_cons and _sub_mode == "POWER_POOL"):
                 sc_thresh = 0.50
-            try:
-                local_sc = self.check_local_active_self_correlation(alpha_id, region=region_val, delay=delay_val, threshold=sc_thresh)
-            except TypeError:
-                local_sc = self.check_local_active_self_correlation(alpha_id, region=region_val, threshold=sc_thresh)
+            local_sc = _cached_local_sc.get((region_val, delay_val, sc_thresh))
+            if local_sc is None:
+                try:
+                    local_sc = self.check_local_active_self_correlation(alpha_id, region=region_val, delay=delay_val, threshold=sc_thresh)
+                except TypeError:
+                    local_sc = self.check_local_active_self_correlation(alpha_id, region=region_val, threshold=sc_thresh)
             if local_sc.get("blocked"):
                 reasons.append(
                     f"LOCAL_ACTIVE_SELF_CORRELATION={local_sc['max_corr']:.4f} >= {sc_thresh:.2f} (vs {local_sc['matched_alpha_id']})"

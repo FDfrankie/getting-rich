@@ -345,11 +345,14 @@ def _compute_window_attribution(
             directional_beta_raw += avg_exp * float(betas.get(sym, 1.0)) * btc_cum_ret
         beta_method = "window_static_fallback"
 
+    _beta_capped = False
     if abs(realized_gross_usdt) > 1e-6:
         beta_cap = max(abs(realized_gross_usdt) * 1.25, 25.0)
         directional_beta_pnl = max(-beta_cap, min(beta_cap, directional_beta_raw))
+        _beta_capped = abs(directional_beta_raw) > beta_cap + 1e-9
     else:
         directional_beta_pnl = 0.0
+        _beta_capped = abs(directional_beta_raw) > 1e-6
 
     impl_shortfall_pnl = -slippage_is_cost_usdt
     cross_sectional_alpha_pnl = realized_gross_usdt - directional_beta_pnl - impl_shortfall_pnl
@@ -398,6 +401,8 @@ def _compute_window_attribution(
         },
         "btc_period_return_pct": round(btc_cum_ret * 100.0, 3),
         "beta_method": beta_method,
+        "directional_beta_raw_usdt": round(directional_beta_raw, 4),
+        "beta_capped": _beta_capped,
         "inventory_drift_adjusted": bool(drift_symbols),
         "inventory_drift_symbols": drift_symbols,
         "per_symbol_top5": top_syms,
