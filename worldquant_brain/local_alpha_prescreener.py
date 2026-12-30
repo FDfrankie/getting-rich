@@ -2984,7 +2984,13 @@ def train_brain_surrogate_models(
                     )
                 )
             )
-            if ((_prev_ece is None and _prev_brier is None) and float(corr_auc) >= _prev_auc - 0.01) or _v5_upgrade or _fresh_non_regress or ((_imp_ece or _imp_brier) and _no_reg_ece and _no_reg_brier):
+            _auc_jump_upgrade = (
+                corr_train_n > _prev_tr_n
+                and corr_estimator_kind in ("xgb_raw", "xgb_lr_blend_raw")
+                and float(corr_auc) >= _prev_auc + 0.03
+                and float(corr_ece) <= 0.10
+            )
+            if ((_prev_ece is None and _prev_brier is None) and float(corr_auc) >= _prev_auc - 0.01) or _v5_upgrade or _auc_jump_upgrade or _fresh_non_regress or ((_imp_ece or _imp_brier) and _no_reg_ece and _no_reg_brier):
                 corr_accept = True
             else:
                 corr_accept = False

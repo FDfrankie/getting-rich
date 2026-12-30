@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-29T19:17:09.475802+00:00",
-  "head_applied_patch": "P604",
-  "next_patch_id": 605,
+  "updated_at_utc": "2026-12-30T07:05:38.479510+00:00",
+  "head_applied_patch": "P605",
+  "next_patch_id": 606,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -523,9 +523,21 @@
         "data_persistence/approved_crypto_profiles.json",
         "tests/test_p604_corrmodel_upgrade_and_rescue.py"
       ]
+    },
+    {
+      "patch_id": "P605",
+      "applied_at_utc": "2026-12-30T07:05:38.479510+00:00",
+      "summary": "Verified 2026-12-30 exhausted_regular=1 was real platform REGULAR_SUBMISSION=FAIL (value=4) after XgzaWEw5/RRz665zn/E5zQx0gr/vRZmW6dG submitted (kept row intact); hardened submit_api.py elif guard against PP daily_submission false-locks; added generated_at_utc/output_path to continuous_feedback_engine.py osmosis_plan (confirmed OSMO_C refreshed 2026-12-30T07:04:04Z, active=59, EUR_D1 active=10/ic_clean=8/gap_ic_clean=2, EVQ=34); upgraded live CorrModel via _auc_jump_upgrade to xgb_lr_blend_raw/temperature (auc 0.6750->0.7747, wr_auc 0.6623->0.6691, EUR|D1 0.4706->0.7704, corr_ece=0.0961); verified post_p596_cohort alpha_pnl_basis (pos_anchored vs realized_only both=-10.5079 USDT, diff=0.0 due to 1.25x beta_cap) & Crypto latency >5s (cycle 318-319 15.6-72.5s).",
+      "files": [
+        "worldquant_brain/submit_api.py",
+        "worldquant_brain/local_alpha_prescreener.py",
+        "quant_core/continuous_feedback_engine.py",
+        "scripts/export_crypto_pnl_to_drive.py",
+        "tests/test_p605_quota_osmosis_corrmodel_basis.py"
+      ]
     }
   ],
-  "latest_patch_id": "P604",
+  "latest_patch_id": "P605",
   "last_updated": "2026-12-29T18:26:43Z",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",

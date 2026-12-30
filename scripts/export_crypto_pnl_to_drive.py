@@ -1480,6 +1480,7 @@ def export_crypto_pnl_to_drive(
                 "win_rate_pct": round((_w596 / _n596) * 100.0, 2) if _n596 > 0 else 0.0,
                 "realized_pnl_usdt": _rpnl596,
                 "alpha_pnl_usdt": _alpha596,
+                "alpha_pnl_basis": "realized_minus_pos_anchored_beta",
                 "maker_fills": _mk596,
                 "taker_fills": _tk596,
             }

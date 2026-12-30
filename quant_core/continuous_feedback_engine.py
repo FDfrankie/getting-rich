@@ -908,6 +908,8 @@ def run_continuous_feedback_cycle(
                             _eur_sv = ((_osm_plan.get("scopes") or {}).get("EUR_D1") or {})
                             payload["brain"]["osmosis_plan"] = {
                                 "ok": bool(_osm_plan.get("ok")),
+                                "generated_at_utc": str(_osm_plan.get("generated_at_utc") or ""),
+                                "output_path": str(_osm_out_p),
                                 "active_total": len(_osm_alphas),
                                 "eligible_scope_count": int(_osm_plan.get("eligible_scope_count") or 0),
                                 "shortfall_scopes": int(_osm_plan.get("shortfall_scopes") or 0),

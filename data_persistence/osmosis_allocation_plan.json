@@ -1,7 +1,7 @@
 {
   "ok": true,
   "schema_version": 1,
-  "generated_at_utc": "2026-12-29T19:15:47.103726+00:00",
+  "generated_at_utc": "2026-12-30T07:04:04.611019+00:00",
   "target_lock_est": "2027-01-03T23:59:00-05:00",
   "required_scopes": 3,
   "min_alphas_per_scope": 10,
@@ -62,6 +62,17 @@
           "ic_drop_pct": 63.49
         }
       ],
+      "allocations": []
+    },
+    "GLB_D1": {
+      "status": "NEEDS_9_MORE_ALPHAS",
+      "active_count": 1,
+      "ic_clean_count": 1,
+      "gap_raw": 9,
+      "gap_ic_clean": 9,
+      "sum_points": 0,
+      "proxy_ic_sharpe": 0.0,
+      "excluded_ic60": [],
       "allocations": []
     },
     "IND_D1": {
@@ -272,13 +283,13 @@
       "gap_raw": 0,
       "gap_ic_clean": 0,
       "sum_points": 100000,
-      "proxy_ic_sharpe": 1.8007,
+      "proxy_ic_sharpe": 1.8112,
       "excluded_ic60": [],
       "allocations": [
         {
           "alpha_id": "wp3gqv9l",
-          "points": 12800,
-          "weight_pct": 12.8,
+          "points": 12500,
+          "weight_pct": 12.5,
           "sharpe": 1.82,
           "ic_sharpe": 1.98,
           "ic_drop_pct": -8.79,
@@ -310,8 +321,8 @@
         },
         {
           "alpha_id": "88VrLO3X",
-          "points": 8100,
-          "weight_pct": 8.1,
+          "points": 7700,
+          "weight_pct": 7.7,
           "sharpe": 1.88,
           "ic_sharpe": 1.72,
           "ic_drop_pct": 8.51,
@@ -321,13 +332,24 @@
         },
         {
           "alpha_id": "A1xAkw5e",
-          "points": 7600,
-          "weight_pct": 7.6,
+          "points": 7300,
+          "weight_pct": 7.3,
           "sharpe": 1.97,
           "ic_sharpe": 1.97,
           "ic_drop_pct": 0.0,
           "fitness": 1.0,
           "turnover": 0.3579,
+          "category": ""
+        },
+        {
+          "alpha_id": "vRZgkJRa",
+          "points": 7200,
+          "weight_pct": 7.2,
+          "sharpe": 1.7,
+          "ic_sharpe": 1.7,
+          "ic_drop_pct": 0.0,
+          "fitness": 1.23,
+          "turnover": 0.1575,
           "category": ""
         },
         {
@@ -343,24 +365,13 @@
         },
         {
           "alpha_id": "0mx0wE9p",
-          "points": 6400,
-          "weight_pct": 6.4,
+          "points": 6300,
+          "weight_pct": 6.3,
           "sharpe": 1.7,
           "ic_sharpe": 1.67,
           "ic_drop_pct": 1.76,
           "fitness": 1.09,
           "turnover": 0.1072,
-          "category": ""
-        },
-        {
-          "alpha_id": "QP0ae1QG",
-          "points": 6100,
-          "weight_pct": 6.1,
-          "sharpe": 1.5,
-          "ic_sharpe": 1.5,
-          "ic_drop_pct": 0.0,
-          "fitness": 1.25,
-          "turnover": 0.0155,
           "category": ""
         },
         {

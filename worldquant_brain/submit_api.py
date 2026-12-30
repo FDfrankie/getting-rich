@@ -3267,7 +3267,11 @@ class BrainSubmitAPIMixin:
                         _blocked_pure_pp = True
                         if (not _blocked_regular_today) and reg_submitted < reg_remaining:
                             continue
-                    if "regular_submission" in _err_no_metric_limit or "daily_submission" in _err_no_metric_limit:
+                    elif ("regular_submission" in _err_no_metric_limit) or (
+                        "daily_submission" in _err_no_metric_limit
+                        and "power_pool" not in _err_no_metric_limit
+                        and not _is_this_pure_pp
+                    ):
                         try:
                             self._record_server_quota_exhausted(day)
                             res["server_quota_exhausted"] = True
