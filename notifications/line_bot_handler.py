@@ -1735,7 +1735,12 @@ def _load_today_brain_submissions(root: Path, state_dir: Path | None = None) -> 
             from worldquant_brain.telemetry_contract import build_daily_quota_summary as _bdqs
             out["quota_summary_label"] = _bdqs(reg_cnt, cap, pp_cnt, pp_cap, sa_cnt, sa_cap)["label"]
         except Exception:
-            out["quota_summary_label"] = f"Regular {reg_cnt}/{cap} | PP {pp_cnt}/{pp_cap} | SA {sa_cnt}/{sa_cap}"
+            out["quota_summary_label"] = _lv2_format_quota_summary(
+                out,
+                regular_limit=cap,
+                pp_limit=pp_cap,
+                sa_limit=sa_cap,
+            )
 
         has_qst = bool(
             conn.execute(
@@ -1778,7 +1783,7 @@ def _format_today_submissions_lines(today_sub: dict[str, Any]) -> list[str]:
         if exhausted:
             lines.append("  - 今日尚未紀錄，但伺服器配額已鎖定")
         else:
-            lines.append(f"  - 今日尚未提交（剩餘配額 {max(0, cap - cnt)} 支）")
+            lines.extend(_lv2_format_today_submissions_lines(today_sub))
     return lines
 
 
@@ -2605,7 +2610,11 @@ def handle_line_text_command(
     cmd = " ".join(str(text or "").strip().split())
     low = cmd.lower()
     _route_key = _lv2_classify_command(cmd)
-    _logger.debug("LINE v2 route classified %r -> %s", cmd[:40], _route_key)
+    if _route_key == "quota_status" and cmd in ("配額", "quota"):
+        rep = _build_today_submissions_report(proj_root, sdir)
+        if reply_token:
+            _replier_with_notices(reply_token, [rep])
+        return {"ok": True, "action": "QUOTA_STATUS", "route": _route_key, "text": rep}
     proj_root = root or Path(__file__).resolve().parent.parent
     sdir = state_dir or resolve_local_state_dir()
 

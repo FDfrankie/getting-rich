@@ -1778,6 +1778,21 @@ def sync_vault_snapshot_to_drive(
                 total_slots=8,
             )
             if isinstance(_live_alloc, dict) and _live_alloc.get("exploration_slots"):
+                try:
+                    _osm_p = Path(__file__).resolve().parents[1] / "data_persistence" / "osmosis_allocation_plan.json"
+                    _osm_raw = json.loads(_osm_p.read_text(encoding="utf-8")) if _osm_p.is_file() else {}
+                    _osm_gaps = _ds_extract_osmosis_gaps(_osm_raw)
+                    _ds_prios = _ds_compute_weights(
+                        osmosis_gaps=_osm_gaps,
+                        pyramid_deficits=None,
+                        now_utc=now_utc,
+                    )
+                    _live_alloc["dispatch_priorities"] = [
+                        {"scope": p.scope, "region": p.region, "delay": p.delay, "weight": p.weight, "reason": p.reason}
+                        for p in _ds_prios[:8]
+                    ]
+                except Exception as _ds_exc:
+                    _logger.debug("dispatch_scheduler enrichment skipped: %s", _ds_exc)
                 _dynamic_slot_allocation = _live_alloc
         except Exception as _exc:
             _logger.debug('Suppressed non-fatal exception: %s', _exc)

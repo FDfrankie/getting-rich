@@ -500,24 +500,23 @@ class BrainSubmitAPIMixin:
             )
             ensure_schema_from_ddl(conn, 'CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)')
             self._ensure_daily_submission_pool_columns(conn)
-            rows = conn.execute(
-                "SELECT COALESCE(UPPER(submission_type), 'REGULAR'), COUNT(*) FROM brain_daily_submissions WHERE submitted_date = ? GROUP BY COALESCE(UPPER(submission_type), 'REGULAR')",
-                (day,),
-            ).fetchall()
-            out = {"regular_combined": 0, "power_pool_pure": 0, "superalpha": 0, "total": 0}
-            for st_raw, cnt_raw in rows:
-                st = str(st_raw or "REGULAR").upper()
-                cnt = int(cnt_raw or 0)
-                out["total"] += cnt
-                if st == "SUPERALPHA":
-                    out["superalpha"] += cnt
-                elif st == "POWER_POOL_PURE":
-                    out["power_pool_pure"] += cnt
-                else:
-                    out["regular_combined"] += cnt
-            return out
         finally:
             conn.close()
+        snap = _sl_read_quota_snapshot(db_p, day_est=day)
+        bd = _sl_summarize_breakdown({
+            "regular_count": snap.regular_submitted,
+            "power_pool_count": snap.power_pool_submitted,
+            "super_alpha_count": snap.super_alpha_submitted,
+        })
+        reg_c = int(bd["regular"])
+        pp_c = int(bd["power_pool"])
+        sa_c = int(bd["super_alpha"])
+        return {
+            "regular_combined": reg_c,
+            "power_pool_pure": pp_c,
+            "superalpha": sa_c,
+            "total": reg_c + pp_c + sa_c,
+        }
 
     def get_daily_submission_count(self, day_str: str | None = None) -> int:
         return int(self.get_daily_submission_breakdown(day_str=day_str).get("regular_combined", 0))

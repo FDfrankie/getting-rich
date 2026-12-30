@@ -62,11 +62,12 @@ def read_quota_snapshot(
             tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "brain_daily_quota_state" in tbls:
                 cols = {r[1] for r in con.execute("PRAGMA table_info(brain_daily_quota_state)").fetchall()}
-                if "day_est" in cols and "exhausted_regular" in cols:
+                qcol = "quota_day" if "quota_day" in cols else ("day_est" if "day_est" in cols else "")
+                if qcol and "exhausted_regular" in cols:
                     row = con.execute(
                         "SELECT exhausted_regular, "
                         + ("exhausted_power_pool" if "exhausted_power_pool" in cols else "0")
-                        + " FROM brain_daily_quota_state WHERE day_est = ?",
+                        + f" FROM brain_daily_quota_state WHERE {qcol} = ?",
                         (day,),
                     ).fetchone()
                     if row is not None:
@@ -74,20 +75,27 @@ def read_quota_snapshot(
                         ex_pp = bool(row[1])
             if "brain_daily_submissions" in tbls:
                 cols = {r[1] for r in con.execute("PRAGMA table_info(brain_daily_submissions)").fetchall()}
-                dcol = "day_str" if "day_str" in cols else ("day_est" if "day_est" in cols else "")
+                dcol = "submitted_date" if "submitted_date" in cols else ("day_str" if "day_str" in cols else ("day_est" if "day_est" in cols else ""))
                 tcol = "submission_type" if "submission_type" in cols else ""
-                if dcol and tcol:
-                    for stype, cnt in con.execute(
-                        f"SELECT UPPER(COALESCE({tcol},'REGULAR')), COUNT(*) FROM brain_daily_submissions WHERE {dcol}=? GROUP BY UPPER(COALESCE({tcol},'REGULAR'))",
-                        (day,),
-                    ).fetchall():
-                        su = str(stype or "REGULAR").upper()
-                        if "SUPER" in su:
-                            sa_cnt += int(cnt)
-                        elif "POWER" in su or su == "PP_PURE":
-                            pp_cnt += int(cnt)
-                        else:
-                            reg_cnt += int(cnt)
+                if dcol:
+                    if tcol:
+                        for stype, cnt in con.execute(
+                            f"SELECT UPPER(COALESCE({tcol},'REGULAR')), COUNT(*) FROM brain_daily_submissions WHERE {dcol}=? GROUP BY UPPER(COALESCE({tcol},'REGULAR'))",
+                            (day,),
+                        ).fetchall():
+                            su = str(stype or "REGULAR").upper()
+                            if su == "SUPERALPHA" or "SUPER" in su:
+                                sa_cnt += int(cnt)
+                            elif su in ("POWER_POOL_PURE", "PP_PURE"):
+                                pp_cnt += int(cnt)
+                            else:
+                                reg_cnt += int(cnt)
+                    else:
+                        row = con.execute(
+                            f"SELECT COUNT(*) FROM brain_daily_submissions WHERE {dcol}=?",
+                            (day,),
+                        ).fetchone()
+                        reg_cnt += int(row[0] or 0) if row else 0
         finally:
             con.close()
     return QuotaSnapshot(

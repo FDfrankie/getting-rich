@@ -9,6 +9,11 @@ from crypto_trading.config import DEFAULT_SYMBOL, INITIAL_BALANCE_USDT
 from crypto_trading.settings import RISK_PARAMS, USDT_M_MAKER_FEE_PCT, USDT_M_TAKER_FEE_PCT
 from crypto_trading.settings import TradingMode, get_settings
 from crypto_trading.data_loader import CryptoDataLoader
+from crypto_trading.execution_core import (
+    build_core_order_intent as _ec_build_order_intent,
+    evaluate_rebalance_decision as _ec_eval_rebalance_decision,
+    finite_positive as _ec_finite_positive,
+)
 from crypto_trading.paper_broker import PaperBrokerMixin
 from crypto_trading.position_lifecycle import PositionLifecycleMixin
 from crypto_trading.strategies.momentum_breakout import BaseStrategy
@@ -2927,17 +2932,34 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         order_notional = abs(dw) * eq
         if free_balance_usdt is not None and float(free_balance_usdt) >= 0.0 and abs(tgt_w) > abs(cur_w):
             order_notional = min(order_notional, float(free_balance_usdt) * 2.5 * 0.90)
-        qty = order_notional / px
+        qty = order_notional / px if _ec_finite_positive(px) > 0.0 else 0.0
         if qty >= min_qty:
             side = "BUY" if dw > 0.0 else "SELL"
             is_reduce = (abs(tgt_w) < abs(cur_w)) and (not cross_zero)
-            _rebal_ok = self.execute_order(
-                side,
-                qty,
-                px,
+            _ec_dec = _ec_eval_rebalance_decision(
+                action="REBALANCE",
+                current_weight=cur_w,
+                target_weight=tgt_w,
+                equity_usdt=eq,
+                mark_price=px,
                 reason=f"CONTINUOUS_MAKER_REBALANCE(cur={cur_w:.3f}->tgt={tgt_w:.3f})",
+            )
+            _ec_intent = _ec_build_order_intent(
+                symbol=str(getattr(self, "symbol", "") or ""),
+                side=side,
+                qty=qty,
+                price=px,
                 reduce_only=is_reduce,
-                prefer_maker=True,
+                post_only=True,
+                tag="CONTINUOUS_MAKER_REBALANCE",
+            )
+            _rebal_ok = self.execute_order(
+                _ec_intent.side,
+                _ec_intent.qty,
+                float(_ec_intent.price or px),
+                reason=_ec_dec.reason,
+                reduce_only=_ec_intent.reduce_only,
+                prefer_maker=_ec_intent.post_only,
                 skip_no_trade_band=True,
                 delta_weight=float(dw),
             )

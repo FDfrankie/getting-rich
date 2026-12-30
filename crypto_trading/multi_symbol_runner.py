@@ -761,7 +761,12 @@ class MultiSymbolBotManager:
         _exec_ms = 0.0
         self._step_cycle_count = int(getattr(self, "_step_cycle_count", 0) or 0) + 1
         _t_f0 = time.perf_counter()
+        _sync_pos_ms = 0.0
+        _ohlcv_ms = 0.0
+        _book_ticker_ms = 0.0
+        _open_orders_ms = 0.0
         self.sync_external_positions()
+        _sync_pos_ms = (time.perf_counter() - _t_f0) * 1000.0
         if (
             len(self.bots) >= 2
             and not os.getenv("PYTEST_CURRENT_TEST")
@@ -839,7 +844,8 @@ class MultiSymbolBotManager:
                         and abs(float(getattr(_bt, "position_qty", 0.0) or 0.0)) == 0.0
                     )
                     _cached_e_ts = float(getattr(_bt, "_cached_exec_ts", 0.0) or 0.0)
-                    if _is_flat_passive and _use_inc and (_now_1h_m - _cached_e_ts) < 300.0 and _cached_e is not None:
+                    _closed_ttl = 120.0 if _tf_e in ("4h", "1d") else 30.0
+                    if _use_inc and (_now_1h_m - _cached_e_ts) < _closed_ttl and _cached_e is not None:
                         _out_d = {(_tf_e, _f_lim): _cached_e.tail(_f_lim)}
                         if (not _byp) and _cached_1h is not None:
                             _out_d[("1h", 100)] = _cached_1h
@@ -930,18 +936,23 @@ class MultiSymbolBotManager:
                         return (_bo, list(_bo.exchange_adapter.fetch_open_orders(_bo.symbol) or []))
                     except Exception:
                         return (_bo, None)
+                _t_pf_start = time.perf_counter()
                 _bt_fut = _shared_ex.submit(_pf_book_ticker) if callable(_bulk_fn) else None
                 _oo_futs = [_shared_ex.submit(_pf_oo, _bo) for _bo in _oo_bots]
+                _t_oh0 = time.perf_counter()
                 for _bt_obj, _pf_map in _shared_ex.map(_prefetch_bot_ohlcv, list(self.bots.items())):
                     if _pf_map is not None:
                         _bt_obj._cycle_prefetched_ohlcv = _pf_map
+                _ohlcv_ms = (time.perf_counter() - _t_oh0) * 1000.0
                 if _bt_fut is not None:
+                    _t_bt0 = time.perf_counter()
                     try:
-                        _tkr_map = _bt_fut.result(timeout=12.0)
+                        _tkr_map = _bt_fut.result(timeout=10.0)
                     except Exception as _bt_to_exc:
                         _bt_fut.cancel()
                         _logger.debug("bulk bookTicker future timeout/error: %s", _bt_to_exc)
                         _tkr_map = None
+                    _book_ticker_ms = (time.perf_counter() - _t_bt0) * 1000.0
                     if _tkr_map:
                         for _bt_o in self.bots.values():
                             _sk_o = str(getattr(_bt_o, "symbol", "") or "").split(":", 1)[0].replace("/", "").upper()
@@ -949,13 +960,16 @@ class MultiSymbolBotManager:
                     else:
                         for _bt_o in self.bots.values():
                             _bt_o._cycle_ticker_override = None
+                _t_oo0 = time.perf_counter()
                 for _oof in _oo_futs:
                     try:
-                        _bo_o, _oo_list = _oof.result(timeout=10.0)
+                        _bo_o, _oo_list = _oof.result(timeout=8.0)
                         if _oo_list is not None:
                             _bo_o._cycle_open_orders_override = (_oo_ts, _oo_list)
                     except Exception as _oo_exc:
                         _logger.debug("open orders prefetch skipped: %s", _oo_exc)
+                _open_orders_ms = (time.perf_counter() - _t_oo0) * 1000.0
+                _ = _t_pf_start
             except Exception as _pf_exc:
                 _logger.debug("step_all parallel btc prefetch skipped: %s", _pf_exc)
         _fetch_ms += (time.perf_counter() - _t_f0) * 1000.0
@@ -1302,13 +1316,20 @@ class MultiSymbolBotManager:
                     "error": f"{type(exc).__name__}: {exc}",
                 }
         _total_ms = (time.perf_counter() - _t_cycle_start) * 1000.0
-        _exec_ms = max(0.0, _total_ms - _fetch_ms - _compute_ms)
-        self._last_cycle_latency_ms = round(_total_ms, 2)
-        self._last_latency_breakdown_ms = {
-            "fetch_ms": round(_fetch_ms, 2),
-            "compute_ms": round(_compute_ms, 2),
-            "exec_ms": round(_exec_ms, 2),
-        }
+        from crypto_trading.execution_core import build_cycle_latency_report as _ec_lat_rep
+        _lat_rep = _ec_lat_rep(
+            total_ms=_total_ms,
+            sync_pos_ms=_sync_pos_ms,
+            ohlcv_ms=_ohlcv_ms,
+            book_ticker_ms=_book_ticker_ms,
+            open_orders_ms=_open_orders_ms,
+            compute_ms=_compute_ms,
+            budget_ms=15000.0,
+        )
+        self._last_cycle_latency_ms = _lat_rep["cycle_latency_ms"]
+        self._last_latency_breakdown_ms = _lat_rep["breakdown"]
+        if _lat_rep["breakdown"].get("budget_exceeded"):
+            _logger.warning("[CRYPTO_CYCLE_BUDGET_WARN] total_ms=%.2f breakdown=%s", _total_ms, _lat_rep["breakdown"])
         return results
 
     def status_summary(self) -> list[dict[str, Any]]:

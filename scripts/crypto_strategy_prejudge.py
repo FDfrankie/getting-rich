@@ -40,6 +40,10 @@ def main() -> int:
     args = parser.parse_args()
 
     cache_dir = resolve_market_cache_dir(ROOT)
+    from crypto_trading.market_data_store import validate_cache_dir as _mds_validate_cache_dir
+    _cache_check = _mds_validate_cache_dir(cache_dir)
+    if not _cache_check.get("ok", True):
+        print(f"[MarketDataStore] Warning: cache issues={len(_cache_check.get('issues') or [])}")
     reports: list[PreJudgeReport] = []
 
     def _bars_for_tf(tf_val: str) -> int:

@@ -364,11 +364,9 @@ def _resolve_installer_root_flag(target_path: Path) -> str:
         return "--root"
     has_root = bool(re.search(r"['\"]--root['\"]", src))
     has_repo_root = bool(re.search(r"['\"]--repo-root['\"]", src))
-    if has_root:
-        return "--root"
-    if has_repo_root:
+    if has_repo_root and not has_root:
         return "--repo-root"
-    return ""
+    return "--root"
 
 
 def _registry_head_patch_num(proj_root: Path) -> int:

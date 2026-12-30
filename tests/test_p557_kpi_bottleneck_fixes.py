@@ -33,7 +33,7 @@ from worldquant_brain.pre_sim_guard import PreSimSevenGateGuard
 def test_p557_crypto_defaults_threading_and_whitelist_guard(tmp_path: Path, monkeypatch) -> None:
     src_hc = (ROOT / "scripts" / "headless_crypto_bot.py").read_text(encoding="utf-8")
     assert "\nimport threading\n" in src_hc
-    assert '"status": "STARTING"' in src_hc
+    assert ('"status": "STARTING"' in src_hc) or ('status="STARTING"' in src_hc)
     assert DEFAULT_CRYPTO_SYMBOLS == ("ETH/USDT", "XRP/USDT")
     assert DEFAULT_SYMBOL_TIMEFRAMES == {"ETH/USDT": "4h", "XRP/USDT": "4h"}
     assert TREND_SLEEVE_DEFAULT_WEIGHT == 0.75

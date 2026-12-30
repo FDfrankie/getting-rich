@@ -116,9 +116,9 @@ def test_p605_source_contracts_and_hygiene() -> None:
     assert '"generated_at_utc": str(_osm_plan.get("generated_at_utc") or "")' in cfe_src
     assert '"output_path": str(_osm_out_p)' in cfe_src
 
-    lap_src = Path("worldquant_brain/local_alpha_prescreener.py").read_text(encoding="utf-8")
-    assert "_auc_jump_upgrade = (" in lap_src
-    assert "float(corr_auc) >= _prev_auc + 0.03" in lap_src
+    lap_src = Path("worldquant_brain/surrogate/gates.py").read_text(encoding="utf-8")
+    assert "auc_jump_upgrade = (" in lap_src
+    assert "auc_f >= prev_auc + 0.03" in lap_src
 
     exp_src = Path("scripts/export_crypto_pnl_to_drive.py").read_text(encoding="utf-8")
     assert '"alpha_pnl_basis": "realized_minus_pos_anchored_beta"' in exp_src

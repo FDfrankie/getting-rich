@@ -2141,10 +2141,8 @@ def train_brain_surrogate_models(
         "rdd_corr_rate_tr", "rdd_7d_corr_rate_tr", "rdd_30d_corr_rate_tr",
         "skel_corr_rate_tr", "skel_cnt_log1p", "non_pv_density",
         "core_sig_corr_rate_tr", "core_sig_cnt_log1p", "rd_7d_corr_rate_tr", "has_outer_ortho_ast",
-        "ek_ast_op_total", "ek_ast_field_count", "ek_ast_non_pv_ratio", "ek_ast_ts_op_ratio",
-        "ek_ast_group_op_ratio", "ek_ast_has_vector_neut", "ek_ast_has_ts_corr",
-        "ek_ast_has_ts_decay", "ek_ast_has_winsorize", "ek_ast_has_quantile",
-        "ek_ast_max_window_log", "ek_ast_has_semicolon",
+        "ek_ast_uses_returns", "ek_ast_ts_op_ratio", "ek_ast_has_zscore",
+        "ek_ast_skeleton_len_log", "ek_ast_has_group_zscore",
     ]
     corr_rd_metrics: dict[str, dict[str, Any]] = {}
     corr_estimator_kind = "logistic_calibrated"
@@ -2317,18 +2315,11 @@ def train_brain_surrogate_models(
                     ta_mean, ta_max, float(math.log1p(ta_max_cnt)),
                     _rdd_r, _rdd_7, _rdd_30, _sk_r, _sk_cnt, chk_npv_dens[idx_c],
                     _cs_r, _cs_cnt, _rd_7, chk_outer_ortho[idx_c],
-                    float(fm_c.get("ek_ast_op_total", 0.0)),
-                    float(fm_c.get("ek_ast_field_count", 0.0)),
-                    float(fm_c.get("ek_ast_non_pv_ratio", 0.0)),
+                    float(fm_c.get("ek_ast_uses_returns", 0.0)),
                     float(fm_c.get("ek_ast_ts_op_ratio", 0.0)),
-                    float(fm_c.get("ek_ast_group_op_ratio", 0.0)),
-                    float(fm_c.get("ek_ast_has_vector_neut", 0.0)),
-                    float(fm_c.get("ek_ast_has_ts_corr", 0.0)),
-                    float(fm_c.get("ek_ast_has_ts_decay", 0.0)),
-                    float(fm_c.get("ek_ast_has_winsorize", 0.0)),
-                    float(fm_c.get("ek_ast_has_quantile", 0.0)),
-                    float(fm_c.get("ek_ast_max_window_log", 0.0)),
-                    float(fm_c.get("ek_ast_has_semicolon", 0.0)),
+                    float(fm_c.get("ek_ast_has_zscore", 0.0)),
+                    float(fm_c.get("ek_ast_skeleton_len_log", 0.0)),
+                    float(fm_c.get("ek_ast_has_group_zscore", 0.0)),
                 ]
 
             x_tr_rows: list[list[float]] = []

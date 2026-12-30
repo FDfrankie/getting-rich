@@ -59,6 +59,9 @@ def _is_auth_rate_or_captcha_error(text: str) -> bool:
 _LAST_AUTH_FAIL_WALL_TS: float = 0.0
 
 
+_AUTH_TLS = threading.local()
+
+
 def _ensure_authenticated(
     client: Any,
     *,
@@ -68,10 +71,15 @@ def _ensure_authenticated(
 ) -> bool:
     """Serialize authentication/refresh under _AUTH_LOCK with a 30s failure cooldown."""
     global _LAST_AUTH_FAIL_TS, _LAST_AUTH_FAIL_WALL_TS
+    _tls_gen = getattr(_AUTH_TLS, "min_ok_gen", None)
     _req_gen = (
         int(min_ok_gen)
         if min_ok_gen is not None
-        else (int(getattr(client, "_multi_sim_auth_ok_gen", 0) or 0) if caller_ts is not None else None)
+        else (
+            int(_tls_gen)
+            if _tls_gen is not None
+            else (int(getattr(client, "_multi_sim_auth_ok_gen", 0) or 0) if caller_ts is not None else None)
+        )
     )
     with _AUTH_LOCK:
         now = time.monotonic()
@@ -672,7 +680,12 @@ def _request_with_retry(
         code = int(getattr(resp, "status_code", 0) or 0)
         if code == 401 and not refreshed_401:
             refreshed_401 = True
-            if _ensure_authenticated(client, force_refresh=True, min_ok_gen=_pre_req_gen):
+            _AUTH_TLS.min_ok_gen = _pre_req_gen
+            try:
+                _reauth_ok = _ensure_authenticated(client, force_refresh=True)
+            finally:
+                _AUTH_TLS.min_ok_gen = None
+            if _reauth_ok:
                 continue
             return resp
         if code == 403:

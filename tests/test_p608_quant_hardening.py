@@ -294,7 +294,7 @@ def test_bot_runner_and_remote_ops_and_line_handler_hardening() -> None:
     assert 'getattr(self, "exec_timeframe", None) or getattr(self, "timeframe", "4h")' in br_src
 
     msr_src = inspect.getsource(msr)
-    assert "_bt_fut.result(timeout=15.0)" in msr_src
+    assert "_bt_fut.result(timeout=10.0)" in msr_src
     assert "_bt_fut.cancel()" in msr_src
 
     lro_src = inspect.getsource(lro)
@@ -304,7 +304,7 @@ def test_bot_runner_and_remote_ops_and_line_handler_hardening() -> None:
     lbh_src = inspect.getsource(line_bot_handler)
     assert "from typing import Any, Mapping" in lbh_src
     assert "_eq_hb: dict[str, Any] = {}" in lbh_src
-    assert lbh_src.count('["regular_count"] if ') >= 3
+    assert lbh_src.count("_lv2_resolve_regular_count(") >= 3
 
 
 def test_p607_p608_worldquant_brain_pre_edits_wiring() -> None:

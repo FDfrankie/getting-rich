@@ -155,6 +155,7 @@ class ReconciliationService:
 
         remote_order_ids: dict[str, dict[str, Any]] = {}
         remote_by_cid: dict[str, dict[str, Any]] = {}
+        cancel_results: list[_CoreCancelResult] = []
         for ro in (remote_orders or []):
             if not isinstance(ro, dict):
                 discrepancies.append(f"Malformed remote order entry: {type(ro).__name__}")
@@ -165,6 +166,9 @@ class ReconciliationService:
                 remote_order_ids[roid] = ro
             if rcid:
                 remote_by_cid[rcid] = ro
+            if _map_remote_order_state(str(ro.get("status") or "")) == OrderState.CANCELLED and roid:
+                cancel_results.append(_CoreCancelResult(success=True, order_id=roid, status="CANCELLED", reason="remote_reconciled"))
+        self._last_cancel_results = cancel_results
 
         inflight_states = {OrderState.SUBMITTING.value, OrderState.UNKNOWN.value}
         active_local_states = {

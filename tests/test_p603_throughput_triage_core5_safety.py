@@ -176,7 +176,7 @@ def test_p603_evq_respects_exclude_regions_and_mean_ev(tmp_path: Path) -> None:
                 "queue_id": "usa_d0_1",
                 "expression": "rank(close)",
                 "region": "USA",
-                "delay": 0,
+                "delay": 1,
                 "universe": "TOP3000",
                 "dataset_id": "pv1",
                 "neutralization": "FAST",

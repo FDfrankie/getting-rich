@@ -1376,13 +1376,16 @@ def _run_headless_crypto_loop(
         except Exception as _drv_exc:
             _emit_log(bot_logger, "warning", f"[CRYPTO_HEARTBEAT_WRITE_WARN] {tag} error={_drv_exc}")
 
-    _starting_snap = {
-        "status": "STARTING",
-        "pid": os.getpid(),
-        "mode": mode_str,
-        "symbols": list(syms),
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }
+    from crypto_trading.execution_core import build_startup_heartbeat as _ec_build_startup_hb
+    _starting_snap = _ec_build_startup_hb(
+        pid=os.getpid(),
+        trading_mode=mode_str,
+        symbols=list(syms),
+        status="STARTING",
+    )
+    _starting_snap["mode"] = mode_str
+    _starting_snap["symbols"] = list(syms)
+    _starting_snap["updated_at"] = _starting_snap["updated_at_utc"]
     _write_hb_local_first(_starting_snap, tag="status=STARTING")
     if _adapter is not None and _recon_svc is not None:
         _recon_ok = _sync_headless_reconciliation(mgr, _adapter, _recon_svc, mode_str, bot_logger)

@@ -81,7 +81,8 @@ def fetch_funding_rate_history(
         cache_dir.mkdir(parents=True, exist_ok=True)
         cf = cache_dir / f"{symbol}_funding_{limit}.csv"
         if cf.exists() and (time.time() - cf.stat().st_mtime) < 3600:
-            return pd.read_csv(cf)
+            from crypto_trading.market_data_store import load_ohlcv_cached as _mds_load_cached
+            return _mds_load_cached(cf, ttl_sec=60.0)
     try:
         url = "https://fapi.binance.com/fapi/v1/fundingRate?" + urllib.parse.urlencode(
             {"symbol": symbol.upper(), "limit": min(1000, int(limit))}
@@ -98,7 +99,8 @@ def fetch_funding_rate_history(
         df["FUNDING_RATE_8H"] = pd.to_numeric(df["fundingRate"], errors="coerce").fillna(0.0)
         df = df[["OpenTime", "FUNDING_RATE_8H"]].drop_duplicates("OpenTime").sort_values("OpenTime").reset_index(drop=True)
         if cache_dir is not None:
-            df.to_csv(cache_dir / f"{symbol}_funding_{limit}.csv", index=False)
+            from crypto_trading.market_data_store import save_ohlcv as _mds_save
+            _mds_save(cache_dir / f"{symbol}_funding_{limit}.csv", df, columns=list(df.columns))
         return df
     except Exception:
         return pd.DataFrame(columns=["OpenTime", "FUNDING_RATE_8H"])
@@ -116,7 +118,8 @@ def fetch_open_interest_history(
         cache_dir.mkdir(parents=True, exist_ok=True)
         cf = cache_dir / f"{symbol}_oi_{valid_period}_{limit}.csv"
         if cf.exists() and (time.time() - cf.stat().st_mtime) < 1800:
-            return pd.read_csv(cf)
+            from crypto_trading.market_data_store import load_ohlcv_cached as _mds_load_cached
+            return _mds_load_cached(cf, ttl_sec=60.0)
     try:
         url = "https://fapi.binance.com/futures/data/openInterestHist?" + urllib.parse.urlencode(
             {"symbol": symbol.upper(), "period": valid_period, "limit": min(500, int(limit))}
@@ -134,7 +137,8 @@ def fetch_open_interest_history(
         df["OPEN_INTEREST"] = pd.to_numeric(df[_oi_col], errors="coerce").replace(0.0, np.nan)
         df = df[["OpenTime", "OPEN_INTEREST"]].drop_duplicates("OpenTime").sort_values("OpenTime").reset_index(drop=True)
         if cache_dir is not None:
-            df.to_csv(cache_dir / f"{symbol}_oi_{valid_period}_{limit}.csv", index=False)
+            from crypto_trading.market_data_store import save_ohlcv as _mds_save
+            _mds_save(cache_dir / f"{symbol}_oi_{valid_period}_{limit}.csv", df, columns=list(df.columns))
         return df
     except Exception:
         return pd.DataFrame(columns=["OpenTime", "OPEN_INTEREST"])
@@ -152,7 +156,8 @@ def fetch_top_trader_ls_ratio(
         cache_dir.mkdir(parents=True, exist_ok=True)
         cf = cache_dir / f"{symbol}_topls_{valid_period}_{limit}.csv"
         if cf.exists() and (time.time() - cf.stat().st_mtime) < 1800:
-            return pd.read_csv(cf)
+            from crypto_trading.market_data_store import load_ohlcv_cached as _mds_load_cached
+            return _mds_load_cached(cf, ttl_sec=60.0)
     try:
         url = "https://fapi.binance.com/futures/data/topLongShortPositionRatio?" + urllib.parse.urlencode(
             {"symbol": symbol.upper(), "period": valid_period, "limit": min(500, int(limit))}
@@ -169,7 +174,8 @@ def fetch_top_trader_ls_ratio(
         df["TOP_LS_RATIO"] = pd.to_numeric(df["longShortRatio"], errors="coerce").fillna(1.0)
         df = df[["OpenTime", "TOP_LS_RATIO"]].drop_duplicates("OpenTime").sort_values("OpenTime").reset_index(drop=True)
         if cache_dir is not None:
-            df.to_csv(cache_dir / f"{symbol}_topls_{valid_period}_{limit}.csv", index=False)
+            from crypto_trading.market_data_store import save_ohlcv as _mds_save
+            _mds_save(cache_dir / f"{symbol}_topls_{valid_period}_{limit}.csv", df, columns=list(df.columns))
         return df
     except Exception:
         return pd.DataFrame(columns=["OpenTime", "TOP_LS_RATIO"])

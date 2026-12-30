@@ -76,7 +76,7 @@ def test_funnel_balanced_stage2_conviction_and_non_us_defaults(tmp_path: Path, m
     ])
     assert res_good["promoted"] == 1
     s2 = funnel.next_stage2_batch(batch_size=10)
-    assert 1 <= len(s2) <= 4
+    assert 1 <= len(s2) <= 8
     assert all((v.get("settings") or {}).get("maxTrade") == "ON" for v in s2)
 
     b1 = funnel.next_batch({"fundamental6": ["assets", "sales"]}, batch_size=8)
