@@ -45,6 +45,10 @@ _SYNTHETIC_DATASET_LABELS: frozenset[str] = frozenset({
     "manual",
     "rescue",
     "stage2",
+    "corr_rescue",
+    "post_mortem_repair",
+    "post_mortem",
+    "healer",
 })
 _SYNTHETIC_DATASET_PREFIXES: tuple[str, ...] = (
     "near_miss_rescue_",
@@ -67,6 +71,10 @@ _EXPR_DS_PREFIX_MAP: dict[str, str] = {
     "ins": "insider",
 }
 _EXPR_DS_TOKEN_RE = re.compile(r"\b(fnd|anl|mdl|opt|rsk|oth|mcr|pv|snt|nws|ins)(\d+)_[a-z0-9_]+\b", re.I)
+_FREE_EXPR_DS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bprobability_label\d+_\d+quantile_", re.I), "dl_riskfree_returns"),
+    (re.compile(r"\b(?:predicted|probability)_(?:first|second|third|fourth|fifth)_quantile_", re.I), "techindi_model"),
+)
 
 
 def _is_synthetic_dataset_label(ds: str) -> bool:
@@ -77,9 +85,10 @@ def _is_synthetic_dataset_label(ds: str) -> bool:
 
 
 def _infer_datasets_from_expression(expr: str) -> list[str]:
+    expr_s = str(expr or "")
     found: list[str] = []
     seen: set[str] = set()
-    for pfx, num in _EXPR_DS_TOKEN_RE.findall(str(expr or "")):
+    for pfx, num in _EXPR_DS_TOKEN_RE.findall(expr_s):
         fam = _EXPR_DS_PREFIX_MAP.get(pfx.lower())
         if not fam:
             continue
@@ -87,6 +96,10 @@ def _infer_datasets_from_expression(expr: str) -> list[str]:
         if ds_id not in seen:
             seen.add(ds_id)
             found.append(ds_id)
+    for pat, free_ds in _FREE_EXPR_DS_PATTERNS:
+        if free_ds not in seen and pat.search(expr_s):
+            seen.add(free_ds)
+            found.append(free_ds)
     return found
 
 

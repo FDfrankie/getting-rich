@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-30T18:20:00.000000+00:00",
-  "head_applied_patch": "P608",
-  "next_patch_id": 609,
+  "updated_at_utc": "2026-12-30T19:04:00.000000+00:00",
+  "head_applied_patch": "P609",
+  "next_patch_id": 610,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",
@@ -591,10 +591,47 @@
         "scripts/watchdog_check.ps1",
         "tests/test_p608_quant_hardening.py"
       ]
+    },
+    {
+      "patch_id": "P609",
+      "applied_at_utc": "2026-12-30T19:04:00.000000+00:00",
+      "summary": "market_cache 12-col/UTC Timestamp writer + 24-CSV Binance backfill (636 rows, zero NaN) and consolidated hygiene merge of staging install_p608..p622 (27 patches across 28 modules, Delete-After-Apply): FE10 unclosed quotes/semicolon-in-paren blocking, FeedbackCircuitBreaker synthetic dataset attribution & free-track gating, semicolon-safe wrapping & LHS local-var exclusion across rescuer/reserve/corr_immune/crowded_bank/d0_ast/two_stage_funnel/template_expander/gp_synth, canonical_ast seq-tail unwrapping, NaN/Inf fail-closed guards across alpha_novelty/forbidden_edit_motif/alpha_experiment_store/alpha_lifecycle/candidate_utility/alpha_research_engines/pareto_archive/alpha_vault/prejudge_gate/regime_risk_allocator/alpha_repository/continuous_rebalance_engine/whitespace_discovery/maker_execution_engine/continuous_feedback_engine while preserving all P608 fixes.",
+      "files": [
+        "crypto_trading/leg3_shadow_observer.py",
+        "crypto_trading/prejudge_gate.py",
+        "crypto_trading/continuous_rebalance_engine.py",
+        "crypto_trading/maker_execution_engine.py",
+        "portfolio/regime_risk_allocator.py",
+        "quant_core/continuous_feedback_engine.py",
+        "worldquant_brain/two_stage_funnel.py",
+        "worldquant_brain/fastexpr_linter.py",
+        "worldquant_brain/ai_tuned_pool_loader.py",
+        "worldquant_brain/throughput_and_prescreen.py",
+        "worldquant_brain/underutilized_free_track.py",
+        "worldquant_brain/near_miss_rescuer.py",
+        "worldquant_brain/reserve_retest_engine.py",
+        "worldquant_brain/corr_immune.py",
+        "worldquant_brain/crowded_factor_bank.py",
+        "worldquant_brain/d0_and_ast_engine.py",
+        "worldquant_brain/canonical_ast.py",
+        "worldquant_brain/alpha_novelty.py",
+        "worldquant_brain/forbidden_edit_motif.py",
+        "worldquant_brain/alpha_experiment_store.py",
+        "worldquant_brain/alpha_lifecycle.py",
+        "worldquant_brain/candidate_utility.py",
+        "worldquant_brain/alpha_research_engines.py",
+        "worldquant_brain/alpha_template_expander.py",
+        "worldquant_brain/gp_alpha_synthesizer.py",
+        "worldquant_brain/pareto_archive.py",
+        "worldquant_brain/alpha_vault.py",
+        "worldquant_brain/alpha_repository.py",
+        "worldquant_brain/whitespace_discovery.py",
+        "tests/test_p609_market_cache_and_staging_hygiene.py"
+      ]
     }
   ],
-  "latest_patch_id": "P608",
-  "last_updated": "2026-12-30T18:20:00Z",
+  "latest_patch_id": "P609",
+  "last_updated": "2026-12-30T19:04:00Z",
   "kb_query_cli": "scripts/kb_pipeline.py",
   "ai_entry_rule": "Read AGENTS.md + docs/AI_DELTA.md first (<400 tokens), docs/QUANT_OPS_RUNBOOK.md when needed, and query KBs via python scripts/kb_pipeline.py query --q \"<keywords>\" --kb all --top 8",
   "patch_notes": {

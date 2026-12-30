@@ -7,7 +7,7 @@ import math
 import re
 import sqlite3
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from quant_core.db import managed_connection
 
 _logger = logging.getLogger(__name__)
@@ -78,21 +78,63 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return float(default)
 
 
+_P611_RESCUER_SEMICOLON_AND_DOUBLE_WINSOR_HYGIENE = True
+
+
+def _split_last_semicolon_stmt(expr: str) -> tuple[str, str]:
+    s = str(expr or "").strip()
+    if ";" not in s:
+        return "", s
+    depth = 0
+    in_sq = False
+    in_dq = False
+    last_semi = -1
+    for idx, ch in enumerate(s):
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif not in_sq and not in_dq:
+            if ch == "(":
+                depth += 1
+            elif ch == ")" and depth > 0:
+                depth -= 1
+            elif ch == ";" and depth == 0:
+                last_semi = idx
+    if last_semi < 0:
+        return "", s
+    prefix = s[:last_semi].strip()
+    tail = s[last_semi + 1 :].strip()
+    if not tail:
+        return "", s
+    return prefix, tail
+
+
+def _wrap_last_stmt(expr: str, fn: Callable[[str], str]) -> str:
+    prefix, tail = _split_last_semicolon_stmt(expr)
+    wrapped = fn(tail)
+    return f"{prefix}; {wrapped}" if prefix else wrapped
+
+
 def _strip_outer_neg_parens(expr: str) -> str:
-    if expr.startswith("-(") and expr.endswith(")"):
+    prefix, tail = _split_last_semicolon_stmt(expr)
+    if tail.startswith("-(") and tail.endswith(")"):
         depth = 0
-        for idx, ch in enumerate(expr[1:], start=1):
+        for idx, ch in enumerate(tail[1:], start=1):
             if ch == "(":
                 depth += 1
             elif ch == ")":
                 depth -= 1
                 if depth == 0:
-                    if idx == len(expr) - 1:
-                        return expr[2:-1].strip()
+                    if idx == len(tail) - 1:
+                        inner = tail[2:-1].strip()
+                        return f"{prefix}; {inner}" if prefix else inner
                     break
-    if expr.startswith("-") and not expr.startswith("-("):
-        return expr[1:].strip()
-    return f"-({expr})"
+    if tail.startswith("-") and not tail.startswith("-("):
+        inner = tail[1:].strip()
+        return f"{prefix}; {inner}" if prefix else inner
+    neg_tail = f"-({tail})"
+    return f"{prefix}; {neg_tail}" if prefix else neg_tail
 
 
 def _pick_distinct_2x_neut(preferred: str, current_neut: str, reg_u: str) -> str:
@@ -145,9 +187,9 @@ def build_near_miss_rescue_mutations(
         neg_expr = _strip_outer_neg_parens(expr)
         out.append({"strategy": "neg_sign_flip", "expression": neg_expr})
         if reg_u == "CHN":
-            out.append({"strategy": "chn_robust_sign_flip", "expression": f"trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), {neg_expr}, -1)"})
+            out.append({"strategy": "chn_robust_sign_flip", "expression": _wrap_last_stmt(neg_expr, lambda t: f"trade_when(and(less(abs(returns), 0.095), greater(volume, 0)), {t}, -1)")})
         if "ts_decay_linear(" not in neg_expr:
-            out.append({"strategy": "neg_flip_decay6", "expression": f"ts_decay_linear(({neg_expr}), 6)"})
+            out.append({"strategy": "neg_flip_decay6", "expression": _wrap_last_stmt(neg_expr, lambda t: f"ts_decay_linear(({t}), 6)")})
         return out
     reason_u = str(fail_reason or "").upper()
     is_check_fail = any(k in reason_u for k in ("CHECK", "CONCENTRAT", "SUB_UNIVERSE", "LADDER", "2Y_SHARPE", "ROBUST"))
@@ -156,25 +198,27 @@ def build_near_miss_rescue_mutations(
 
     from worldquant_brain.fastexpr_linter import contains_turnover_wrapper as _contains_tvr_wrap
     _has_tvr_wrap = _contains_tvr_wrap(expr)
+    _expr_prefix, _expr_tail = _split_last_semicolon_stmt(expr)
+    _tail_l = _expr_tail.lower()
     if tvr_val > 0.22 or "TURNOVER" in reason_u or "FITNESS" in reason_u or is_high_to_pending:
         _has_decay_lin = "ts_decay_linear(" in expr.lower()
         if (not _has_decay_lin) and (not _has_tvr_wrap):
-            out.append({"strategy": "tvr_decay6", "expression": f"ts_decay_linear(({expr}), 6)"})
+            out.append({"strategy": "tvr_decay6", "expression": _wrap_last_stmt(expr, lambda t: f"ts_decay_linear(({t}), 6)")})
         if tvr_val > 0.30:
             if (not _has_decay_lin) and (not _has_tvr_wrap):
-                out.append({"strategy": "tvr_decay8_trunc05", "expression": f"ts_decay_linear(({expr}), 8)", "decay": 8, "truncation": 0.05})
+                out.append({"strategy": "tvr_decay8_trunc05", "expression": _wrap_last_stmt(expr, lambda t: f"ts_decay_linear(({t}), 8)"), "decay": 8, "truncation": 0.05})
                 if sh_val >= 1.58:
-                    out.append({"strategy": "tvr_decay10_trunc04", "expression": f"ts_decay_linear(({expr}), 10)", "decay": 10, "truncation": 0.04})
+                    out.append({"strategy": "tvr_decay10_trunc04", "expression": _wrap_last_stmt(expr, lambda t: f"ts_decay_linear(({t}), 10)"), "decay": 10, "truncation": 0.04})
             elif not _has_tvr_wrap:
-                out.append({"strategy": "tvr_decay8_trunc05", "expression": f"hump(({expr}), hump=0.015)", "decay": 8, "truncation": 0.05})
+                out.append({"strategy": "tvr_decay8_trunc05", "expression": _wrap_last_stmt(expr, lambda t: f"hump(({t}), hump=0.015)"), "decay": 8, "truncation": 0.05})
         if not _has_tvr_wrap:
-            out.append({"strategy": "tvr_hump01", "expression": f"hump(({expr}), hump=0.01)"})
-            out.append({"strategy": "tvr_target15", "expression": f"ts_target_tvr_decay(({expr}), lambda_min=0, lambda_max=1, target_tvr=0.15)"})
+            out.append({"strategy": "tvr_hump01", "expression": _wrap_last_stmt(expr, lambda t: f"hump(({t}), hump=0.01)")})
+            out.append({"strategy": "tvr_target15", "expression": _wrap_last_stmt(expr, lambda t: f"ts_target_tvr_decay(({t}), lambda_min=0, lambda_max=1, target_tvr=0.15)")})
         if tvr_val >= 0.85 and "ts_decay_linear(" not in expr.lower() and not _has_tvr_wrap:
             out.append(
                 {
                     "strategy": "tvr_spike_rank_decay12",
-                    "expression": f"hump(ts_decay_linear(rank(({expr})), 12), hump=0.004)",
+                    "expression": _wrap_last_stmt(expr, lambda t: f"hump(ts_decay_linear(rank(({t})), 12), hump=0.004)"),
                     "neutralization": "SUBINDUSTRY",
                     "decay": 12,
                     "truncation": 0.03,
@@ -186,58 +230,61 @@ def build_near_miss_rescue_mutations(
         alt_neut = _pick_distinct_2x_neut(_alt_pref, cur_neut_u, reg_u)
         out.append({"strategy": "check_neut_sector_trunc04", "expression": expr, "neutralization": "SECTOR", "truncation": 0.04})
         if "winsorize(" not in expr.lower():
-            out.append({"strategy": "check_winsorize_trunc04", "expression": f"winsorize(({expr}), std=3)", "neutralization": alt_neut, "truncation": 0.04})
+            out.append({"strategy": "check_winsorize_trunc04", "expression": _wrap_last_stmt(expr, lambda t: f"winsorize(({t}), std=3)"), "neutralization": alt_neut, "truncation": 0.04})
         else:
             out.append({"strategy": "check_trunc03_altneut", "expression": expr, "neutralization": alt_neut, "truncation": 0.03})
         if "CONCENTRAT" in reason_u and "tail(" not in expr.lower():
             from worldquant_brain.shared_constants import is_tail_unlocked
 
             _has_vneut = "vector_neut(" in expr.lower()
-            _tail_inner = expr if _has_vneut else f"winsorize(rank({expr}), std=2.5)"
+            _tail_inner = _expr_tail if _has_vneut else f"winsorize(rank({_expr_tail}), std=2.5)"
             if reg_u == "USA" and is_tail_unlocked():
+                _tail_expr = f"tail({_tail_inner}, lower=-0.02, upper=0.02, newval=0)"
                 out.append(
                     {
                         "strategy": "check_tail_trunc025",
-                        "expression": f"tail({_tail_inner}, lower=-0.02, upper=0.02, newval=0)",
+                        "expression": f"{_expr_prefix}; {_tail_expr}" if _expr_prefix else _tail_expr,
                         "neutralization": "SECTOR",
                         "truncation": 0.025,
                     }
                 )
             else:
-                _cw_expr = f"winsorize(zscore({_tail_inner}), std=2.5)" if _has_vneut else f"winsorize(rank({_tail_inner}), std=2.5)"
+                _cw_tail = f"winsorize(zscore({_expr_tail}), std=2.5)" if _has_vneut else _tail_inner
                 out.append(
                     {
                         "strategy": "check_winsor_trunc025",
-                        "expression": _cw_expr,
+                        "expression": f"{_expr_prefix}; {_cw_tail}" if _expr_prefix else _cw_tail,
                         "neutralization": "SECTOR",
                         "truncation": 0.025,
                     }
                 )
         if any(k in reason_u for k in ("LADDER", "2Y_SHARPE", "ROBUST", "SUB_UNIVERSE")):
             if "ts_decay_linear(" not in expr.lower() and not _has_tvr_wrap:
-                out.append({"strategy": "check_ladder_decay8", "expression": f"ts_decay_linear(({expr}), 8)", "neutralization": "INDUSTRY", "decay": 8})
+                out.append({"strategy": "check_ladder_decay8", "expression": _wrap_last_stmt(expr, lambda t: f"ts_decay_linear(({t}), 8)"), "neutralization": "INDUSTRY", "decay": 8})
             if "ROBUST" in reason_u or "SUB_UNIVERSE" in reason_u:
                 _rob_pref = "SUBINDUSTRY" if reg_u in {"USA", "GBR", "JPN", "IND"} else "CROWDING"
                 _rob_neut = _pick_distinct_2x_neut(_rob_pref, cur_neut_u, reg_u)
-                _rob_inner = expr if "vector_neut(" in expr.lower() else f"winsorize(rank(({expr})), std=3.0)"
+                _rob_inner = _expr_tail if "vector_neut(" in expr.lower() else f"winsorize(rank(({_expr_tail})), std=3.0)"
+                _rob_full = f"group_neutralize({_rob_inner}, industry)"
                 out.append(
                     {
                         "strategy": "check_robust_winsor_rank",
-                        "expression": f"group_neutralize({_rob_inner}, industry)",
+                        "expression": f"{_expr_prefix}; {_rob_full}" if _expr_prefix else _rob_full,
                         "neutralization": _rob_neut,
                         "decay": 8,
                         "truncation": 0.04,
                     }
                 )
             if "quantile(" not in expr.lower():
-                _q_inner = expr if "vector_neut(" in expr.lower() else f"winsorize(rank({expr}), std=3.0)"
-                out.append({"strategy": "check_subuniv_gauss", "expression": f"quantile({_q_inner}, driver=gaussian, sigma=1.0)", "neutralization": alt_neut, "truncation": 0.04})
+                _q_inner = _expr_tail if "vector_neut(" in expr.lower() else f"winsorize(rank({_expr_tail}), std=3.0)"
+                _q_full = f"quantile({_q_inner}, driver=gaussian, sigma=1.0)"
+                out.append({"strategy": "check_subuniv_gauss", "expression": f"{_expr_prefix}; {_q_full}" if _expr_prefix else _q_full, "neutralization": alt_neut, "truncation": 0.04})
 
     if "trade_when(" not in expr and not is_high_to_pending and not (is_corr_fail and sh_val >= 1.58):
         out.append(
             {
                 "strategy": "vol_regime_gate",
-                "expression": f"trade_when(greater(ts_rank(ts_std_dev(returns, 20), 63), 0.5), ({expr}), -1)",
+                "expression": _wrap_last_stmt(expr, lambda t: f"trade_when(greater(ts_rank(ts_std_dev(returns, 20), 63), 0.5), ({t}), -1)"),
             }
         )
 
@@ -246,15 +293,15 @@ def build_near_miss_rescue_mutations(
             old_pref = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
             old_neut = _pick_distinct_2x_neut(old_pref, cur_neut_u, reg_u)
             old_core = (
-                expr
+                _expr_tail
                 if "vector_neut(" in expr.lower()
-                else f"winsorize(zscore(vector_neut(winsorize(rank(({expr})), std=3.0), rank(returns))), std=3.0)"
+                else f"winsorize(zscore(vector_neut(winsorize(rank(({_expr_tail})), std=3.0), rank(returns))), std=3.0)"
             )
-            old_expr = f"ts_decay_linear(({old_core}), 6)" if ("ts_decay_linear(" not in old_core.lower() and not _has_tvr_wrap) else old_core
+            old_tail = f"ts_decay_linear(({old_core}), 6)" if ("ts_decay_linear(" not in old_core.lower() and not _has_tvr_wrap) else old_core
             out.append(
                 {
                     "strategy": "old_sim_fresh_decorr_resim",
-                    "expression": old_expr,
+                    "expression": f"{_expr_prefix}; {old_tail}" if _expr_prefix else old_tail,
                     "neutralization": old_neut,
                     "decay": 6,
                     "truncation": 0.04,
@@ -267,15 +314,15 @@ def build_near_miss_rescue_mutations(
         cl_pref = "STATISTICAL" if reg_u in {"USA", "GBR", "EUR", "JPN"} else "CROWDING"
         cl_neut = _pick_distinct_2x_neut(cl_pref, cur_neut_u, reg_u)
         cl_core = (
-            expr
+            _expr_tail
             if "vector_neut(" in expr.lower()
-            else f"winsorize(zscore(vector_neut(winsorize(rank(({expr})), std=3.0), rank(ts_sum(returns, 20)))), std=3.0)"
+            else f"winsorize(zscore(vector_neut(winsorize(rank(({_expr_tail})), std=3.0), rank(ts_sum(returns, 20)))), std=3.0)"
         )
-        cl_expr = f"ts_decay_linear(({cl_core}), 8)" if ("ts_decay_linear(" not in cl_core.lower() and not _has_tvr_wrap) else cl_core
+        cl_tail = f"ts_decay_linear(({cl_core}), 8)" if ("ts_decay_linear(" not in cl_core.lower() and not _has_tvr_wrap) else cl_core
         out.append(
             {
                 "strategy": "corr_cluster_stat_decay8",
-                "expression": cl_expr,
+                "expression": f"{_expr_prefix}; {cl_tail}" if _expr_prefix else cl_tail,
                 "neutralization": cl_neut,
                 "decay": 8,
                 "truncation": 0.04,
@@ -305,7 +352,7 @@ def build_near_miss_rescue_mutations(
             out.append(
                 {
                     "strategy": "corr_regneut_adv20",
-                    "expression": f"group_neutralize({_orth_op}(winsorize(rank({expr}), std=3.0), rank(log(adv20 + 1.0))), industry)",
+                    "expression": _wrap_last_stmt(expr, lambda t: f"group_neutralize({_orth_op}(winsorize(rank({t}), std=3.0), rank(log(adv20 + 1.0))), industry)"),
                     "neutralization": corr_neut,
                     "truncation": 0.04,
                 }
@@ -314,16 +361,16 @@ def build_near_miss_rescue_mutations(
             out.append(
                 {
                     "strategy": "corr_vneut_cap",
-                    "expression": f"group_neutralize(vector_neut(winsorize(rank({expr}), std=3.5), rank(log(cap + 1.0))), subindustry)",
+                    "expression": _wrap_last_stmt(expr, lambda t: f"group_neutralize(vector_neut(winsorize(rank({t}), std=3.5), rank(log(cap + 1.0))), subindustry)"),
                 }
             )
         if "ts_regression(" not in expr:
-            out.append({"strategy": "corr_tsreg_returns", "expression": f"winsorize(zscore(ts_regression(({expr}), returns, 120, rettype=0)), std=3.0)"})
+            out.append({"strategy": "corr_tsreg_returns", "expression": _wrap_last_stmt(expr, lambda t: f"winsorize(zscore(ts_regression(({t}), returns, 120, rettype=0)), std=3.0)")})
             if (not _has_tvr_wrap) and "ts_decay_linear(" not in expr.lower():
                 out.append(
                     {
                         "strategy": "corr_tsreg_5d_decay6",
-                        "expression": f"winsorize(rank(ts_decay_linear(ts_regression(({expr}), ts_mean(returns, 5), 60, rettype=0), 6)), std=3.0)",
+                        "expression": _wrap_last_stmt(expr, lambda t: f"winsorize(rank(ts_decay_linear(ts_regression(({t}), ts_mean(returns, 5), 60, rettype=0), 6)), std=3.0)"),
                         "neutralization": corr_neut,
                         "decay": 6,
                         "truncation": 0.04,
@@ -332,56 +379,56 @@ def build_near_miss_rescue_mutations(
         if "vector_neut(vector_neut(" not in expr:
             _dbl_pref = "REVERSION_AND_MOMENTUM" if corr_neut == "CROWDING" else corr_neut
             _dbl_neut = _pick_distinct_2x_neut(_dbl_pref, cur_neut_u, reg_u)
-            _dbl_core = f"group_neutralize(vector_neut(vector_neut(winsorize(rank({expr}), std=3.0), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry)"
-            _dbl_expr = _dbl_core if _has_tvr_wrap else f"hump({_dbl_core}, hump=0.008)"
+            _dbl_core = f"group_neutralize(vector_neut(vector_neut(winsorize(rank({_expr_tail}), std=3.0), rank(ts_mean(returns, 20))), rank(ts_std_dev(returns, 20))), subindustry)"
+            _dbl_tail = _dbl_core if _has_tvr_wrap else f"hump({_dbl_core}, hump=0.008)"
             out.append(
                 {
                     "strategy": "corr_double_vneut_mom_vol",
-                    "expression": _dbl_expr,
+                    "expression": f"{_expr_prefix}; {_dbl_tail}" if _expr_prefix else _dbl_tail,
                     "neutralization": _dbl_neut,
                     "truncation": 0.05,
                 }
             )
     if "CONCENTRATED_WEIGHT" in reason_u:
-        cw_expr = (
-            f"winsorize(rank(({expr})), std=3.0)"
-            if expr.lower().startswith("group_neutralize(")
-            else f"group_neutralize(winsorize(rank(({expr})), std=3.0), subindustry)"
+        cw_tail = (
+            f"winsorize(rank(({_expr_tail})), std=3.0)"
+            if _tail_l.startswith("group_neutralize(")
+            else f"group_neutralize(winsorize(rank(({_expr_tail})), std=3.0), subindustry)"
         )
         out.append(
             {
                 "strategy": "conc_weight_rank_trunc03",
-                "expression": cw_expr,
+                "expression": f"{_expr_prefix}; {cw_tail}" if _expr_prefix else cw_tail,
                 "truncation": 0.03,
                 "decay": 6,
             }
         )
 
     if "LOW_DURATION" in reason_u:
-        _skip_ld_wrap = expr.lower().startswith("ts_decay_linear(") or _has_tvr_wrap
-        ld_expr = (
-            f"winsorize(rank(({expr})), std=3.0)"
+        _skip_ld_wrap = _tail_l.startswith("ts_decay_linear(") or _has_tvr_wrap
+        ld_tail = (
+            f"winsorize(rank(({_expr_tail})), std=3.0)"
             if _skip_ld_wrap
-            else f"ts_decay_linear(winsorize(rank(({expr})), std=3.0), 12)"
+            else f"ts_decay_linear(winsorize(rank(({_expr_tail})), std=3.0), 12)"
         )
         out.append(
             {
                 "strategy": "low_duration_decay12",
-                "expression": ld_expr,
+                "expression": f"{_expr_prefix}; {ld_tail}" if _expr_prefix else ld_tail,
                 "decay": 12 if _skip_ld_wrap else 10,
                 "truncation": 0.04,
             }
         )
 
     if ("IS_LADDER_SHARPE" in reason_u) or ("LOW_2Y_SHARPE" in reason_u):
-        if expr.lower().startswith("ts_decay_linear(") or _has_tvr_wrap:
-            ladder_expr = f"winsorize(rank(({expr})), std=3.0)"
+        if _tail_l.startswith("ts_decay_linear(") or _has_tvr_wrap:
+            ladder_tail = f"winsorize(rank(({_expr_tail})), std=3.0)"
         else:
-            ladder_expr = f"winsorize(rank(ts_decay_linear(({expr}), 10)), std=3.0)"
+            ladder_tail = f"winsorize(rank(ts_decay_linear(({_expr_tail}), 10)), std=3.0)"
         out.append(
             {
                 "strategy": "is_ladder_stabilize_decay10",
-                "expression": ladder_expr,
+                "expression": f"{_expr_prefix}; {ladder_tail}" if _expr_prefix else ladder_tail,
                 "decay": 8,
                 "truncation": 0.04,
             }
@@ -391,7 +438,7 @@ def build_near_miss_rescue_mutations(
         _cb_target = "rank(ts_mean(returns, 20))" if "rank(returns)" in expr.lower() else "rank(returns)"
         _cb_item: dict[str, Any] = {
             "strategy": "corr_breaker_vneut",
-            "expression": f"winsorize(zscore(vector_neut(winsorize(rank(({expr})), std=3.0), {_cb_target})), std=3.0)",
+            "expression": _wrap_last_stmt(expr, lambda t: f"winsorize(zscore(vector_neut(winsorize(rank(({t})), std=3.0), {_cb_target})), std=3.0)"),
             "truncation": 0.04,
         }
         if is_corr_fail:

@@ -482,8 +482,10 @@ def _symbol_weights_from_risk_parity(rp_data: Mapping[str, Any], *, max_single_w
     if tot <= 0.0:
         return {}
     out = {k: v / tot for k, v in out.items()}
-    if len(out) >= 2 and 0.0 < float(max_single_weight) < 1.0:
-        cap = max(float(max_single_weight), 1.0 / len(out))
+    _p622_cfe_marker = "P622_CFE_SHARPE_FALLBACK_OSMOSIS_AND_DRIFT_FINITE_GUARDS"
+    max_sw = _safe_float(max_single_weight, 0.65)
+    if len(out) >= 2 and 0.0 < max_sw < 1.0:
+        cap = max(max_sw, 1.0 / len(out))
         for _ in range(10):
             over = [k for k, v in out.items() if v > cap + 1e-9]
             if not over:
@@ -570,7 +572,7 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path, *, min_boost_prof
         "approved_profiles_count": len(active_syms),
         "live_order_entry_approved": live_approved,
         "portfolio_sharpe": round(port_sharpe, 4),
-        "portfolio_sharpe_2x": round(_safe_float(rp_data.get("portfolio_sharpe_2x"), port_sharpe or 2.176), 4),
+        "portfolio_sharpe_2x": round(_safe_float(rp_data.get("portfolio_sharpe_2x"), port_sharpe), 4),
         "portfolio_max_dd_pct": round(port_max_dd, 4),
         "daily_corr": daily_corr,
         "hrp_weights": dict(rp_data.get("hrp_weights") or rp_weights or {"XRP/USDT": 0.736, "ETH/USDT": 0.264}),
@@ -897,10 +899,10 @@ def run_continuous_feedback_cycle(
                                 _row_d: dict[str, Any] = {
                                     "alpha_id": _aid_s,
                                     "region": str(_reg or "").strip().upper(),
-                                    "delay": int(_dly) if _dly is not None else 1,
-                                    "sharpe": float(_sh or 0.0),
-                                    "fitness": float(_fit or 0.0),
-                                    "turnover": float(_to or 0.0),
+                                    "delay": int(_safe_float(_dly, 1.0)),
+                                    "sharpe": _safe_float(_sh, 0.0),
+                                    "fitness": _safe_float(_fit, 0.0),
+                                    "turnover": _safe_float(_to, 0.0),
                                 }
                                 if _aid_s in _prev_ic_map:
                                     _row_d["ic_sharpe"] = _prev_ic_map[_aid_s]
@@ -909,7 +911,13 @@ def run_continuous_feedback_cycle(
                                     try:
                                         _arr_p = json.loads(_pnl_j)
                                         if isinstance(_arr_p, list):
-                                            _osm_pnl[_aid_s] = [float(x) for x in _arr_p]
+                                            _clean_p = [
+                                                _safe_float(x, float("nan"))
+                                                for x in _arr_p
+                                            ]
+                                            _clean_p = [v for v in _clean_p if math.isfinite(v)]
+                                            if _clean_p:
+                                                _osm_pnl[_aid_s] = _clean_p
                                     except Exception:
                                         continue
                         finally:
@@ -986,11 +994,11 @@ def run_continuous_feedback_cycle(
                 if drift_rep.get("ok"):
                     is_stats = drift_rep.get("implementation_shortfall") or {}
                     payload["crypto"]["execution_drift"] = {
-                        "matched_orders": int(drift_rep.get("matched_orders") or 0),
-                        "avg_fee_bps": float(drift_rep.get("avg_fee_bps") or 0.0),
-                        "is_mean_bps": float(is_stats.get("mean_bps") or 0.0),
-                        "is_p95_bps": float(is_stats.get("p95_bps") or 0.0),
-                        "total_exec_drag_bps": float(drift_rep.get("total_exec_drag_bps") or 0.0),
+                        "matched_orders": int(_safe_float(drift_rep.get("matched_orders"), 0.0)),
+                        "avg_fee_bps": _safe_float(drift_rep.get("avg_fee_bps"), 0.0),
+                        "is_mean_bps": _safe_float(is_stats.get("mean_bps"), 0.0),
+                        "is_p95_bps": _safe_float(is_stats.get("p95_bps"), 0.0),
+                        "total_exec_drag_bps": _safe_float(drift_rep.get("total_exec_drag_bps"), 0.0),
                         "alerts": list(drift_rep.get("alerts") or []),
                         "updated_at_utc": str(drift_rep.get("updated_at_utc") or now_utc),
                     }

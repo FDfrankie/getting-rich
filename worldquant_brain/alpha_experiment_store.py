@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -149,10 +150,19 @@ class AlphaExperimentStore:
             ).fetchone()
             n_success = (old["success_count"] if old else 0) + int(success)
             n_failure = (old["failure_count"] if old else 0) + int(not success)
+            n_obs = n_success + n_failure
             def updated_mean(old_mean: float | None, value: Any, count: int) -> float | None:
                 if value is None:
                     return old_mean
-                return float(value) if count <= 1 or old_mean is None else old_mean + (float(value) - old_mean) / count
+                try:
+                    fv = float(value)
+                except (TypeError, ValueError):
+                    return old_mean
+                if not math.isfinite(fv):
+                    return old_mean
+                if count <= 1 or old_mean is None or not math.isfinite(float(old_mean)):
+                    return fv
+                return float(old_mean) + (fv - float(old_mean)) / count
             conn.execute("""
                 INSERT INTO alpha_experience_memory (
                     pattern_hash, pattern_type, feature_json, success_count, failure_count,
@@ -165,13 +175,13 @@ class AlphaExperimentStore:
                     mean_sharpe=excluded.mean_sharpe,
                     mean_fitness=excluded.mean_fitness,
                     mean_margin=excluded.mean_margin,
-                    last_failure_code=excluded.last_failure_code,
+                    last_failure_code=COALESCE(excluded.last_failure_code, alpha_experience_memory.last_failure_code),
                     last_seen_at=excluded.last_seen_at
             """, (
                 row["expression_hash"], row["operator_features_json"], n_success, n_failure,
-                updated_mean(old["mean_sharpe"] if old else None, result.get("sharpe"), n_success),
-                updated_mean(old["mean_fitness"] if old else None, result.get("fitness"), n_success),
-                updated_mean(old["mean_margin"] if old else None, result.get("margin"), n_success),
+                updated_mean(old["mean_sharpe"] if old else None, result.get("sharpe"), n_obs),
+                updated_mean(old["mean_fitness"] if old else None, result.get("fitness"), n_obs),
+                updated_mean(old["mean_margin"] if old else None, result.get("margin"), n_obs),
                 result.get("failure_code"), old["first_seen_at"] if old else now, now,
             ))
 

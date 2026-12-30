@@ -21,18 +21,40 @@ def is_urgency_ioc_enabled(*, live_order_entry_approved: bool = False) -> bool:
     return venue == "BINANCE_TESTNET"
 
 
+def _maker_finite_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
+def _maker_safe_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
 def compute_ex_ante_urgency_bps(
     delta_weight: float,
     signal_strength: float = 0.0,
     spread_bps: float = 0.0,
     book_imbalance: float = 0.0,
 ) -> float:
-    dw = abs(float(delta_weight or 0.0))
-    sig = abs(float(signal_strength or 0.0))
-    sp = max(0.0, float(spread_bps or 0.0))
-    imb = max(-1.0, min(1.0, float(book_imbalance or 0.0)))
-    if not all(math.isfinite(x) for x in (dw, sig, sp, imb)):
+    _p622_maker_marker = "P622_MAKER_EXEC_FINITE_AND_TICK_GUARDS"
+    dw = abs(_maker_finite_float(delta_weight, float("nan")))
+    sig = abs(_maker_finite_float(signal_strength, float("nan")))
+    sp_raw = _maker_finite_float(spread_bps, float("nan"))
+    imb_raw = _maker_finite_float(book_imbalance, float("nan"))
+    if not all(math.isfinite(x) for x in (dw, sig, sp_raw, imb_raw)):
         return 0.0
+    sp = max(0.0, sp_raw)
+    imb = max(-1.0, min(1.0, imb_raw))
     base = (dw * 60.0) + (sig * 25.0)
     imb_adj = max(0.0, imb) * 4.0
     raw = base + imb_adj - (0.35 * sp)
@@ -77,8 +99,11 @@ class MakerOrderState:
 
     def __post_init__(self) -> None:
         self.side = str(self.side or "").strip().upper()
-        self.target_qty = max(0.0, float(self.target_qty or 0.0))
-        self.filled_qty = max(0.0, float(self.filled_qty or 0.0))
+        self.target_qty = max(0.0, _maker_finite_float(self.target_qty, 0.0))
+        self.filled_qty = max(0.0, _maker_finite_float(self.filled_qty, 0.0))
+        self.remaining_qty = max(0.0, _maker_finite_float(self.remaining_qty, 0.0))
+        self.limit_price = max(0.0, _maker_finite_float(self.limit_price, 0.0))
+        self.arrival_mid = max(0.0, _maker_finite_float(self.arrival_mid, 0.0))
         if self.remaining_qty <= 0.0 and self.filled_qty < self.target_qty:
             self.remaining_qty = max(0.0, self.target_qty - self.filled_qty)
         if not self.created_at_utc:
@@ -106,38 +131,47 @@ class MakerOrderState:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> MakerOrderState:
+        data = raw if isinstance(raw, dict) else {}
+        rem_raw = (
+            data["remaining_qty"]
+            if data.get("remaining_qty") is not None
+            else (data["amount"] if data.get("amount") is not None else 0.0)
+        )
+        lp = _maker_finite_float(data.get("limit_price") if data.get("limit_price") is not None else data.get("price"), 0.0)
+        am = _maker_finite_float(data.get("arrival_mid"), 0.0)
+        if am <= 0.0:
+            am = lp
+        meta_raw = data.get("metadata")
         return cls(
-            symbol=str(raw.get("symbol") or ""),
-            side=str(raw.get("side") or "BUY"),
-            target_qty=float(raw.get("target_qty") or raw.get("amount") or 0.0),
-            filled_qty=float(raw.get("filled_qty") or 0.0),
-            remaining_qty=float(
-                raw["remaining_qty"]
-                if raw.get("remaining_qty") is not None
-                else (raw["amount"] if raw.get("amount") is not None else 0.0)
-            ),
-            limit_price=float(raw.get("limit_price") or raw.get("price") or 0.0),
-            arrival_mid=float(raw.get("arrival_mid") or raw.get("limit_price") or raw.get("price") or 0.0),
-            replaces_count=int(raw.get("replaces_count") or 0),
-            cancels_count=int(raw.get("cancels_count") or 0),
-            status=str(raw.get("status") or "WORKING"),
-            exchange_order_id=str(raw.get("exchange_order_id") or ""),
-            client_order_id=str(raw.get("client_order_id") or ""),
-            reduce_only=bool(raw.get("reduce_only", False)),
-            reason=str(raw.get("reason") or ""),
-            created_at_utc=str(raw.get("created_at_utc") or raw.get("created_at") or ""),
-            metadata=dict(raw.get("metadata") or {}),
+            symbol=str(data.get("symbol") or ""),
+            side=str(data.get("side") or "BUY"),
+            target_qty=_maker_finite_float(data.get("target_qty") if data.get("target_qty") is not None else data.get("amount"), 0.0),
+            filled_qty=_maker_finite_float(data.get("filled_qty"), 0.0),
+            remaining_qty=_maker_finite_float(rem_raw, 0.0),
+            limit_price=lp,
+            arrival_mid=am,
+            replaces_count=max(0, _maker_safe_int(data.get("replaces_count"), 0)),
+            cancels_count=max(0, _maker_safe_int(data.get("cancels_count"), 0)),
+            status=str(data.get("status") or "WORKING"),
+            exchange_order_id=str(data.get("exchange_order_id") or ""),
+            client_order_id=str(data.get("client_order_id") or ""),
+            reduce_only=bool(data.get("reduce_only", False)),
+            reason=str(data.get("reason") or ""),
+            created_at_utc=str(data.get("created_at_utc") or data.get("created_at") or ""),
+            metadata=dict(meta_raw) if isinstance(meta_raw, dict) else {},
         )
 
 
 def _round_to_tick(price: float, tick_size: float, side: str) -> float:
-    px = float(price)
-    tick = float(tick_size or 0.0)
+    px = _maker_finite_float(price, 0.0)
+    tick = _maker_finite_float(tick_size, 0.0)
     if tick <= 0.0 or px <= 0.0:
         return float(max(px, 1e-8))
     d_px = Decimal(f"{px:.12f}")
-    d_tick = Decimal(str(tick))
-    rounding = ROUND_FLOOR if side.upper() == "BUY" else ROUND_CEILING
+    d_tick = Decimal(f"{tick:.12f}")
+    if d_tick <= 0:
+        return float(max(px, 1e-8))
+    rounding = ROUND_FLOOR if str(side or "BUY").strip().upper() == "BUY" else ROUND_CEILING
     rounded = float((d_px / d_tick).to_integral_value(rounding=rounding) * d_tick)
     return float(max(rounded, tick))
 
@@ -153,14 +187,15 @@ def compute_microprice_passive_price(
     lean_threshold: float = 0.25,
 ) -> dict[str, float]:
     side_u = str(side or "BUY").strip().upper()
-    b = float(bid or 0.0)
-    a = float(ask or 0.0)
-    bsz = max(0.0, float(bid_sz or 0.0))
-    asz = max(0.0, float(ask_sz or 0.0))
-    if not (math.isfinite(b) and math.isfinite(a) and b > 0.0 and a > 0.0 and a >= b):
-        fb = b if (math.isfinite(b) and b > 0.0) else (a if (math.isfinite(a) and a > 0.0) else 0.0)
+    b = _maker_finite_float(bid, 0.0)
+    a = _maker_finite_float(ask, 0.0)
+    bsz = max(0.0, _maker_finite_float(bid_sz, 0.0))
+    asz = max(0.0, _maker_finite_float(ask_sz, 0.0))
+    tick_f = max(0.0, _maker_finite_float(tick_size, 0.0))
+    if not (b > 0.0 and a > 0.0 and a >= b):
+        fb = b if b > 0.0 else (a if a > 0.0 else 0.0)
         return {
-            "price": float(max(fb, tick_size or 1e-8)),
+            "price": float(max(fb, tick_f or 1e-8)),
             "mid": fb,
             "microprice": fb,
             "spread_bps": 0.0,
@@ -314,16 +349,18 @@ class MakerFirstExecutionStateMachine:
         else:
             adverse_move_bps = 0.0
 
-        ioc_price = float(ask if state.side == "BUY" else bid)
+        urg_f = _maker_finite_float(urgency_bps, 0.0)
+        elapsed_f = max(0.0, _maker_finite_float(elapsed_sec, 0.0))
+        ioc_price = _maker_finite_float(ask if state.side == "BUY" else bid, 0.0)
         if adverse_move_bps >= float(self.cfg.adverse_selection_bps):
-            if self._should_escalate_ioc(urgency_bps, spread_bps) and ioc_price > 0.0:
+            if self._should_escalate_ioc(urg_f, spread_bps) and ioc_price > 0.0:
                 state.status = "ESCALATED_IOC"
                 self.ioc_escalations += 1
                 return {
                     "action": "CROSS_IOC",
                     "reason": "ADVERSE_URGENCY_IOC",
                     "ioc_price": ioc_price,
-                    "urgency_bps": round(float(urgency_bps), 4),
+                    "urgency_bps": round(urg_f, 4),
                     "spread_bps": round(spread_bps, 4),
                     "adverse_move_bps": round(float(adverse_move_bps), 4),
                     "current_mid": cur_mid,
@@ -344,12 +381,12 @@ class MakerFirstExecutionStateMachine:
         price_moved = abs(px_info["price"] - state.limit_price) >= (step * 0.99)
         _eff_ttl_sec = (
             min(float(self.cfg.order_ttl_sec), max(15.0, float(self.cfg.urgent_order_ttl_sec)))
-            if (bool(self.cfg.enable_urgency_ioc) and float(urgency_bps) >= float(self.cfg.ioc_urgency_bps_threshold))
+            if (bool(self.cfg.enable_urgency_ioc) and urg_f >= float(self.cfg.ioc_urgency_bps_threshold))
             else float(self.cfg.order_ttl_sec)
         )
         step_ttl = _eff_ttl_sec / float(max(1, self.cfg.max_replaces + 1))
-        ttl_step_due = float(elapsed_sec) >= step_ttl * float(state.replaces_count + 1)
-        ttl_exhausted = float(elapsed_sec) >= _eff_ttl_sec
+        ttl_step_due = elapsed_f >= step_ttl * float(state.replaces_count + 1)
+        ttl_exhausted = elapsed_f >= _eff_ttl_sec
 
         if state.replaces_count < int(self.cfg.max_replaces) and (price_moved or ttl_step_due):
             extra_ticks = max(0, int(self.cfg.reprice_step_ticks) - 1)
@@ -380,18 +417,18 @@ class MakerFirstExecutionStateMachine:
             }
 
         if ttl_exhausted and state.replaces_count >= int(self.cfg.max_replaces):
-            if self._should_escalate_ioc(urgency_bps, spread_bps) and ioc_price > 0.0:
+            if self._should_escalate_ioc(urg_f, spread_bps) and ioc_price > 0.0:
                 state.status = "ESCALATED_IOC"
                 self.ioc_escalations += 1
                 return {
                     "action": "CROSS_IOC",
                     "reason": "TTL_EXHAUSTED_URGENCY_IOC",
                     "ioc_price": ioc_price,
-                    "urgency_bps": round(float(urgency_bps), 4),
+                    "urgency_bps": round(urg_f, 4),
                     "spread_bps": round(spread_bps, 4),
                     "remaining_qty": state.remaining_qty,
                     "replaces_count": state.replaces_count,
-                    "elapsed_sec": round(float(elapsed_sec), 2),
+                    "elapsed_sec": round(elapsed_f, 2),
                 }
             state.status = "EXPIRED"
             state.cancels_count += 1
@@ -400,7 +437,7 @@ class MakerFirstExecutionStateMachine:
                 "action": "EXPIRE_CANCEL",
                 "remaining_qty": state.remaining_qty,
                 "replaces_count": state.replaces_count,
-                "elapsed_sec": round(float(elapsed_sec), 2),
+                "elapsed_sec": round(elapsed_f, 2),
             }
 
         return {
@@ -418,9 +455,13 @@ class MakerFirstExecutionStateMachine:
         *,
         is_maker: bool = True,
     ) -> dict[str, Any]:
-        fq = max(0.0, min(float(fill_qty or 0.0), max(0.0, state.remaining_qty)))
-        fp = float(fill_price or 0.0)
-        if fq <= 0.0 or fp <= 0.0:
+        raw_fq = _maker_finite_float(fill_qty, float("nan"))
+        raw_fp = _maker_finite_float(fill_price, float("nan"))
+        if not (math.isfinite(raw_fq) and math.isfinite(raw_fp)) or raw_fq <= 0.0 or raw_fp <= 0.0:
+            return {"ok": False, "status": state.status, "filled_qty": state.filled_qty, "remaining_qty": state.remaining_qty}
+        fq = max(0.0, min(raw_fq, max(0.0, state.remaining_qty)))
+        fp = raw_fp
+        if fq <= 0.0:
             return {"ok": False, "status": state.status, "filled_qty": state.filled_qty, "remaining_qty": state.remaining_qty}
         state.filled_qty = round(state.filled_qty + fq, 10)
         state.remaining_qty = round(max(0.0, state.target_qty - state.filled_qty), 10)

@@ -1,9 +1,32 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 from collections import Counter
 from pathlib import Path
 from typing import Any, Mapping
+
+_logger = logging.getLogger(__name__)
+
+
+def _ws_safe_int(val: Any, default: int) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _ws_safe_float(val: Any, default: float) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
 
 REGION_UNIVERSE_DEFAULTS: dict[str, tuple[str, str]] = {
     "USA": ("TOP3000", "OFF"),
@@ -38,7 +61,11 @@ def compute_vault_coverage(vault_json: str | Path) -> dict[str, Any]:
     submitted_n = 0
     reserve_n = 0
     if vp.is_file():
-        raw = json.loads(vp.read_text(encoding="utf-8-sig"))
+        try:
+            raw = json.loads(vp.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            _logger.debug("compute_vault_coverage read skipped (%s): %s", vp, exc)
+            raw = {}
         if not isinstance(raw, Mapping):
             raw = {}
         sub = raw.get("submitted") or []
@@ -50,7 +77,7 @@ def compute_vault_coverage(vault_json: str | Path) -> dict[str, Any]:
                 continue
             sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
             reg = str(sett.get("region") or item.get("region") or "USA").strip().upper()
-            dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+            dly = _ws_safe_int(sett.get("delay"), 1)
             cov[(reg, dly)] += 1
     deficits: list[dict[str, Any]] = []
     for reg, dly, pmult in PYRAMID_DEFICIT_TARGETS:
@@ -168,14 +195,18 @@ def run_whitespace_discovery(
                     "universe": str((cand.get("settings") or {}).get("universe") or "TOP3000").upper(),
                     "dataset_id": str(cand.get("dataset_id") or "usa_d0_whitespace"),
                     "neutralization": str((cand.get("settings") or {}).get("neutralization") or "SUBINDUSTRY").upper(),
-                    "decay": int((cand.get("settings") or {}).get("decay") or 4),
-                    "truncation": float((cand.get("settings") or {}).get("truncation") or 0.04),
+                    "decay": _ws_safe_int((cand.get("settings") or {}).get("decay"), 4),
+                    "truncation": _ws_safe_float((cand.get("settings") or {}).get("truncation"), 0.04),
                     "source": "WHITESPACE_USA_D0",
                 })
 
     sp = Path(seeds_json)
     if sp.is_file():
-        raw_seeds = json.loads(sp.read_text(encoding="utf-8-sig"))
+        try:
+            raw_seeds = json.loads(sp.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            _logger.debug("whitespace_discovery seeds read skipped (%s): %s", sp, exc)
+            raw_seeds = []
         seeds_list = raw_seeds.get("seeds") if isinstance(raw_seeds, Mapping) else (raw_seeds if isinstance(raw_seeds, list) else [])
         for s in seeds_list:
             if not isinstance(s, Mapping):
@@ -185,7 +216,7 @@ def run_whitespace_discovery(
                 continue
             sett = s.get("settings") if isinstance(s.get("settings"), Mapping) else {}
             reg = str(sett.get("region") or s.get("region") or "USA").strip().upper()
-            dly = int(sett.get("delay") if sett.get("delay") is not None else (s.get("delay") if s.get("delay") is not None else 1))
+            dly = _ws_safe_int(sett.get("delay") if sett.get("delay") is not None else s.get("delay"), 1)
             if (reg, dly) not in deficit_map:
                 continue
             def_univ, _ = REGION_UNIVERSE_DEFAULTS.get(reg, ("TOP500", "OFF"))
@@ -196,8 +227,8 @@ def run_whitespace_discovery(
                 "universe": str(sett.get("universe") or def_univ).upper(),
                 "dataset_id": str(s.get("dataset_id") or f"kb_ws_{reg.lower()}"),
                 "neutralization": str(sett.get("neutralization") or "SUBINDUSTRY").upper(),
-                "decay": int(sett.get("decay") if sett.get("decay") is not None else 4),
-                "truncation": float(sett.get("truncation") if sett.get("truncation") is not None else 0.04),
+                "decay": _ws_safe_int(sett.get("decay"), 4),
+                "truncation": _ws_safe_float(sett.get("truncation"), 0.04),
                 "source": f"WHITESPACE_KB_{reg}_D{dly}",
             })
 
@@ -250,7 +281,7 @@ def run_whitespace_discovery(
                                             "source": "NEAR_MISS_PORT_USA_D1_TO_D0",
                                         })
                                 except Exception as _d0_port_exc:
-                                    logging.getLogger(__name__).debug("USA D1->D0 port skipped: %s", _d0_port_exc)
+                                    _logger.debug("USA D1->D0 port skipped: %s", _d0_port_exc)
                             continue
                         if (reg_r, dly_r) not in deficit_map:
                             continue
@@ -281,8 +312,7 @@ def run_whitespace_discovery(
             finally:
                 dc.close()
         except Exception as _db_exc:
-            import logging
-            logging.getLogger(__name__).debug("whitespace_discovery DB feeder skipped: %s", _db_exc)
+            _logger.debug("whitespace_discovery DB feeder skipped: %s", _db_exc)
 
     import hashlib as _ws_hl
     existing_qids: set[str] = set()
@@ -305,8 +335,7 @@ def run_whitespace_discovery(
             finally:
                 _eq_c.close()
         except Exception as _eq_exc:
-            import logging
-            logging.getLogger(__name__).debug("whitespace_discovery existing queue_id load skipped: %s", _eq_exc)
+            _logger.debug("whitespace_discovery existing queue_id load skipped: %s", _eq_exc)
 
     if db_path is not None and Path(db_path).is_file():
         import sqlite3 as _sb_sq3
@@ -364,8 +393,14 @@ def run_whitespace_discovery(
             finally:
                 _sb_c.close()
         except Exception as _sb_exc:
-            import logging
-            logging.getLogger(__name__).debug("whitespace_discovery standby feeder skipped: %s", _sb_exc)
+            _logger.debug("whitespace_discovery standby feeder skipped: %s", _sb_exc)
+    _p621_ws_marker = "P621_WHITESPACE_LOGGING_CORR_TRACKER_AND_ZERO_PRESERVE"
+    _ci_tracker = None
+    try:
+        from worldquant_brain.corr_immune import CorrImmuneTracker
+        _ci_tracker = CorrImmuneTracker(db_path)
+    except Exception as _ci_init_exc:
+        _logger.debug("whitespace CorrImmuneTracker init skipped: %s", _ci_init_exc)
     scanned = 0
     lint_rejected = 0
     surrogate_rejected = 0
@@ -407,7 +442,7 @@ def run_whitespace_discovery(
             if _neut_ws in _unsup_ws:
                 _prefs_ws = [str(n).strip().upper() for n in getattr(_rp_ws, "preferred_neutralizations", ()) if str(n).strip().upper() not in _unsup_ws]
                 _neut_ws = _prefs_ws[0] if _prefs_ws else "SUBINDUSTRY"
-            _dec_ws = int(c.get("decay") if c.get("decay") is not None else 4)
+            _dec_ws = _ws_safe_int(c.get("decay"), 4)
             if reg == "USA" and dly == 0:
                 _dec_ws = min(4, max(0, _dec_ws))
             sett = {
@@ -416,7 +451,7 @@ def run_whitespace_discovery(
                 "universe": c.get("universe") or def_univ,
                 "neutralization": _neut_ws,
                 "decay": _dec_ws,
-                "truncation": float(c.get("truncation") or 0.04),
+                "truncation": _ws_safe_float(c.get("truncation"), 0.04),
                 "maxTrade": max_trade,
             }
             lint_res = lint_fastexpr(expr, settings=sett, consultant_mode=True)
@@ -430,27 +465,25 @@ def run_whitespace_discovery(
                 delay=dly,
                 model_dir=model_dir,
             )
-            pass_p = float(sc.get("pass_prob") or 0.25)
-            corr_p = float(sc.get("corr_risk_prob") or 0.15)
+            pass_p = max(0.0, min(1.0, _ws_safe_float(sc.get("pass_prob"), 0.25)))
+            corr_p = max(0.0, min(1.0, _ws_safe_float(sc.get("corr_risk_prob"), 0.15)))
             if sc.get("surrogate_active") and (sc.get("corr_gate_trusted") is not False):
                 thr = resolve_effective_corr_threshold(0.88, sc)
                 if corr_p >= thr:
                     surrogate_rejected += 1
                     continue
-            try:
-                from worldquant_brain.corr_immune import CorrImmuneTracker
-                _ci_ws = CorrImmuneTracker(db_path)
-                if _ci_ws.should_block_candidate(
-                    reg,
-                    expr,
-                    is_rescue=False,
-                    neutralization=str(sett.get("neutralization") or ""),
-                )[0]:
-                    surrogate_rejected += 1
-                    continue
-            except Exception as _ci_exc:
-                import logging as _ws_ci_lg
-                _ws_ci_lg.getLogger(__name__).debug("whitespace CorrImmuneTracker check skipped: %s", _ci_exc)
+            if _ci_tracker is not None:
+                try:
+                    if _ci_tracker.should_block_candidate(
+                        reg,
+                        expr,
+                        is_rescue=False,
+                        neutralization=str(sett.get("neutralization") or ""),
+                    )[0]:
+                        surrogate_rejected += 1
+                        continue
+                except Exception as _ci_exc:
+                    _logger.debug("whitespace CorrImmuneTracker check skipped: %s", _ci_exc)
             est_sec = 45.0 if reg in ("ASI", "JPN", "CHN", "GLB") else 25.0
             ev_ps = round((pass_p * max(0.05, 1.0 - corr_p) * pmult) / est_sec, 6)
             picked_for_target.append({

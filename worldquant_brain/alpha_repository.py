@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from contextlib import closing
 from datetime import datetime, timezone
@@ -13,11 +14,25 @@ from data_persistence.repositories import SQLiteRepository
 from worldquant_brain.alpha_lifecycle import AlphaState, normalize_legacy_state, require_transition
 
 
+def _safe_float_preserving_zero(val: Any, default: float) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
 def compute_ast_family_hash(expression: str) -> str:
     """Delegate AST family clustering to the single Canonical FastExpr AST source of truth."""
-    from worldquant_brain.canonical_ast import parse_fastexpr
+    expr = str(expression or "").strip()
+    try:
+        from worldquant_brain.canonical_ast import parse_fastexpr
 
-    return parse_fastexpr(expression).ast_family_hash
+        return parse_fastexpr(expr).ast_family_hash
+    except Exception:
+        return hashlib.sha256(expr.encode("utf-8")).hexdigest()[:16]
 
 
 class AlphaRepository:
@@ -25,15 +40,23 @@ class AlphaRepository:
         self.store = SQLiteRepository(db_path)
 
     def save_candidate(self, alpha: Mapping[str, Any]) -> dict[str, Any]:
+        _p620_repo_marker = "P620_ALPHA_REPO_SINGLE_PARSE_AND_EMPTY_EXPR_GUARD"
         expr = str(alpha.get("expression") or "").strip()
+        if not expr:
+            raise ValueError("Alpha expression must not be empty")
         payload = dict(alpha)
+        payload["expression"] = expr
         try:
             from worldquant_brain.canonical_ast import parse_fastexpr
-            _canon_repo_e = parse_fastexpr(expr).canonical_expression or expr
+
+            parsed = parse_fastexpr(expr)
+            _canon_repo_e = parsed.canonical_expression or expr
+            ast_hash = parsed.ast_family_hash
         except Exception:
             _canon_repo_e = expr
+            ast_hash = hashlib.sha256(expr.encode("utf-8")).hexdigest()[:16]
         payload["expression_hash"] = hashlib.sha256(_canon_repo_e.encode("utf-8")).hexdigest()
-        payload["ast_family_hash"] = compute_ast_family_hash(expr)
+        payload["ast_family_hash"] = ast_hash
         return self.store.upsert_alpha(payload)
 
     def transition_state(
@@ -57,6 +80,10 @@ class AlphaRepository:
             )
             require_transition(current, target_state)
             ev = dict(evidence or {})
+            raw_alpha_id = ev.get("brain_alpha_id")
+            clean_brain_alpha_id = str(raw_alpha_id).strip() if raw_alpha_id is not None else ""
+            raw_sim_id = ev.get("brain_simulation_id")
+            clean_brain_sim_id = str(raw_sim_id).strip() if raw_sim_id is not None else ""
             conn.execute(
                 """
                 UPDATE alphas
@@ -69,8 +96,8 @@ class AlphaRepository:
                 """,
                 (
                     target_state.value,
-                    ev.get("brain_alpha_id"),
-                    ev.get("brain_simulation_id"),
+                    clean_brain_alpha_id or None,
+                    clean_brain_sim_id or None,
                     now if target_state == AlphaState.SUBMITTED else None,
                     now,
                     alpha_id,
@@ -84,7 +111,7 @@ class AlphaRepository:
             current.value,
             target_state.value,
             reason,
-            evidence,
+            ev,
         )
         return updated
 
@@ -130,8 +157,8 @@ def extract_expression_features(record: Mapping[str, Any]) -> dict[str, Any]:
         "expression_complexity": len(expr),
         "has_group_neutralize": int("group_neutralize" in ops),
         "has_decay": int("ts_decay_linear" in ops or "hump" in ops),
-        "decay": float(record.get("decay") or 4.0),
-        "truncation": float(record.get("truncation") or 0.08),
+        "decay": _safe_float_preserving_zero(record.get("decay"), 4.0),
+        "truncation": _safe_float_preserving_zero(record.get("truncation"), 0.08),
         "completed_at": str(record.get("completed_at") or record.get("created_at") or "1970-01-01T00:00:00Z"),
     }
 
@@ -142,11 +169,14 @@ def split_family_chronological(
     train_frac: float = 0.75,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Split chronologically by completed_at while forcing same AST family into the same split."""
+    if not records:
+        return [], []
     rows = [dict(r) | extract_expression_features(r) for r in records]
     rows.sort(key=lambda r: r["completed_at"])
     if not rows:
         return [], []
-    cutoff_idx = max(1, int(len(rows) * train_frac))
+    tf = max(0.05, min(0.95, _safe_float_preserving_zero(train_frac, 0.75)))
+    cutoff_idx = max(1, min(len(rows), int(len(rows) * tf)))
     train_families: set[str] = set()
     for r in rows[:cutoff_idx]:
         train_families.add(r["ast_family_hash"])

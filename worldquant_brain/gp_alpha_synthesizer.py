@@ -49,7 +49,7 @@ _GROUPS = ("subindustry", "industry", "sector")
 
 _PORT_TARGET_ORDER = ("EUR", "GBR", "IND", "GLB", "ASI", "JPN", "DEU", "USA", "KOR", "TWN", "HKG")
 
-_KB_SEEDS_CACHE: list[tuple[str, set[str]]] | None = None
+_KB_SEEDS_CACHE: list[tuple[str, set[str], int]] | None = None
 
 
 def pick_survey_neutralization(region: str, rng: random.Random | None = None) -> str:
@@ -98,8 +98,9 @@ def load_survey_kb_seeds(
     global _KB_SEEDS_CACHE
     if seeds_path is None:
         seeds_path = Path(__file__).resolve().parent.parent / "data_persistence" / "kb_runtime_seeds.json"
-    if _KB_SEEDS_CACHE is None or seeds_path != (Path(__file__).resolve().parent.parent / "data_persistence" / "kb_runtime_seeds.json"):
-        parsed: list[tuple[str, set[str]]] = []
+    default_seeds_path = Path(__file__).resolve().parent.parent / "data_persistence" / "kb_runtime_seeds.json"
+    if _KB_SEEDS_CACHE is None or seeds_path != default_seeds_path:
+        parsed: list[tuple[str, set[str], int]] = []
         if seeds_path.exists():
             try:
                 raw = json.loads(seeds_path.read_text(encoding="utf-8"))
@@ -109,24 +110,24 @@ def load_survey_kb_seeds(
                     expr = str(item.get("expression", "")).strip()
                     if not expr or len(expr) > 260:
                         continue
-                    if count_power_pool_ops(expr) > max_ops:
-                        continue
+                    op_cnt = count_power_pool_ops(expr)
                     flds = extract_non_keyword_fields(expr)
                     if not flds or len(flds) > 3:
                         continue
-                    parsed.append((expr, flds))
+                    parsed.append((expr, flds, op_cnt))
             except Exception:
                 parsed = []
-        if seeds_path == (Path(__file__).resolve().parent.parent / "data_persistence" / "kb_runtime_seeds.json"):
+        if seeds_path == default_seeds_path:
             _KB_SEEDS_CACHE = parsed
         source_pool = parsed
     else:
         source_pool = _KB_SEEDS_CACHE
 
+    filtered_pool = [(e, flds) for e, flds, op_cnt in source_pool if op_cnt <= max_ops]
     if not available_fields:
-        return [e for e, _ in source_pool]
+        return [e for e, _ in filtered_pool]
     allowed = {f.lower().replace("vec:", "").strip() for f in available_fields} | _UNIVERSAL_PV_FIELDS
-    return [e for e, flds in source_pool if flds.issubset(allowed)]
+    return [e for e, flds in filtered_pool if flds.issubset(allowed)]
 
 
 def ensure_gp_elites_table(conn: sqlite3.Connection) -> None:
@@ -161,7 +162,8 @@ def record_gp_elite(
     prod_corr: float | None = None,
 ) -> bool:
     """Persist a high-Sharpe candidate into the GP Hall of Fame for genetic evolution."""
-    if conn is None or not expression:
+    expr_clean = str(expression or "").strip()
+    if conn is None or not expr_clean:
         return False
     try:
         sharpe_f = float(sharpe)
@@ -171,9 +173,9 @@ def record_gp_elite(
         return False
     if not math.isfinite(sharpe_f) or not math.isfinite(fitness_f) or sharpe_f < 1.35:
         return False
-    if pc_f is not None and (not math.isfinite(pc_f) or pc_f >= 0.70):
+    if pc_f is not None and (not math.isfinite(pc_f) or abs(pc_f) >= 0.70):
         return False
-    op_cnt = count_power_pool_ops(expression)
+    op_cnt = count_power_pool_ops(expr_clean)
     if op_cnt > 12:
         return False
     ensure_gp_elites_table(conn)
@@ -191,10 +193,10 @@ def record_gp_elite(
             (
                 str(region).upper(),
                 str(dataset_id or "mixed"),
-                expression.strip(),
-                float(sharpe),
-                float(fitness),
-                None if prod_corr is None else float(prod_corr),
+                expr_clean,
+                sharpe_f,
+                fitness_f,
+                pc_f,
                 int(op_cnt),
                 now_iso,
             ),
@@ -224,6 +226,44 @@ def _pick_group(region: str, rng: random.Random) -> str:
     return rng.choice(_GROUPS)
 
 
+def _split_top_level_semicolon(expr: str) -> tuple[str, str]:
+    text = str(expr or "").strip()
+    depth = 0
+    quote = ""
+    escaped = False
+    last_semi = -1
+    for idx, ch in enumerate(text):
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = ""
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        elif ch == ";" and depth == 0:
+            last_semi = idx
+    if last_semi < 0:
+        return "", text
+    return text[: last_semi + 1].strip(), text[last_semi + 1 :].strip()
+
+
+def _swap_group_token(expr: str, target_group: str) -> str:
+    for g in ("subindustry", "industry", "sector", "country"):
+        if g == target_group:
+            continue
+        pattern = rf"\b{re.escape(g)}\b"
+        if re.search(pattern, expr):
+            return re.sub(pattern, target_group, expr, count=1)
+    return expr
+
+
 def _synth_survey_motif(
     region: str,
     scarce_specs: Sequence[tuple[str, str]],
@@ -248,7 +288,9 @@ def _synth_survey_motif(
         ds1, f1 = rng.choice(scarce_specs) if scarce_specs else rng.choice(all_specs)
         ds2, f2 = rng.choice(other_specs) if other_specs else rng.choice(all_specs)
         if f1 == f2 and len(all_specs) >= 2:
-            ds2, f2 = rng.choice([x for x in all_specs if x[1] != f1])
+            diff_specs = [x for x in all_specs if x[1] != f1]
+            if diff_specs:
+                ds2, f2 = rng.choice(diff_specs)
         a1 = _wrap_atom(f1, rng)
         a2 = _wrap_atom(f2, rng)
         w_slow = rng.choice((63, 120))
@@ -381,20 +423,23 @@ def _mutate_seed_expression(
             mut = expr[: m.start(1)] + str(new_w) + expr[m.end(1) :]
             tag = f"{base_tag}_WIN"
     elif action == "group_swap":
-        for g in ("subindustry", "industry", "sector"):
-            if g in expr and g != grp:
-                mut = expr.replace(g, grp, 1)
-                tag = f"{base_tag}_GRP"
-                break
+        swapped = _swap_group_token(expr, grp)
+        if swapped != expr:
+            mut = swapped
+            tag = f"{base_tag}_GRP"
     elif action == "winsor_wrap":
-        if "winsorize(" not in expr and ops_now + 1 <= max_ops:
-            mut = f"winsorize({expr}, std=4)"
+        prefix, tail = _split_top_level_semicolon(expr)
+        if tail and "winsorize(" not in tail and ops_now + 1 <= max_ops:
+            wrapped = f"winsorize({tail}, std=4)"
+            mut = f"{prefix} {wrapped}" if prefix else wrapped
             tag = f"{base_tag}_WINSOR"
     elif action == "ortho_scarce":
         ds_s, f_s = rng.choice(scarce_specs)
         a_s = _wrap_atom(f_s, rng)
-        if f_s.lower().replace("vec:", "") not in flds_now:
-            mut = f"{_ortho_op()}({expr}, rank({a_s}))"
+        prefix, tail = _split_top_level_semicolon(expr)
+        if tail and f_s.lower().replace("vec:", "") not in flds_now:
+            wrapped = f"{_ortho_op()}({tail}, rank({a_s}))"
+            mut = f"{prefix} {wrapped}" if prefix else wrapped
             tag = f"{base_tag}_ORTHO"
             if count_power_pool_ops(mut) <= max_ops and len(extract_non_keyword_fields(mut)) <= 3:
                 return mut, ds_s, tag
@@ -419,7 +464,8 @@ def _mutate_or_crossover_elite(
         """
         SELECT dataset_id, expression, sharpe
         FROM afv2_gp_elites
-        WHERE region = ? OR region = 'USA'
+        WHERE (region = ? OR region = 'USA')
+          AND (prod_corr IS NULL OR ABS(prod_corr) < 0.70)
         ORDER BY sharpe DESC
         LIMIT 30
         """,
@@ -450,11 +496,10 @@ def _mutate_or_crossover_elite(
             mut = expr[: m.start(1)] + str(new_w) + expr[m.end(1) :]
             tag = "GP_MUT_WIN"
     elif mutation == "group_swap":
-        for g in ("subindustry", "industry", "sector"):
-            if g in expr and g != grp:
-                mut = expr.replace(g, grp, 1)
-                tag = "GP_MUT_GRP"
-                break
+        swapped = _swap_group_token(expr, grp)
+        if swapped != expr:
+            mut = swapped
+            tag = "GP_MUT_GRP"
     elif mutation == "op_swap":
         swaps = [
             ("ts_zscore(", "ts_rank("),
@@ -470,15 +515,21 @@ def _mutate_or_crossover_elite(
                 tag = "GP_MUT_OP"
                 break
     elif mutation == "sign_flip":
-        mut = expr[1:].strip() if expr.startswith("-") else f"-({expr})"
-        tag = "GP_MUT_SIGN"
+        prefix, tail = _split_top_level_semicolon(expr)
+        if tail:
+            flipped = tail[1:].strip() if tail.startswith("-") else f"-({tail})"
+            mut = f"{prefix} {flipped}" if prefix else flipped
+            tag = "GP_MUT_SIGN"
     elif mutation == "crossover" and len(rows) >= 2:
         p2 = rng.choice([r for r in rows if str(r[1]) != expr] or rows)
         expr2 = str(p2[1])
-        combined = f"{_ortho_op()}(rank({expr}), rank({expr2}))"
-        if count_power_pool_ops(combined) <= max_ops + 2 and len(extract_non_keyword_fields(combined)) <= 4:
-            mut = combined
-            tag = "GP_XOVER_ORTHO"
+        p1_pre, p1_tail = _split_top_level_semicolon(expr)
+        p2_pre, p2_tail = _split_top_level_semicolon(expr2)
+        if not p1_pre and not p2_pre and p1_tail and p2_tail:
+            combined = f"{_ortho_op()}(rank({p1_tail}), rank({p2_tail}))"
+            if count_power_pool_ops(combined) <= max_ops + 2 and len(extract_non_keyword_fields(combined)) <= 4:
+                mut = combined
+                tag = "GP_XOVER_ORTHO"
 
     if mut == expr or count_power_pool_ops(mut) > max_ops + 2:
         return None

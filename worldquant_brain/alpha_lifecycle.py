@@ -1,6 +1,7 @@
 """Canonical Alpha lifecycle and fail-closed transition rules."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Mapping
@@ -89,6 +90,16 @@ class SubmissionEligibility:
     reasons: tuple[str, ...]
 
 
+def _finite_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
 def submission_eligibility(alpha: Mapping[str, Any]) -> SubmissionEligibility:
     """Evaluate formal submission readiness without using a daily quota."""
     reasons: list[str] = []
@@ -96,23 +107,36 @@ def submission_eligibility(alpha: Mapping[str, Any]) -> SubmissionEligibility:
     if state != AlphaState.SUBMISSION_CANDIDATE:
         reasons.append("STATUS_NOT_SUBMISSION_CANDIDATE")
     for key, threshold in (("sharpe", 1.25), ("fitness", 1.0)):
-        value = alpha.get(key)
-        if value is None or float(value) < threshold:
+        value = _finite_float(alpha.get(key))
+        if value is None or value < threshold:
             reasons.append(f"{key.upper()}_GATE_FAILED")
-    turnover = alpha.get("turnover")
-    if turnover is None or not 0.01 <= float(turnover) <= 0.70:
+    turnover = _finite_float(alpha.get("turnover"))
+    if turnover is None or not 0.01 <= turnover <= 0.70:
         reasons.append("TURNOVER_GATE_FAILED")
-    margin_bps = alpha.get("margin_bps")
-    if margin_bps is None or float(margin_bps) < 5.0:
+    margin_bps = _finite_float(alpha.get("margin_bps"))
+    if margin_bps is None:
+        raw_margin = _finite_float(alpha.get("margin"))
+        if raw_margin is not None:
+            margin_bps = raw_margin * 10_000.0 if 0.0 <= raw_margin <= 0.1 else raw_margin
+    if margin_bps is None or margin_bps < 5.0:
         reasons.append("MARGIN_GATE_FAILED")
-    drawdown = alpha.get("drawdown")
-    if drawdown is None or float(drawdown) >= 0.10:
+    drawdown = _finite_float(alpha.get("drawdown"))
+    if drawdown is None or abs(drawdown) >= 0.10:
         reasons.append("DRAWDOWN_GATE_FAILED")
     if alpha.get("is_check_status") != "PASS":
         reasons.append("IS_CHECK_NOT_PASSED")
-    corr = alpha.get("self_correlation")
-    if corr is None or float(corr) >= 0.70:
+    corr = _finite_float(alpha.get("self_correlation"))
+    if corr is None or abs(corr) >= 0.70:
         reasons.append("CORRELATION_GATE_FAILED")
+    raw_prod = (
+        alpha.get("production_correlation")
+        if alpha.get("production_correlation") is not None
+        else alpha.get("prod_correlation")
+    )
+    if raw_prod is not None:
+        prod_corr = _finite_float(raw_prod)
+        if prod_corr is None or abs(prod_corr) >= 0.70:
+            reasons.append("PROD_CORRELATION_GATE_FAILED")
     if not alpha.get("brain_simulation_id"):
         reasons.append("SIMULATION_ID_MISSING")
     if alpha.get("submitted_at") or state == AlphaState.SUBMITTED:

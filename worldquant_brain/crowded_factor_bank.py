@@ -15,7 +15,39 @@ _STOP_WORDS = {
     "subindustry", "industry", "sector", "market", "country", "exchange",
     "std", "driver", "gaussian", "uniform", "cauchy", "true", "false", "nan",
     "lambda_min", "lambda_max", "target_tvr", "rettype", "range", "buckets", "sigma", "filter", "scale",
+    "newval", "lower", "upper", "constant", "days", "skip", "pct", "mode", "longscale", "shortscale",
 }
+
+_ASSIGN_LHS_RE = re.compile(r"(?:^|;)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)")
+
+
+def _split_last_semicolon_stmt(expr: str) -> tuple[str, str]:
+    s = str(expr or "").strip()
+    if ";" not in s:
+        return "", s
+    depth = 0
+    in_sq = False
+    in_dq = False
+    last_semi = -1
+    for idx, ch in enumerate(s):
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif not in_sq and not in_dq:
+            if ch == "(":
+                depth += 1
+            elif ch == ")" and depth > 0:
+                depth -= 1
+            elif ch == ";" and depth == 0:
+                last_semi = idx
+    if last_semi < 0:
+        return "", s
+    prefix = s[:last_semi].strip()
+    tail = s[last_semi + 1 :].strip()
+    if not tail:
+        return "", s
+    return prefix, tail
 
 _CANONICAL_CROWDED_FACTORS: tuple[tuple[str, str, frozenset[str]], ...] = (
     ("short_reversal", "winsorize(zscore(-ts_delta(close, 5)), std=3.0)", frozenset({"close", "returns", "vwap"})),
@@ -29,8 +61,13 @@ _CANONICAL_CROWDED_FACTORS: tuple[tuple[str, str, frozenset[str]], ...] = (
 
 
 def _extract_fields(expr: str) -> frozenset[str]:
-    toks = _TOKEN_RE.findall(str(expr or "").lower())
-    return frozenset(t for t in toks if t not in _STOP_WORDS and len(t) >= 3 and not t.isdigit())
+    raw = str(expr or "").lower()
+    local_vars = set(_ASSIGN_LHS_RE.findall(raw))
+    toks = _TOKEN_RE.findall(raw)
+    return frozenset(
+        t for t in toks
+        if t not in _STOP_WORDS and t not in local_vars and len(t) >= 3 and not t.isdigit()
+    )
 
 
 def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
@@ -120,50 +157,58 @@ class CrowdedFactorBank:
         expr = str(expression or "").strip()
         if not expr:
             return ""
-        low = expr.lower()
-        if "vector_neut(" in low:
+        prefix, tail = _split_last_semicolon_stmt(expr)
+        low = tail.lower()
+        full_low = expr.lower()
+
+        def _join(new_tail: str) -> str:
+            return f"{prefix}; {new_tail}" if prefix else new_tail
+
+        if "vector_neut(" in full_low:
             if low.startswith("group_neutralize(winsorize(zscore("):
                 if "quantile(" not in low:
-                    return f"quantile({expr}, driver=gaussian, sigma=1.0)"
-                return f"signed_power(zscore({expr}), 1.5)"
+                    return _join(f"quantile({tail}, driver=gaussian, sigma=1.0)")
+                return _join(f"signed_power(zscore({tail}), 1.5)")
             if low.startswith("winsorize(zscore("):
                 if "group_neutralize(" not in low:
-                    return f"group_neutralize({expr}, subindustry)"
+                    return _join(f"group_neutralize({tail}, subindustry)")
                 if "quantile(" not in low:
-                    return f"quantile({expr}, driver=gaussian, sigma=1.0)"
+                    return _join(f"quantile({tail}, driver=gaussian, sigma=1.0)")
                 return expr
             if low.startswith("group_neutralize("):
                 if "winsorize(" in low and "zscore(" in low:
-                    return f"quantile({expr}, driver=gaussian, sigma=1.0)" if "quantile(" not in low else expr
+                    return _join(f"quantile({tail}, driver=gaussian, sigma=1.0)") if "quantile(" not in low else expr
                 if "winsorize(" in low:
-                    return f"zscore({expr})"
+                    return _join(f"zscore({tail})")
                 if "zscore(" in low:
-                    return f"winsorize({expr}, std=3.0)"
-                return f"winsorize(zscore({expr}), std=3.0)"
+                    return _join(f"winsorize({tail}, std=3.0)")
+                return _join(f"winsorize(zscore({tail}), std=3.0)")
             if low.startswith("quantile(") or low.startswith("hump("):
-                return f"group_neutralize({expr}, subindustry)" if "group_neutralize(" not in low else expr
+                return _join(f"group_neutralize({tail}, subindustry)") if "group_neutralize(" not in low else expr
             if low.startswith("winsorize("):
-                return f"zscore({expr})" if "zscore(" not in low else f"group_neutralize({expr}, subindustry)"
+                return _join(f"zscore({tail})") if "zscore(" not in low else _join(f"group_neutralize({tail}, subindustry)")
             if low.startswith("zscore("):
-                return f"winsorize({expr}, std=3.0)" if "winsorize(" not in low else f"group_neutralize({expr}, subindustry)"
-            return f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
+                return _join(f"winsorize({tail}, std=3.0)") if "winsorize(" not in low else _join(f"group_neutralize({tail}, subindustry)")
+            return _join(f"group_neutralize(winsorize(zscore({tail}), std=3.0), subindustry)")
         f_ref = str(factor_expr or "").strip()
         f_low = f_ref.lower()
         _unsafe_ref = (
             not f_ref
+            or ";" in f_ref
+            or f_low == full_low
             or f_low == low
             or len(f_ref) > 160
             or any(op in f_low for op in ("ts_target_tvr_decay(", "hump(", "trade_when(", "vector_neut("))
         )
         if _unsafe_ref:
             f_ref = "ts_zscore(returns, 20)"
-        _base_ortho = f"vector_neut({expr}, {f_ref})"
+        _base_ortho = f"vector_neut({tail}, {f_ref})"
         _wrap = _base_ortho
         if not low.startswith("zscore(") and not low.startswith("winsorize(zscore("):
             _wrap = f"zscore({_wrap})"
         if not low.startswith("winsorize("):
             _wrap = f"winsorize({_wrap}, std=3.0)"
-        return _wrap
+        return _join(_wrap)
 
     @property
     def factor_count(self) -> int:

@@ -101,6 +101,38 @@ def _is_reserve_expr_region_valid(
     return True
 
 
+_P611_RESERVE_SEMICOLON_AND_USA_CROWDING_HYGIENE = True
+
+
+def _wrap_reserve_last_stmt(expr: str, wrap_tpl: str) -> str:
+    s = str(expr or "").strip()
+    if ";" not in s:
+        return wrap_tpl.format(tail=s)
+    depth = 0
+    in_sq = False
+    in_dq = False
+    last_semi = -1
+    for idx, ch in enumerate(s):
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif not in_sq and not in_dq:
+            if ch == "(":
+                depth += 1
+            elif ch == ")" and depth > 0:
+                depth -= 1
+            elif ch == ";" and depth == 0:
+                last_semi = idx
+    if last_semi < 0:
+        return wrap_tpl.format(tail=s)
+    prefix = s[:last_semi].strip()
+    tail = s[last_semi + 1 :].strip()
+    if not tail:
+        return wrap_tpl.format(tail=s)
+    return f"{prefix}; {wrap_tpl.format(tail=tail)}"
+
+
 def _strip_ts_backfill_balanced(expr: str) -> str:
     """P102: Balanced-parenthesis stripper for ts_backfill(x, N) -> x."""
     s = str(expr or "")
@@ -356,7 +388,7 @@ class ReserveRetestEngine:
             if not _is_reserve_expr_region_valid(orig_reg, clean_expr):
                 continue
             if float(r.get("turnover") or 0.0) > 0.22 and not contains_turnover_wrapper(clean_expr):
-                clean_expr = f"ts_target_tvr_decay({clean_expr}, lambda_min=0, lambda_max=1, target_tvr=0.18)"
+                clean_expr = _wrap_reserve_last_stmt(clean_expr, "ts_target_tvr_decay({tail}, lambda_min=0, lambda_max=1, target_tvr=0.18)")
             sett = sanitize_regional_sim_settings(
                 {**dict(r.get("settings") or {}), "region": orig_reg, "simulationMode": "FULL"},
                 consultant_mode=True,
@@ -366,9 +398,9 @@ class ReserveRetestEngine:
             _r_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
             _is_cooled = (orig_reg, _r_dly) in cooled_rd
             _has_ortho = has_outer_orthogonalization_ast(clean_expr)
+            _rp_c = get_region_profile(orig_reg)
+            _unsup_c = {str(n).upper() for n in getattr(_rp_c, "unsupported_neutralizations", ())}
             if _is_cooled:
-                _rp_c = get_region_profile(orig_reg)
-                _unsup_c = {str(n).upper() for n in getattr(_rp_c, "unsupported_neutralizations", ())}
                 if "CROWDING" not in _unsup_c:
                     sett["neutralization"] = "CROWDING"
                 if not _has_ortho and (orig_reg == "USA" and _r_dly == 1):
@@ -380,6 +412,12 @@ class ReserveRetestEngine:
                 sett["truncation"] = min(float(sett.get("truncation") or 0.08), 0.04)
                 if _r_dly != 0:
                     sett["decay"] = max(int(sett.get("decay") or 0), 6)
+                if (
+                    not _has_ortho
+                    and "CROWDING" not in _unsup_c
+                    and str(sett.get("neutralization") or "").upper() in ("", "SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET")
+                ):
+                    sett["neutralization"] = "CROWDING"
             if contains_locked_above_gold_operator(clean_expr) or not lint_fastexpr(clean_expr, sett, consultant_mode=True).get("ok", False):
                 continue
             _p471_full_bonus = 8.0 if orig_reg == "USA" else 15.0
@@ -469,7 +507,7 @@ class ReserveRetestEngine:
                     break
                 a, b = top_list[i], top_list[j]
                 ea, eb = _strip_ts_backfill_balanced(str(a.get("expression") or "").strip()), _strip_ts_backfill_balanced(str(b.get("expression") or "").strip())
-                if not ea or not eb or ea == eb:
+                if not ea or not eb or ea == eb or (";" in ea) or (";" in eb):
                     continue
                 if _canonical_skeleton(ea) == _canonical_skeleton(eb):
                     continue
@@ -500,6 +538,7 @@ class ReserveRetestEngine:
                 _p471_ortho_bonus = 5.0 if reg == "USA" else 9.0
                 prio = round((float(a.get("sharpe") or 0.0) + float(b.get("sharpe") or 0.0)) * 0.5 + _p471_ortho_bonus, 4)
                 _ = _p471_marker
+                _pair_emitted = False
                 for synth_expr in (
                     f"group_neutralize(winsorize(vector_neut(rank({ea}), rank({eb})), std=3.0), subindustry)",
                     f"group_neutralize(winsorize(vector_neut(rank({ea}), rank({eb})), std=3.0), industry)",
@@ -513,7 +552,9 @@ class ReserveRetestEngine:
                     seen_ortho_skels.add((reg, _sk_syn))
                     jid = _job_id("RESERVE_ORTHO_EVOLVE", reg, synth_expr, "FULL")
                     jobs.append((jid, "RESERVE_ORTHO_EVOLVE", f"{a.get('alpha_id','')}+{b.get('alpha_id','')}", reg, "FULL", synth_expr, json.dumps(sett), prio))
-                pairs_added += 1
+                    _pair_emitted = True
+                if _pair_emitted:
+                    pairs_added += 1
 
         inserted = 0
         with managed_connection(self.db_path, immediate_write=True) as conn:

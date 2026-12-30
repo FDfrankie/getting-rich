@@ -10,7 +10,10 @@ UTILITY_MODEL_VERSION = "utility-v1.0"
 
 
 def clip(value: float, lower: float = 0.0, upper: float = 1.0) -> float:
-    return max(lower, min(upper, float(value)))
+    num = float(value)
+    if not math.isfinite(num):
+        return lower
+    return max(lower, min(upper, num))
 
 
 def finite_number(value: Any) -> float | None:
@@ -120,9 +123,19 @@ def evaluate_candidate(candidate: Mapping[str, Any]) -> UtilityResult:
     sharpe_score = clip((sharpe - 1.0) / 1.5) if sharpe is not None else 0.0
     fitness_score = clip((fitness - 0.7) / 1.3) if fitness is not None else 0.0
 
-    max_corr = finite_number(candidate.get("maximum_correlation"))
-    if max_corr is None:
-        max_corr = finite_number(candidate.get("self_correlation"))
+    corr_candidates = [
+        finite_number(candidate.get("maximum_correlation")),
+        finite_number(candidate.get("self_correlation")),
+        finite_number(candidate.get("production_correlation")),
+        finite_number(candidate.get("prod_correlation")),
+    ]
+    finite_corrs = [abs(c) for c in corr_candidates if c is not None]
+    max_corr = max(finite_corrs) if finite_corrs else None
+    prod_corr_val = finite_number(
+        candidate.get("production_correlation")
+        if candidate.get("production_correlation") is not None
+        else candidate.get("prod_correlation")
+    )
 
     if max_corr is None:
         novelty_score = 0.30
@@ -131,6 +144,8 @@ def evaluate_candidate(candidate: Mapping[str, Any]) -> UtilityResult:
     else:
         novelty_score = clip(1.0 - abs(max_corr))
         missing_correlation_penalty = 0.0
+        if prod_corr_val is not None and abs(prod_corr_val) >= 0.70:
+            reasons.append("HIGH_PROD_CORRELATION")
 
     margin_bps = normalize_margin_bps(candidate)
     if margin_bps is None:
@@ -213,7 +228,7 @@ def evaluate_candidate(candidate: Mapping[str, Any]) -> UtilityResult:
 
     if duplicate_expression or already_submitted or is_failed:
         decision = "REJECT_DUPLICATE"
-    elif max_corr is not None and abs(max_corr) >= 0.90:
+    elif has_blocking_corr:
         decision = "NEAR_MISS_CORRELATION"
     elif not eligible:
         decision = "REJECT_DUPLICATE"

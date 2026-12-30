@@ -523,21 +523,35 @@ def _refresh_closed_market_cache(
                     ct = int(k[6])
                     if ct >= server_now_ms:
                         continue
-                    new_rows.append({
-                        "OpenTime": int(k[0]),
+                    ot = int(k[0])
+                    row_obj: dict[str, Any] = {
+                        "OpenTime": ot,
                         "Open": float(k[1]),
                         "High": float(k[2]),
                         "Low": float(k[3]),
                         "Close": float(k[4]),
                         "Volume": float(k[5]),
                         "CloseTime": ct,
-                    })
+                        "Timestamp": datetime.fromtimestamp(ot / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S+00:00"),
+                    }
+                    if len(k) >= 12:
+                        row_obj["QuoteVol"] = float(k[7])
+                        row_obj["Trades"] = float(k[8])
+                        row_obj["TakerBuyBaseVol"] = float(k[9])
+                        row_obj["TakerBuyQuoteVol"] = float(k[10])
+                        row_obj["Ignore"] = float(k[11])
+                    new_rows.append(row_obj)
                 if not new_rows:
                     continue
                 df_new = pd.DataFrame(new_rows)
-                cols_keep = [c for c in df_old.columns if c in df_new.columns or c in df_old.columns]
+                cols_keep = list(df_old.columns)
                 merged = pd.concat([df_old, df_new.reindex(columns=cols_keep)], ignore_index=True)
                 merged = merged.drop_duplicates(subset=["OpenTime"], keep="last").sort_values("OpenTime")
+                if "Timestamp" in merged.columns:
+                    ts_blank = merged["Timestamp"].isna() | (merged["Timestamp"].astype(str).str.strip().isin(["", "nan", "NaN", "None"]))
+                    if bool(ts_blank.any()):
+                        ot_num = pd.to_numeric(merged.loc[ts_blank, "OpenTime"], errors="coerce")
+                        merged.loc[ts_blank, "Timestamp"] = pd.to_datetime(ot_num, unit="ms", utc=True).dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
                 tmp_csv = csv_p.with_suffix(csv_p.suffix + f".{os.getpid()}.tmp")
                 merged.to_csv(tmp_csv, index=False, lineterminator="\n")
                 os.replace(tmp_csv, csv_p)

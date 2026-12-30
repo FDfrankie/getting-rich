@@ -181,6 +181,17 @@ def _load_empirical_dead_datasets(
     return dead
 
 
+def _is_free_ds_circuit_broken(region: str, dataset_id: str) -> bool:
+    try:
+        from worldquant_brain.throughput_and_prescreen import get_feedback_circuit_breaker
+
+        blocked, _ = get_feedback_circuit_breaker().is_blocked(region, dataset_id)
+        return bool(blocked)
+    except Exception as exc:
+        _logger.debug("free track circuit breaker check skipped: %s", exc)
+        return False
+
+
 def _load_catalog_cached(catalog_path: str | Path | None = None) -> dict[str, Any]:
     p = Path(catalog_path) if catalog_path else _DEFAULT_CATALOG_PATH
     if not p.is_file():
@@ -451,6 +462,7 @@ class UnderutilizedFreeTrackProducer:
                     and not (reg == "USA" and int(dly) == 0 and str(did).strip().lower() in _BANNED_FREE_USA_D0_DATASETS)
                     and (reg, int(dly), str(did).strip().lower()) not in dead_ds
                     and (reg, int(dly), str(did).strip().lower()) not in self._runtime_banned_ds
+                    and not _is_free_ds_circuit_broken(reg, str(did).strip().lower())
                 ),
                 key=lambda did: (
                     0 if any(isinstance(x, Mapping) and bool(x.get("recommended_jan27")) for x in (ds_map.get(did) or [])) else 1,
@@ -609,6 +621,7 @@ class UnderutilizedFreeTrackProducer:
                 and not (reg_u == "USA" and dly == 0 and str(did).strip().lower() in _BANNED_FREE_USA_D0_DATASETS)
                 and (reg_u, dly, str(did).strip().lower()) not in dead_ds_pad
                 and (reg_u, dly, str(did).strip().lower()) not in self._runtime_banned_ds
+                and not _is_free_ds_circuit_broken(reg_u, str(did).strip().lower())
             ),
             key=lambda did: (
                 0 if any(isinstance(x, Mapping) and bool(x.get("recommended_jan27")) for x in (ds_map.get(did) or [])) else 1,

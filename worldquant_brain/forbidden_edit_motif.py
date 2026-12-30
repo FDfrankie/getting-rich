@@ -600,58 +600,89 @@ def motif_repair_succeeded(
     before_margin: float | None,
     after_margin: float | None,
 ) -> bool:
-    gate = failure_gate.upper()
+    def _is_finite(value: float | None) -> bool:
+        if value is None:
+            return False
+        try:
+            return math.isfinite(float(value))
+        except (TypeError, ValueError):
+            return False
 
-    if gate == "SUB_UNIVERSE_FAILURE":
+    gate = (failure_gate or "").upper()
+
+    if gate in ("SUB_UNIVERSE_FAILURE", "LOW_ROBUST_UNIVERSE_SHARPE"):
         return bool(
             after_sub_universe_passed is True
-            and after_sharpe is not None
-            and before_sharpe is not None
-            and after_sharpe
-                >= before_sharpe - 0.10
-            and after_fitness is not None
-            and after_fitness > 1.0
-            and after_turnover is not None
-            and 0.01 < after_turnover < 0.70
+            and _is_finite(after_sharpe)
+            and _is_finite(before_sharpe)
+            and float(after_sharpe) >= float(before_sharpe) - 0.10
+            and _is_finite(after_fitness)
+            and float(after_fitness) > 1.0
+            and _is_finite(after_turnover)
+            and 0.01 < float(after_turnover) < 0.70
         )
 
-    if gate == "HIGH_SELF_CORRELATION":
+    if gate in (
+        "HIGH_SELF_CORRELATION",
+        "SELF_CORRELATION",
+        "PROD_CORRELATION",
+        "HIGH_PROD_CORRELATION",
+    ):
         return bool(
-            before_correlation is not None
-            and after_correlation is not None
-            and after_correlation
-                < before_correlation
-            and after_correlation < 0.70
-            and before_sharpe is not None
-            and after_sharpe is not None
-            and after_sharpe
-                >= before_sharpe - 0.10
-            and after_fitness is not None
-            and after_fitness > 1.0
+            _is_finite(before_correlation)
+            and _is_finite(after_correlation)
+            and float(after_correlation) < float(before_correlation)
+            and float(after_correlation) < 0.70
+            and _is_finite(before_sharpe)
+            and _is_finite(after_sharpe)
+            and float(after_sharpe) >= float(before_sharpe) - 0.10
+            and _is_finite(after_fitness)
+            and float(after_fitness) > 1.0
         )
 
     if gate == "HIGH_TURNOVER":
         return bool(
-            before_turnover is not None
-            and after_turnover is not None
-            and after_turnover < before_turnover
-            and before_sharpe is not None
-            and after_sharpe is not None
-            and after_sharpe
-                >= before_sharpe - 0.10
-            and before_margin is not None
-            and after_margin is not None
-            and after_margin >= before_margin
+            _is_finite(before_turnover)
+            and _is_finite(after_turnover)
+            and float(after_turnover) < float(before_turnover)
+            and _is_finite(before_sharpe)
+            and _is_finite(after_sharpe)
+            and float(after_sharpe) >= float(before_sharpe) - 0.10
+            and _is_finite(before_margin)
+            and _is_finite(after_margin)
+            and float(after_margin) >= float(before_margin)
         )
 
-    if gate == "LOW_SHARPE":
+    if gate in ("LOW_SHARPE", "LOW_2Y_SHARPE"):
         return bool(
-            before_sharpe is not None
-            and after_sharpe is not None
-            and after_sharpe
-                >= before_sharpe + 0.10
-            and after_fitness is not None
-            and after_fitness > 1.0
+            _is_finite(before_sharpe)
+            and _is_finite(after_sharpe)
+            and float(after_sharpe) >= float(before_sharpe) + 0.10
+            and _is_finite(after_fitness)
+            and float(after_fitness) > 1.0
+        )
+
+    if gate == "LOW_FITNESS":
+        return bool(
+            _is_finite(before_fitness)
+            and _is_finite(after_fitness)
+            and float(after_fitness) > float(before_fitness)
+            and float(after_fitness) >= 1.0
+            and _is_finite(before_sharpe)
+            and _is_finite(after_sharpe)
+            and float(after_sharpe) >= float(before_sharpe) - 0.10
+        )
+
+    if gate == "LOW_MARGIN":
+        return bool(
+            _is_finite(before_margin)
+            and _is_finite(after_margin)
+            and float(after_margin) > float(before_margin)
+            and _is_finite(before_sharpe)
+            and _is_finite(after_sharpe)
+            and float(after_sharpe) >= float(before_sharpe) - 0.10
+            and _is_finite(after_fitness)
+            and float(after_fitness) > 1.0
         )
 
     return False

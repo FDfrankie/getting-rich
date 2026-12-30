@@ -1,6 +1,7 @@
 """Diverse multi-domain WorldQuant BRAIN FASTEXPR template families to avoid 7-skeleton saturation."""
 from __future__ import annotations
 
+import math
 import random
 from typing import Callable
 
@@ -25,6 +26,33 @@ def _hump() -> float:
     return random.choice([0.0005, 0.0008, 0.001])
 
 
+def _split_top_level_last_stmt(expr: str) -> tuple[str, str]:
+    s = str(expr or "").strip()
+    if ";" not in s:
+        return "", s
+    depth = 0
+    in_sq = False
+    in_dq = False
+    last_semi = -1
+    for idx, ch in enumerate(s):
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif not in_sq and not in_dq:
+            if ch == "(":
+                depth += 1
+            elif ch == ")" and depth > 0:
+                depth -= 1
+            elif ch == ";" and depth == 0:
+                last_semi = idx
+    if last_semi < 0:
+        return "", s
+    prefix = s[:last_semi].strip()
+    tail = s[last_semi + 1 :].strip()
+    return (prefix, tail) if tail else ("", s)
+
+
 def _wrap_hygiene(
     core: str,
     grp: str | None = None,
@@ -32,7 +60,10 @@ def _wrap_hygiene(
     transform: str | None = None,
 ) -> str:
     g = grp or _grp()
-    inner = core
+    prefix, inner = _split_top_level_last_stmt(core)
+    def _join(tail: str) -> str:
+        return f"{prefix}; {tail}" if prefix else tail
+    apply_hump = h
     if transform == "TS_REGRESSION_RESID" and "ts_regression" not in inner:
         inner = f"ts_regression(rank({inner}), returns, {_w_med()}, rettype=0)"
     elif transform == "REGRESSION_NEUT_CAP" and "ts_regression" not in inner:
@@ -41,22 +72,32 @@ def _wrap_hygiene(
         inner = f"ts_regression(rank({inner}), ts_std_dev(returns, 20), {_w_med()}, lag=0, rettype=0)"
     elif transform == "TRADE_WHEN_VOL_EVENT" and "trade_when" not in inner:
         base_sig = f"group_neutralize(rank({inner}), {g})"
-        return f"trade_when(volume > ts_mean(volume, 20), {base_sig}, -1)"
+        return _join(f"trade_when(volume > ts_mean(volume, 20), {base_sig}, -1)")
     elif transform == "ZSCORE_RANK" and "ts_zscore" not in inner:
         inner = f"ts_zscore({inner}, {_w_med()})"
     elif transform == "SUB_UNIVERSE_LIQ_BOOST":
         inner = f"(0.5 + 0.5 * rank(ts_mean(volume * close, 21))) * rank({inner})"
     elif transform == "NONLINEAR_SIGNED_POWER" and "signed_power" not in inner:
         inner = f"signed_power(ts_zscore({inner}, {_w_short()}), 0.75)"
+    elif transform == "WINSORIZE_HUMP":
+        if "winsorize" not in inner and not inner.lstrip().lower().startswith("rank("):
+            inner = f"winsorize({inner}, std=4)"
+        if apply_hump is None:
+            apply_hump = 0.001
     elif transform == "WINSORIZE_BEFORE_RANK" and "winsorize" not in inner and not inner.lstrip().lower().startswith("rank("):
         inner = f"winsorize({inner}, std=4)"
     elif transform == "LIQUIDITY_TIERED_DECAY" and "ts_decay_linear" not in inner:
         _b = f"group_neutralize(rank({inner}), {g})"
-        return f"ts_decay_linear({_b}, 5) * rank(volume * close) + ts_decay_linear({_b}, 10) * (1 - rank(volume * close))"
+        return _join(f"ts_decay_linear({_b}, 5) * rank(volume * close) + ts_decay_linear({_b}, 10) * (1 - rank(volume * close))")
     base = f"group_neutralize(rank({inner}), {g})"
-    if h is not None and 0.0 < float(h) <= 0.0015:
-        return f"hump({base}, hump={float(h)})"
-    return base
+    if apply_hump is not None:
+        try:
+            hv = float(apply_hump)
+        except (TypeError, ValueError):
+            hv = 0.0
+        if math.isfinite(hv) and 0.0 < hv <= 0.0015:
+            return _join(f"hump({base}, hump={hv})")
+    return _join(base)
 
 
 _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {

@@ -15,6 +15,7 @@ from functools import lru_cache
 from typing import Any, Mapping
 
 AST_SCHEMA_VERSION = "fastexpr-ast-v1"
+_P614_SEQ_TAIL_STRUCTURAL = True
 
 GROUP_IDENTIFIERS: frozenset[str] = frozenset({
     "market",
@@ -137,6 +138,12 @@ class ASTNode:
     def to_structural(self) -> str:
         """Strip outer decay wrappers and normalize numeric literals."""
         node = self
+        if node.kind == "seq" and node.children:
+            prefix = [c.to_normalized() for c in node.children[:-1]]
+            tail = node.children[-1]
+            while tail.kind == "call" and tail.value.lower() in ("ts_decay_linear", "decay_linear") and tail.children:
+                tail = tail.children[0]
+            return ";".join((*prefix, tail.to_normalized()))
         while node.kind == "call" and node.value.lower() in ("ts_decay_linear", "decay_linear") and node.children:
             node = node.children[0]
         return node.to_normalized()

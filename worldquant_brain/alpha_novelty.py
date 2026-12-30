@@ -1,12 +1,13 @@
 """Three-layer Alpha Novelty, Public Expression Denylist, and Conservative Self-Correlation Buffer."""
 from __future__ import annotations
 
-import hashlib
-import re
+import math
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Mapping
+
+_P614_NOVELTY_NAN_GUARD_AND_DEDUP = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,39 +62,6 @@ DEFAULT_PUBLIC_FORMULAS: tuple[dict[str, str], ...] = (
         "expression": "rank(ts_delta(close, 20))",
     },
 )
-
-
-def _compact(expr: str) -> str:
-    return re.sub(r"\s+", "", (expr or "").strip().lower())
-
-
-def _operators(expr: str) -> tuple[str, ...]:
-    ops = re.findall(r"([a-z_][a-z0-9_]*)\s*\(", (expr or "").lower())
-    return tuple(sorted(set(ops)))
-
-
-def _fields(expr: str) -> tuple[str, ...]:
-    tokens = set(re.findall(r"\b([a-z_][a-z0-9_]*)\b", (expr or "").lower()))
-    ops = set(_operators(expr))
-    keywords = {"std", "hump", "rettype", "driver", "mode", "true", "false", "industry", "subindustry", "sector", "market"}
-    return tuple(sorted(tokens - ops - keywords))
-
-
-def _normalize_numbers(expr: str) -> str:
-    s = _compact(expr)
-    return re.sub(r"\b\d+(?:\.\d+)?\b", "#", s)
-
-
-def _strip_outer_decay(expr: str) -> str:
-    s = _compact(expr)
-    changed = True
-    while changed:
-        changed = False
-        m = re.match(r"^ts_decay_linear\((.+),\d+\)$", s)
-        if m:
-            s = m.group(1)
-            changed = True
-    return re.sub(r"\b\d+(?:\.\d+)?\b", "#", s)
 
 
 def _family_signature(fields: Iterable[str], operators: Iterable[str]) -> str:
@@ -183,7 +151,13 @@ def evaluate_correlation_buffer(
     """Conservative self-correlation buffer (< 0.45 PRIORITY, 0.45-0.50 ACCEPT_LOW, 0.50-0.60 QUARANTINE, >= 0.60 REJECT_BEFORE_BRAIN).
     Applies an extra 0.05 safety margin when sharing raw fields with an existing alpha.
     """
-    c = abs(float(local_corr))
+    try:
+        raw_c = float(local_corr)
+    except (TypeError, ValueError):
+        return CorrelationPrecheckDecision("QUARANTINE", False, 1.0, "invalid_corr_value")
+    if not math.isfinite(raw_c):
+        return CorrelationPrecheckDecision("QUARANTINE", False, 1.0, "non_finite_corr_value")
+    c = abs(raw_c)
     margin = 0.05 if shares_raw_fields else 0.0
     eff = c + margin
     note = "shared_raw_fields_margin=+0.05" if shares_raw_fields else "standard_buffer"

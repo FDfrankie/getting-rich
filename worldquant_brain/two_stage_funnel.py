@@ -1576,7 +1576,7 @@ class TwoStageAlphaFunnel:
         if is_neg_sharpe:
             candidates.append((expr, dict(base_sett)))
             _reg_s2 = str(base_sett.get("region") or "USA").strip().upper()
-            if _reg_s2 == "CHN":
+            if _reg_s2 == "CHN" and ";" not in expr:
                 candidates.append((f"if_else(abs(returns) < 0.095, {expr}, nan)", dict(base_sett, decay=max(6, int(base_sett.get("decay") or 4)))))
                 candidates.append((f"ts_decay_linear({expr}, 6)", dict(base_sett, decay=6)))
         src_margin = result.get("margin")
@@ -1593,7 +1593,8 @@ class TwoStageAlphaFunnel:
         _expr_has_tvr_wrap = _contains_tvr_wrap(expr)
         _expr_has_decay_lin = "ts_decay_linear(" in _expr_low
         _expr_has_trade_when = "trade_when(" in _expr_low
-        if _norm_src_to is not None and _norm_src_to > 0.70:
+        _expr_has_semicolon = ";" in expr
+        if not _expr_has_semicolon and _norm_src_to is not None and _norm_src_to > 0.70:
             if (not _expr_has_decay_lin) and (not _expr_has_tvr_wrap):
                 candidates.append((f"ts_decay_linear({expr}, 10)", dict(base_sett, decay=10)))
             _w4 = expr if "winsorize(" in _expr_low else f"winsorize({expr}, std=4)"
@@ -1604,14 +1605,15 @@ class TwoStageAlphaFunnel:
         if "TURNOVER" in reason or ("FITNESS" in reason and (_norm_src_to is None or _norm_src_to > 0.25)) or (_norm_src_to is not None and _norm_src_to > 0.40):
             for lw_expr in _log_window_variants(expr, prefer_larger=True):
                 candidates.append((lw_expr, dict(base_sett)))
-            _w4b = expr if "winsorize(" in _expr_low else f"winsorize({expr}, std=4)"
-            if not _expr_has_tvr_wrap:
-                candidates.append((f"hump({_w4b}, hump=0.0008)", dict(base_sett, decay=4)))
-            if (not _expr_has_decay_lin) and (not _expr_has_tvr_wrap):
-                candidates.append((f"ts_decay_linear({expr}, 8)", dict(base_sett, decay=6)))
-        if "MARGIN" in reason or (norm_margin is not None and norm_margin < 0.0010):
+            if not _expr_has_semicolon:
+                _w4b = expr if "winsorize(" in _expr_low else f"winsorize({expr}, std=4)"
+                if not _expr_has_tvr_wrap:
+                    candidates.append((f"hump({_w4b}, hump=0.0008)", dict(base_sett, decay=4)))
+                if (not _expr_has_decay_lin) and (not _expr_has_tvr_wrap):
+                    candidates.append((f"ts_decay_linear({expr}, 8)", dict(base_sett, decay=6)))
+        if not _expr_has_semicolon and ("MARGIN" in reason or (norm_margin is not None and norm_margin < 0.0010)):
             candidates.append((f"signed_power(rank({expr}) - 0.5, 2)", dict(base_sett, decay=0)))
-        if "FITNESS" in reason:
+        if not _expr_has_semicolon and "FITNESS" in reason:
             candidates.append((f"ts_mean({expr}, 2)", dict(base_sett, decay=8)))
             if not _expr_has_trade_when:
                 candidates.append((f"trade_when(volume > adv20, {expr}, -1)", dict(base_sett, decay=6)))
@@ -1630,23 +1632,24 @@ class TwoStageAlphaFunnel:
             and float(_ic_fit) >= 1.00
         ):
             candidates.insert(0, (expr, dict(base_sett, maxTrade="ON")))
-        if "SUB_UNIVERSE" in reason:
+        if not _expr_has_semicolon and "SUB_UNIVERSE" in reason:
             if str(base_sett.get("maxTrade") or "OFF").upper() == "OFF" and not _expr_has_tvr_wrap:
                 candidates.append((f"hump(group_neutralize(winsorize({expr}, std=3), subindustry), hump=0.01)", dict(base_sett, maxTrade="ON", truncation=0.05)))
-            candidates.append((
-                f"ts_decay_linear({expr}, 5) * rank(volume * close) + ts_decay_linear({expr}, 10) * (1 - rank(volume * close))",
-                dict(base_sett, decay=0),
-            ))
+            if (not _expr_has_decay_lin) and (not _expr_has_tvr_wrap):
+                candidates.append((
+                    f"ts_decay_linear({expr}, 5) * rank(volume * close) + ts_decay_linear({expr}, 10) * (1 - rank(volume * close))",
+                    dict(base_sett, decay=0),
+                ))
             if not _expr_has_tvr_wrap:
                 candidates.append((f"hump(group_neutralize({expr}, subindustry), hump=0.01)", dict(base_sett, decay=0)))
-        if "DRAWDOWN" in reason:
+        if not _expr_has_semicolon and "DRAWDOWN" in reason:
             _w3 = expr if "winsorize(" in expr else f"winsorize({expr}, std=3)"
             candidates.append((_w3, dict(base_sett, decay=5, neutralization="INDUSTRY", truncation=0.05)))
             candidates.append((f"({expr}) / (ts_std_dev(returns, 20) + 0.001)", dict(base_sett, truncation=0.02, neutralization="SUBINDUSTRY")))
-        if "WEIGHT" in reason and str(base_sett.get("neutralization") or "").upper() == "MARKET":
+        if not _expr_has_semicolon and "WEIGHT" in reason and str(base_sett.get("neutralization") or "").upper() == "MARKET":
             candidates.append((f"zscore({expr})", dict(base_sett, neutralization="INDUSTRY", truncation=0.04)))
             candidates.append((f"zscore({expr})", dict(base_sett, neutralization="SECTOR", truncation=0.04)))
-        if "WEIGHT" in reason or "SUB_UNIVERSE" in reason:
+        if not _expr_has_semicolon and ("WEIGHT" in reason or "SUB_UNIVERSE" in reason):
             candidates.append((f"group_rank({expr}, subindustry)", dict(base_sett, truncation=0.05)))
             _w3b = expr if "winsorize(" in expr else f"winsorize({expr}, std=3)"
             candidates.append((f"group_rank({_w3b}, subindustry)", dict(base_sett, truncation=0.04)))
@@ -1659,9 +1662,10 @@ class TwoStageAlphaFunnel:
             for sw_expr in _log_window_variants(expr, prefer_larger=False):
                 candidates.append((sw_expr, dict(base_sett, decay=0)))
         if "2Y_SHARPE" in reason or "LOW_2Y" in reason or "SHARPE" in reason:
-            if "WEIGHT" not in reason and not _expr_has_tvr_wrap:
-                candidates.append((f"hump(group_neutralize(rank({expr}) / (1.5 - rank({expr})), subindustry), hump=0.0008)", dict(base_sett, decay=2)))
-            candidates.append((f"group_neutralize(rank({expr}), densify(bucket(rank(volume), range=\"0, 1, 0.1\")))", dict(base_sett, decay=0)))
+            if not _expr_has_semicolon:
+                if "WEIGHT" not in reason and not _expr_has_tvr_wrap:
+                    candidates.append((f"hump(group_neutralize(rank({expr}) / (1.5 - rank({expr})), subindustry), hump=0.0008)", dict(base_sett, decay=2)))
+                candidates.append((f"group_neutralize(rank({expr}), densify(bucket(rank(volume), range=\"0, 1, 0.1\")))", dict(base_sett, decay=0)))
             for sw_expr in _log_window_variants(expr, prefer_larger=False):
                 candidates.append((sw_expr, dict(base_sett, decay=2)))
         base_neut = str(base_sett.get("neutralization") or "").upper()

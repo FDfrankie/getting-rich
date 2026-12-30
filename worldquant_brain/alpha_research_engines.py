@@ -134,8 +134,8 @@ def warm_start_structural_mutate(
         "cashflow_op": ("operating_income", "ebitda"),
         "operating_income": ("cashflow_op", "ebitda"),
         "ebitda": ("cashflow_op", "operating_income"),
-        "assets": ("cap + debt", "assets - liabilities"),
-        "cap": ("assets", "cap + debt"),
+        "assets": ("(cap + debt)", "(assets - liabilities)"),
+        "cap": ("assets", "(cap + debt)"),
         "debt": ("liabilities",),
         "liabilities": ("debt",),
         "eps_consensus_mean": ("est_eps", "anl4_qf_az_eps"),
@@ -143,7 +143,7 @@ def warm_start_structural_mutate(
         "subindustry": ("industry", "sector"),
         "industry": ("subindustry",),
         "sector": ("subindustry", "industry"),
-        "returns": ("ts_delta(close, 1) / (close + 0.001)", "(close - vwap) / (vwap + 0.0001)"),
+        "returns": ("(ts_delta(close, 1) / (close + 0.001))", "((close - vwap) / (vwap + 0.0001))"),
         "vwap": ("ts_mean(close, 5)",),
     }
     mutated = expr
@@ -209,6 +209,16 @@ class DomainBanditAllocator:
             )
             ensure_schema_from_ddl(conn, '\n                CREATE TABLE IF NOT EXISTS brain_domain_bandit (\n                    id INTEGER PRIMARY KEY AUTOINCREMENT,\n                    domain TEXT NOT NULL,\n                    reward REAL NOT NULL,\n                    sharpe REAL,\n                    passed INTEGER NOT NULL DEFAULT 0,\n                    created_at TEXT NOT NULL\n                )\n                ')
 
+    @staticmethod
+    def _safe_float(value: Any) -> float | None:
+        if value is None:
+            return None
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return None
+        return num if math.isfinite(num) else None
+
     def record_outcome(
         self,
         domain: str,
@@ -216,26 +226,36 @@ class DomainBanditAllocator:
         sharpe: float | None,
         passed: bool,
         self_corr: float | None = None,
+        prod_corr: float | None = None,
         fitness: float | None = None,
         margin: float | None = None,
     ) -> float:
         if domain not in self.domains:
             domain = self.domains[0]
-        sr = float(sharpe) if sharpe is not None else 0.0
+        sr_val = self._safe_float(sharpe)
+        sr = sr_val if sr_val is not None else 0.0
+        fit_val = self._safe_float(fitness)
+        m_val = self._safe_float(margin)
+        sc_val = self._safe_float(self_corr)
+        pc_val = self._safe_float(prod_corr)
         reward = 0.0
         if passed:
             reward += 0.55
         if sr >= 1.25:
             reward += min(0.30, (sr - 1.0) * 0.25)
-        if fitness is not None and float(fitness) >= 1.0:
-            reward += min(0.10, (float(fitness) - 0.8) * 0.12)
-        if margin is not None:
-            norm_m = float(margin) / 10000.0 if float(margin) > 0.5 else float(margin)
+        if fit_val is not None and fit_val >= 1.0:
+            reward += min(0.10, (fit_val - 0.8) * 0.12)
+        if m_val is not None:
+            norm_m = m_val / 10000.0 if m_val > 0.5 else m_val
             if norm_m >= 0.0012:
                 reward += 0.05
-        if self_corr is not None and self_corr >= 0.70:
+        max_corr = max(
+            (abs(c) for c in (sc_val, pc_val) if c is not None),
+            default=0.0,
+        )
+        if max_corr >= 0.70:
             reward -= 0.40
-        reward = max(0.0, min(1.0, reward))
+        reward = max(0.0, min(1.0, reward)) if math.isfinite(reward) else 0.0
         if self.db_path != ":memory:":
             now = datetime.now(timezone.utc).isoformat()
             with sqlite3.connect(self.db_path, timeout=10.0) as conn:
@@ -256,9 +276,10 @@ class DomainBanditAllocator:
         counts: dict[str, int] = {d: 0 for d in self.domains}
         sums: dict[str, float] = {d: 0.0 for d in self.domains}
         for dom, rew in rows:
-            if dom in counts:
+            rew_f = self._safe_float(rew)
+            if dom in counts and rew_f is not None:
                 counts[dom] += 1
-                sums[dom] += float(rew)
+                sums[dom] += rew_f
         unexplored = [d for d in self.domains if counts[d] == 0]
         if unexplored:
             return unexplored[0]
@@ -322,8 +343,14 @@ class FormulaMCTSSearch:
         return best_b
 
     def backpropagate(self, branch: tuple[str, str, str], reward: float) -> None:
+        try:
+            rew = float(reward)
+        except (TypeError, ValueError):
+            rew = 0.0
+        if not math.isfinite(rew):
+            rew = 0.0
         self.visits[branch] = self.visits.get(branch, 0) + 1
-        self.rewards[branch] = self.rewards.get(branch, 0.0) + float(reward)
+        self.rewards[branch] = self.rewards.get(branch, 0.0) + rew
         key = f"{branch[1]}:{branch[2]}"
         self.subtree_counts[key] = self.subtree_counts.get(key, 0) + 1
-        self.subtree_rewards[key] = self.subtree_rewards.get(key, 0.0) + float(reward)
+        self.subtree_rewards[key] = self.subtree_rewards.get(key, 0.0) + rew

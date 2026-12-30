@@ -108,7 +108,7 @@ def compute_risk_parity_portfolio(
             "worst_month_dd_pct": 0.0,
         }
     import numpy as _np
-    df_r = pd.DataFrame({k: pd.to_numeric(v, errors="coerce").fillna(0.0) for k, v in profile_returns.items()}).fillna(0.0)
+    df_r = pd.DataFrame({k: pd.to_numeric(v, errors="coerce").replace([_np.inf, -_np.inf], _np.nan).fillna(0.0) for k, v in profile_returns.items()}).replace([_np.inf, -_np.inf], _np.nan).fillna(0.0)
     cols = list(df_r.columns)
     n_bars = len(df_r)
     stds = {c: float(df_r[c].std(ddof=1)) if n_bars > 1 else 0.0 for c in cols}
@@ -131,7 +131,7 @@ def compute_risk_parity_portfolio(
             except (TypeError, ValueError):
                 t_conf = 1.0
         trade_conf_map[c] = round(float(t_conf), 4)
-        if s <= 1e-12 or active_cnt <= 0:
+        if not math.isfinite(s) or s <= 1e-12 or active_cnt <= 0:
             shrunk_sh[c] = 0.0
             raw_score[c] = 0.0
             continue
@@ -196,10 +196,10 @@ def compute_risk_parity_portfolio(
         "bars": int(n_bars),
         "weights": {k: round(float(v), 4) for k, v in weights.items()},
         "correlation_matrix": corr_mat,
-        "portfolio_net_return_pct": round(float((eq.iloc[-1] - 1.0) * 100.0), 3) if len(eq) else 0.0,
+        "portfolio_net_return_pct": (round(float((eq.iloc[-1] - 1.0) * 100.0), 3) if (len(eq) and math.isfinite(float(eq.iloc[-1]))) else 0.0),
         "portfolio_sharpe": round(float(p_sh), 3) if math.isfinite(p_sh) else 0.0,
-        "portfolio_max_dd_pct": round(float(dd.max() * 100.0), 3) if len(dd) else 0.0,
-        "worst_month_dd_pct": worst_month_dd,
+        "portfolio_max_dd_pct": (round(float(dd.max() * 100.0), 3) if (len(dd) and math.isfinite(float(dd.max()))) else 0.0),
+        "worst_month_dd_pct": (worst_month_dd if math.isfinite(worst_month_dd) else 0.0),
         "tail_equity_curve": [
             {"ts": str(ix), "equity": round(float(val), 5)}
             for ix, val in eq.iloc[-60:].items()
@@ -236,7 +236,7 @@ def prejudge_strategy_multi_window(
     reject_reasons: list[str] = []
     for w in eff_windows:
         d_slice = df.iloc[-w:].copy()
-        b_slice = btc_df.iloc[-w:].copy() if (btc_df is not None and len(btc_df) >= w) else btc_df
+        b_slice = _align_btc_slice(d_slice, btc_df, fallback_tail=w)
         rep = prejudge_strategy(
             d_slice,
             strategy_factory,
@@ -252,7 +252,10 @@ def prejudge_strategy_multi_window(
         w_ok = bool(
             rep.verdict == "PROMOTE"
             or (
-                rep.full_net_return_pct > 0.0
+                math.isfinite(float(rep.full_net_return_pct))
+                and math.isfinite(float(rep.full_sharpe))
+                and int(rep.full_trades) > 0
+                and rep.full_net_return_pct > 0.0
                 and rep.full_sharpe > 0.50
                 and rep.folds_positive >= max(1, (rep.folds_total * 2 + 2) // 3)
             )
@@ -294,7 +297,7 @@ def prejudge_strategy_multi_window(
             n_folds=n_folds,
             btc_df=btc_df,
         )
-        s_ok = bool(s_rep.full_net_return_pct > 0.0)
+        s_ok = bool(math.isfinite(float(s_rep.full_net_return_pct)) and s_rep.full_net_return_pct > 0.0)
         stress_results.append(
             {
                 "fee_multiplier": m_val,
@@ -328,6 +331,45 @@ def prejudge_strategy_multi_window(
         "crypto_fitness": full_res["crypto_fitness"],
         "reject_reasons": reject_reasons,
     }
+
+
+def _align_btc_slice(
+    target_df: pd.DataFrame,
+    btc_df: pd.DataFrame | None,
+    *,
+    fallback_tail: int | None = None,
+    fallback_range: tuple[int, int] | None = None,
+) -> pd.DataFrame | None:
+    if btc_df is None or btc_df.empty or target_df is None or target_df.empty:
+        return None
+    if "OpenTime" in target_df.columns and "OpenTime" in btc_df.columns:
+        t_ot = pd.to_numeric(target_df["OpenTime"], errors="coerce").dropna()
+        b_ot = pd.to_numeric(btc_df["OpenTime"], errors="coerce")
+        if not t_ot.empty:
+            t_min, t_max = t_ot.min(), t_ot.max()
+            cand = btc_df[(b_ot >= t_min) & (b_ot <= t_max)].copy()
+            return cand if not cand.empty else None
+    if "Timestamp" in target_df.columns and "Timestamp" in btc_df.columns:
+        t_ts = pd.to_datetime(target_df["Timestamp"], utc=True, errors="coerce").dropna()
+        b_ts = pd.to_datetime(btc_df["Timestamp"], utc=True, errors="coerce")
+        if not t_ts.empty:
+            t_min, t_max = t_ts.min(), t_ts.max()
+            cand = btc_df[(b_ts >= t_min) & (b_ts <= t_max)].copy()
+            return cand if not cand.empty else None
+    if isinstance(target_df.index, pd.DatetimeIndex) and isinstance(btc_df.index, pd.DatetimeIndex):
+        t_idx = target_df.index.tz_localize("UTC") if target_df.index.tz is None else target_df.index.tz_convert("UTC")
+        b_idx = btc_df.index.tz_localize("UTC") if btc_df.index.tz is None else btc_df.index.tz_convert("UTC")
+        if len(t_idx) > 0:
+            t_min, t_max = t_idx.min(), t_idx.max()
+            cand = btc_df[(b_idx >= t_min) & (b_idx <= t_max)].copy()
+            return cand if not cand.empty else None
+    if fallback_range is not None:
+        s_idx, e_idx = fallback_range
+        if len(btc_df) >= e_idx:
+            return btc_df.iloc[s_idx:e_idx].copy()
+    if fallback_tail is not None and len(btc_df) >= fallback_tail:
+        return btc_df.iloc[-fallback_tail:].copy()
+    return btc_df.copy()
 
 
 def _bind_btc_lead(strategy: Any, btc_slice: pd.DataFrame | None) -> Any:
@@ -397,7 +439,10 @@ def _classify_verdict(
     _gross = float(getattr(full, "gross_return_pct", 0.0) or 0.0)
     _fees = float(getattr(full, "total_fees_pct", 0.0) or 0.0)
     _fee_drag_ok = True
-    if math.isfinite(_gross) and math.isfinite(_fees) and _gross > 0.0 and _fees > 0.40 * _gross:
+    if not (math.isfinite(_gross) and math.isfinite(_fees)):
+        _fee_drag_ok = False
+        reasons.append("non_finite_fee_metrics")
+    elif _gross > 0.0 and _fees > 0.40 * _gross:
         _fee_drag_ok = False
         reasons.append(f"fee_drag_excessive ({_fees:.2f}% > 40% of gross {_gross:.2f}%)")
 
@@ -458,31 +503,11 @@ def prejudge_strategy(
         fold_df = df.iloc[slice_start:f_end].copy()
         raw_fw = max(1, f_start - slice_start)
         fold_warmup = max(100, raw_fw) if n >= 400 else min(max(1, len(fold_df) - 1), raw_fw)
-        btc_slice: pd.DataFrame | None = None
-        if btc_full is not None and not btc_full.empty:
-            if "OpenTime" in fold_df.columns and "OpenTime" in btc_full.columns:
-                fold_ot = pd.to_numeric(fold_df["OpenTime"], errors="coerce").dropna()
-                btc_ot = pd.to_numeric(btc_full["OpenTime"], errors="coerce")
-                if not fold_ot.empty:
-                    t_min, t_max = fold_ot.min(), fold_ot.max()
-                    cand_btc = btc_full[(btc_ot >= t_min) & (btc_ot <= t_max)].copy()
-                    btc_slice = cand_btc if not cand_btc.empty else None
-            elif "Timestamp" in fold_df.columns and "Timestamp" in btc_full.columns:
-                fold_ts = pd.to_datetime(fold_df["Timestamp"], utc=True, errors="coerce").dropna()
-                btc_ts = pd.to_datetime(btc_full["Timestamp"], utc=True, errors="coerce")
-                if not fold_ts.empty:
-                    t_min, t_max = fold_ts.min(), fold_ts.max()
-                    cand_btc = btc_full[(btc_ts >= t_min) & (btc_ts <= t_max)].copy()
-                    btc_slice = cand_btc if not cand_btc.empty else None
-            elif isinstance(fold_df.index, pd.DatetimeIndex) and isinstance(btc_full.index, pd.DatetimeIndex):
-                f_idx = fold_df.index.tz_localize("UTC") if fold_df.index.tz is None else fold_df.index.tz_convert("UTC")
-                b_idx = btc_full.index.tz_localize("UTC") if btc_full.index.tz is None else btc_full.index.tz_convert("UTC")
-                if len(f_idx) > 0:
-                    t_min, t_max = f_idx.min(), f_idx.max()
-                    cand_btc = btc_full[(b_idx >= t_min) & (b_idx <= t_max)].copy()
-                    btc_slice = cand_btc if not cand_btc.empty else None
-            elif len(btc_full) >= f_end:
-                btc_slice = btc_full.iloc[slice_start:f_end].copy()
+        btc_slice = _align_btc_slice(
+            fold_df,
+            btc_full,
+            fallback_range=(slice_start, f_end),
+        )
         fold_strat = _bind_btc_lead(strategy_factory(), btc_slice)
         fm = simulate_walkforward_oos(
             fold_df,
@@ -650,6 +675,7 @@ def write_prejudge_report(
             prev_raw = {}
         prev_profiles = prev_raw.get("profiles") if isinstance(prev_raw, dict) else None
         if isinstance(prev_profiles, list):
+            seen_prev: set[tuple[str, str, str]] = set()
             for prow in prev_profiles:
                 if not isinstance(prow, dict):
                     continue
@@ -659,10 +685,12 @@ def write_prejudge_report(
                 pver = str(prow.get("verdict") or "").strip().upper()
                 if not psym or pver not in ("PROMOTE", "PAPER_ONLY"):
                     continue
-                if (psym, pstrat, ptf) in tested_keys:
+                pkey = (psym, pstrat, ptf)
+                if pkey in tested_keys or pkey in seen_prev:
                     continue
                 if not ptf and (psym, pstrat) in tested_sym_strat:
                     continue
+                seen_prev.add(pkey)
                 new_profiles.append(dict(prow))
 
     def _finite_sort_key(val: Any) -> float:

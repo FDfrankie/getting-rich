@@ -124,9 +124,37 @@ _NON_FIELD_PARAM_WORDS: frozenset[str] = frozenset({
     "mode",
 })
 
+_P612_CORR_IMMUNE_LOCAL_VAR_AND_MULTISTMT_AST = True
 _OP_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 _IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
 _NUM_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+_ASSIGN_LHS_RE = re.compile(r"(?:^|;)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)")
+
+
+def _last_top_level_stmt(expr: str) -> str:
+    s = str(expr or "").strip()
+    if ";" not in s:
+        return s
+    depth = 0
+    in_sq = False
+    in_dq = False
+    last_semi = -1
+    for idx, ch in enumerate(s):
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif not in_sq and not in_dq:
+            if ch == "(":
+                depth += 1
+            elif ch == ")" and depth > 0:
+                depth -= 1
+            elif ch == ";" and depth == 0:
+                last_semi = idx
+    if last_semi < 0:
+        return s
+    tail = s[last_semi + 1 :].strip()
+    return tail if tail else s
 
 
 def _strip_outer_parens(expr: str) -> str:
@@ -197,11 +225,12 @@ def extract_data_fields(expr: str) -> list[str]:
     """Return ordered unique non-operator identifiers used as data fields in expr."""
     s = str(expr or "")
     ops = {o.lower() for o in _OP_RE.findall(s)}
+    local_vars = {v.lower() for v in _ASSIGN_LHS_RE.findall(s)}
     out: list[str] = []
     seen: set[str] = set()
     for tok in _IDENT_RE.findall(s):
         low = tok.lower()
-        if low in ops or low in _NON_FIELD_PARAM_WORDS or low.isdigit():
+        if low in ops or low in local_vars or low in _NON_FIELD_PARAM_WORDS or low.isdigit():
             continue
         if low not in seen:
             seen.add(low)
@@ -389,6 +418,7 @@ _OUTER_ORTHO_WRAPPERS: frozenset[str] = frozenset({
     "rank",
     "zscore",
     "winsorize",
+    "quantile",
     "group_neutralize",
     "group_rank",
     "group_zscore",
@@ -431,26 +461,6 @@ def _split_top_level_args(arg_str: str) -> list[str]:
     return parts
 
 
-def _strip_outer_parens(s: str) -> str:
-    cur = s.strip()
-    while cur.startswith("(") and cur.endswith(")"):
-        depth = 0
-        wraps = True
-        for i, ch in enumerate(cur):
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0 and i < len(cur) - 1:
-                    wraps = False
-                    break
-        if wraps and depth == 0:
-            cur = cur[1:-1].strip()
-        else:
-            break
-    return cur
-
-
 def _strip_top_level_numeric_scaling(s: str) -> str:
     cur = _strip_outer_parens(s)
     if cur.startswith("-") or cur.startswith("+"):
@@ -475,7 +485,7 @@ def _strip_top_level_numeric_scaling(s: str) -> str:
 
 
 def has_outer_orthogonalization_ast(expr: str, *, ops: frozenset[str] = _STRUCT_ORTHO_OPS) -> bool:
-    cur = _strip_top_level_numeric_scaling(str(expr or ""))
+    cur = _strip_top_level_numeric_scaling(_last_top_level_stmt(str(expr or "")))
     if not cur:
         return False
     m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)$", cur, flags=re.DOTALL)

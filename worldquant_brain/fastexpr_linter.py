@@ -143,6 +143,7 @@ def lint_fastexpr(
 
     _paren_depth = 0
     _paren_bad = False
+    _semi_in_paren = False
     _in_q: str | None = None
     for _idx, _ch in enumerate(expr):
         if _in_q:
@@ -158,8 +159,16 @@ def lint_fastexpr(
             if _paren_depth < 0:
                 _paren_bad = True
                 break
+        elif _ch == ";" and _paren_depth > 0:
+            _semi_in_paren = True
     if _paren_bad or _paren_depth != 0:
         errors.append("FE10: unbalanced parentheses")
+        rules.append("FE10")
+    if _in_q is not None:
+        errors.append("FE10: unclosed string literal")
+        rules.append("FE10")
+    if _semi_in_paren:
+        errors.append("FE10: semicolon statement separator inside parentheses")
         rules.append("FE10")
 
     ph = _PLACEHOLDER_RE.findall(expr)

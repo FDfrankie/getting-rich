@@ -24,6 +24,20 @@ class ContinuousRebalanceConfig:
     emergency_exit_cooldown_bars: int = 2
 
 
+def _coerce_float_or_nan(val: Any) -> float:
+    if val is None or isinstance(val, bool):
+        return float("nan")
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def _finite_float_default(val: Any, default: float) -> float:
+    out = _coerce_float_or_nan(val)
+    return out if math.isfinite(out) else default
+
+
 def compute_rebalance_order(
     current_weight: float,
     target_weight: float,
@@ -36,16 +50,18 @@ def compute_rebalance_order(
     soft_unwind_latched: bool = False,
     config: ContinuousRebalanceConfig | None = None,
 ) -> dict[str, Any]:
+    _p621_rebal_marker = "P621_CONTINUOUS_REBALANCE_FINITE_AND_ALIGNMENT_GUARDS"
     cfg = config or ContinuousRebalanceConfig()
-    raw_eq = float(equity_usdt)
-    raw_px = float(mark_price)
-    raw_cur_w = float(current_weight)
-    raw_tgt_w = float(target_weight)
-    raw_atr_p = float(atr_pct)
-    raw_unrl = float(unrealized_loss_pct)
-    raw_dd = float(daily_dd_pct)
+    raw_eq = _coerce_float_or_nan(equity_usdt)
+    raw_px = _coerce_float_or_nan(mark_price)
+    raw_cur_w = _coerce_float_or_nan(current_weight)
+    raw_tgt_w = _coerce_float_or_nan(target_weight)
+    raw_atr_p = _coerce_float_or_nan(atr_pct)
+    raw_unrl = _coerce_float_or_nan(unrealized_loss_pct)
+    raw_dd = _coerce_float_or_nan(daily_dd_pct)
     atr_p = max(0.002, raw_atr_p) if (math.isfinite(raw_atr_p) and raw_atr_p > 0.0) else 0.02
-    emg_stop_pct = min(0.20, cfg.emergency_atr_mult * atr_p)
+    emg_mult = max(0.5, _finite_float_default(cfg.emergency_atr_mult, 4.5))
+    emg_stop_pct = min(0.20, max(0.005, emg_mult * atr_p))
 
     if not all(math.isfinite(v) for v in (raw_eq, raw_px, raw_cur_w, raw_tgt_w)) or raw_eq <= 0.0 or raw_px <= 0.0:
         safe_cur = max(-cfg.max_weight, min(cfg.max_weight, raw_cur_w)) if math.isfinite(raw_cur_w) else 0.0
@@ -229,27 +245,36 @@ def backtest_continuous_target_weight(
     sig_df = strategy.generate_signals(df, btc_df=btc_df)
     cc = "Close" if "Close" in df.columns else "close"
     close = pd.to_numeric(df[cc], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=float)
-    raw_tgt = pd.to_numeric(sig_df.get("signal", 0.0), errors="coerce").fillna(0.0).to_numpy(dtype=float)
+    if isinstance(sig_df, pd.DataFrame) and "signal" in sig_df.columns:
+        raw_tgt = (
+            pd.to_numeric(sig_df["signal"], errors="coerce")
+            .replace([np.inf, -np.inf], np.nan)
+            .fillna(0.0)
+            .to_numpy(dtype=float)
+        )
+    else:
+        raw_tgt = np.zeros(len(df), dtype=float)
     atr_pct = _compute_atr_pct(df)
     idx = _extract_datetime_index(df)
 
     n = len(df)
     bar_rets = np.zeros(n, dtype=float)
     cur_w = 0.0
-    entry_px = close[0] if n > 0 and math.isfinite(close[0]) else 1.0
+    entry_px = close[0] if n > 0 and math.isfinite(close[0]) and close[0] > 0.0 else 1.0
     cooldown_rem = 0
     rebal_cnt = 0
     emg_cnt = 0
     tot_to = 0.0
-    maker_cost = (cfg.maker_fee + cfg.slippage * 0.5) * float(fee_multiplier)
-    taker_cost = (cfg.taker_fee + cfg.slippage) * float(fee_multiplier)
+    fee_mult_f = max(0.0, _finite_float_default(fee_multiplier, 1.0))
+    maker_cost = (max(0.0, _finite_float_default(cfg.maker_fee, 0.0002)) + max(0.0, _finite_float_default(cfg.slippage, 0.0001)) * 0.5) * fee_mult_f
+    taker_cost = (max(0.0, _finite_float_default(cfg.taker_fee, 0.0005)) + max(0.0, _finite_float_default(cfg.slippage, 0.0001))) * fee_mult_f
 
     soft_cnt = 0
     soft_unwind_latched = False
     for i in range(1, n):
         c_prev = close[i - 1]
         c_cur = close[i]
-        r_bar = ((c_cur / c_prev) - 1.0) if (math.isfinite(c_prev) and math.isfinite(c_cur) and c_prev > 0.0) else 0.0
+        r_bar = ((c_cur / c_prev) - 1.0) if (math.isfinite(c_prev) and math.isfinite(c_cur) and c_prev > 0.0 and c_cur > 0.0) else 0.0
         pnl = cur_w * r_bar
         cost = 0.0
         tgt_w = max(-cfg.max_weight, min(cfg.max_weight, float(raw_tgt[i - 1])))
@@ -360,12 +385,30 @@ def evaluate_continuous_multi_window(
     cfg = config or ContinuousRebalanceConfig()
     win_rows: list[dict[str, Any]] = []
     all_win_ok = True
+    btc_idx = _extract_datetime_index(btc_df) if (btc_df is not None and len(btc_df) > 0) else None
     for w in windows:
         sub = df.iloc[-int(w):].copy() if len(df) > int(w) else df.copy()
-        btc_sub = btc_df.iloc[-int(w):].copy() if (btc_df is not None and len(btc_df) > int(w)) else btc_df
+        if btc_df is not None and btc_idx is not None and len(sub) > 0:
+            sub_idx = _extract_datetime_index(sub)
+            valid_sub = sub_idx.dropna()
+            if len(valid_sub) > 0:
+                mask = (btc_idx >= valid_sub.min()) & (btc_idx <= valid_sub.max())
+                btc_aligned = btc_df.loc[mask].copy()
+                btc_sub = btc_aligned if len(btc_aligned) >= 10 else (btc_df.iloc[-len(sub):].copy() if len(btc_df) > len(sub) else btc_df.copy())
+            else:
+                btc_sub = btc_df.iloc[-len(sub):].copy() if len(btc_df) > len(sub) else btc_df.copy()
+        else:
+            btc_sub = btc_df
         res = backtest_continuous_target_weight(sub, strategy_factory(), config=cfg, fee_multiplier=1.0, btc_df=btc_sub, n_folds=n_folds)
         req_f = max(1, int(math.ceil(n_folds * min_folds_ratio)))
-        passed = bool(res["ok"] and res["net_return_pct"] > 0.0 and res["sharpe"] >= 0.40 and res["folds_positive"] >= req_f)
+        passed = bool(
+            res["ok"]
+            and math.isfinite(float(res["net_return_pct"]))
+            and math.isfinite(float(res["sharpe"]))
+            and res["net_return_pct"] > 0.0
+            and res["sharpe"] >= 0.40
+            and res["folds_positive"] >= req_f
+        )
         if not passed:
             all_win_ok = False
         win_rows.append({
@@ -389,7 +432,13 @@ def evaluate_continuous_multi_window(
         res_f = backtest_continuous_target_weight(df, strategy_factory(), config=cfg, fee_multiplier=fm, btc_df=btc_df, n_folds=n_folds)
         if fm == 1.0:
             full_daily = res_f["daily_returns"]
-        ok_f = bool(res_f["ok"] and res_f["net_return_pct"] > 0.0 and (fm < 2.0 or res_f["sharpe"] >= min_sharpe_2x))
+        ok_f = bool(
+            res_f["ok"]
+            and math.isfinite(float(res_f["net_return_pct"]))
+            and math.isfinite(float(res_f["sharpe"]))
+            and res_f["net_return_pct"] > 0.0
+            and (fm < 2.0 or res_f["sharpe"] >= min_sharpe_2x)
+        )
         if not ok_f:
             stress_ok = False
         stress_rows.append({
@@ -423,7 +472,7 @@ def compute_hrp_penalized_weights(
     n = len(cols)
     if n == 1:
         return {str(cols[0]): 1.0}
-    clean = daily_returns.dropna()
+    clean = daily_returns.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
     if len(clean) < 10:
         eq = round(1.0 / n, 6)
         return {str(c): eq for c in cols}
@@ -435,12 +484,35 @@ def compute_hrp_penalized_weights(
     ], dtype=float)
     raw = (1.0 / np.maximum(vols, 1e-6)) / (1.0 + np.maximum(avg_c, 0.0))
     total = float(np.sum(raw))
-    if total <= 1e-12:
+    if not math.isfinite(total) or total <= 1e-12:
         w = np.full(n, 1.0 / n, dtype=float)
     else:
         w = raw / total
-    w = np.clip(w, float(min_single_weight), float(max_single_weight))
-    w = w / float(np.sum(w))
+    min_w = max(0.0, _finite_float_default(min_single_weight, 0.05))
+    max_w = max(min_w, _finite_float_default(max_single_weight, 0.60))
+    if min_w * n <= 1.0 <= max_w * n:
+        cur = np.clip(w, min_w, max_w)
+        for _ in range(n + 4):
+            residual = 1.0 - float(np.sum(cur))
+            if abs(residual) <= 1e-12:
+                break
+            if residual > 0.0:
+                free = cur < (max_w - 1e-12)
+            else:
+                free = cur > (min_w + 1e-12)
+            if not np.any(free):
+                break
+            free_sum = float(np.sum(cur[free]))
+            if free_sum > 1e-12:
+                cur[free] = cur[free] + residual * (cur[free] / free_sum)
+            else:
+                cur[free] = cur[free] + residual / float(np.sum(free))
+            cur = np.clip(cur, min_w, max_w)
+        w = cur
+    else:
+        w = np.clip(w, min_w, max_w)
+        w_sum = float(np.sum(w))
+        w = (w / w_sum) if (math.isfinite(w_sum) and w_sum > 1e-12) else np.full(n, 1.0 / n, dtype=float)
     return {str(c): round(float(wv), 6) for c, wv in zip(cols, w)}
 
 

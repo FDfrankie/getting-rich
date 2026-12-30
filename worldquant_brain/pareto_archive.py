@@ -489,7 +489,12 @@ def _known_pair(
     ):
         return None
 
-    return left.value, right.value
+    left_f = float(left.value)
+    right_f = float(right.value)
+    if not (math.isfinite(left_f) and math.isfinite(right_f)):
+        return None
+
+    return left_f, right_f
 
 
 def dominates(
@@ -680,6 +685,61 @@ def non_dominated_sort(
 
         front_index += 1
 
+    assigned_ids: set[str] = {
+        entry.archive_entry_id
+        for front in fronts
+        for entry in front
+    }
+
+    while len(assigned_ids) < len(entries):
+        remaining = [
+            entry
+            for entry in entries
+            if entry.archive_entry_id not in assigned_ids
+        ]
+        min_count = min(
+            domination_counts[entry.archive_entry_id]
+            for entry in remaining
+        )
+        cycle_front = [
+            entry
+            for entry in remaining
+            if domination_counts[entry.archive_entry_id] == min_count
+        ]
+        fronts.append(cycle_front)
+        for entry in cycle_front:
+            assigned_ids.add(entry.archive_entry_id)
+
+        sub_index = len(fronts) - 1
+        while sub_index < len(fronts):
+            next_front = []
+            for entry in fronts[sub_index]:
+                for dominated in dominated_sets[
+                    entry.archive_entry_id
+                ]:
+                    if dominated.archive_entry_id in assigned_ids:
+                        continue
+                    domination_counts[
+                        dominated.archive_entry_id
+                    ] -= 1
+                    if (
+                        domination_counts[
+                            dominated.archive_entry_id
+                        ]
+                        <= 0
+                    ):
+                        next_front.append(dominated)
+            if next_front:
+                unique = {
+                    entry.archive_entry_id: entry
+                    for entry in next_front
+                    if entry.archive_entry_id not in assigned_ids
+                }
+                if unique:
+                    fronts.append(list(unique.values()))
+                    assigned_ids.update(unique.keys())
+            sub_index += 1
+
     now = datetime.now(
         timezone.utc
     ).isoformat()
@@ -724,11 +784,10 @@ def assign_crowding_distance(
             entry
             for entry in front
             if (
-                getattr(
-                    entry.candidate.objectives,
-                    definition.name,
-                ).state
+                (obj := getattr(entry.candidate.objectives, definition.name)).state
                 == ObjectiveState.KNOWN
+                and obj.value is not None
+                and math.isfinite(float(obj.value))
             )
         ]
 
@@ -746,7 +805,7 @@ def assign_crowding_distance(
         )
 
         known_entries.sort(
-            key=lambda entry: (
+            key=lambda entry: float(
                 getattr(
                     entry.candidate.objectives,
                     definition.name,
@@ -766,19 +825,18 @@ def assign_crowding_distance(
             float("inf")
         )
 
-        values = [
-            getattr(
-                entry.candidate.objectives,
-                definition.name,
-            ).value
+        finite_values = [
+            float(
+                getattr(
+                    entry.candidate.objectives,
+                    definition.name,
+                ).value
+            )
             for entry in known_entries
         ]
 
-        finite_values = [
-            float(value)
-            for value in values
-            if value is not None
-        ]
+        if not finite_values:
+            continue
 
         objective_min = min(
             finite_values

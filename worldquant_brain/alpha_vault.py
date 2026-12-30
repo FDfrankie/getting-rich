@@ -282,6 +282,19 @@ class AlphaVault:
         production_correlation: float | None = None,
     ) -> dict[str, Any]:
         """儲存 Alpha。若未達標且 force=False，則拒絕存入"""
+        expr_clean = str(expression or "").strip()
+        if not expr_clean:
+            return {
+                "success": False,
+                "message": "Alpha 表達式不得為空",
+                "qualified": False,
+            }
+        if any(isinstance(v, bool) for v in (sharpe, fitness, turnover, returns, drawdown)):
+            return {
+                "success": False,
+                "message": "Alpha 指標不得為布林值 (sharpe/fitness/turnover/returns/drawdown)",
+                "qualified": False,
+            }
         try:
             sharpe_f = float(sharpe)
             fitness_f = float(fitness)
@@ -372,8 +385,11 @@ class AlphaVault:
                     if float(er["sharpe"] or 0.0) >= sharpe_f and (not brain_alpha_id or er["brain_alpha_id"]):
                         return {
                             "success": False,
-                            "qualified": False,
+                            "duplicate": True,
+                            "qualified": is_qualified,
                             "alpha_id": er["id"],
+                            "existing_id": int(er["id"]),
+                            "existing_sharpe": float(er["sharpe"] or 0.0),
                             "message": (
                                 "同區域完全相同 Alpha 已存在且 Sharpe 更高，已略過重複入庫"
                                 if same_exact
@@ -383,14 +399,18 @@ class AlphaVault:
                     if str(er["status"] or "").upper() not in {"SUBMITTED", "ACTIVE"} and not er["brain_alpha_id"]:
                         cursor.execute("DELETE FROM alphas WHERE id = ?", (er["id"],))
 
-            norm_margin: float | None = None
-            if margin is not None:
+            def _clean_opt_float(raw_val: Any) -> float | None:
+                if raw_val is None or isinstance(raw_val, bool):
+                    return None
                 try:
-                    margin_f = float(margin)
-                    if math.isfinite(margin_f):
-                        norm_margin = round(margin_f, 6)
+                    val_f = float(raw_val)
+                    return round(val_f, 6) if math.isfinite(val_f) else None
                 except (TypeError, ValueError):
-                    norm_margin = None
+                    return None
+
+            norm_margin = _clean_opt_float(margin)
+            norm_self_corr = _clean_opt_float(self_correlation)
+            norm_prod_corr = _clean_opt_float(production_correlation)
             cursor.execute(
                 """
                 INSERT INTO alphas (
@@ -423,8 +443,8 @@ class AlphaVault:
                     brain_simulation_id,
                     brain_alpha_id,
                     is_check_status,
-                    self_correlation,
-                    production_correlation,
+                    norm_self_corr,
+                    norm_prod_corr,
                     now_str if (brain_alpha_id or brain_simulation_id) else None,
                 ),
             )
@@ -486,9 +506,16 @@ class AlphaVault:
         if parent:
             os.makedirs(parent, exist_ok=True)
         tmp_path = os.path.join(parent, f".{os.path.basename(target)}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+        sanitized_alphas = [
+            {
+                k: (None if isinstance(v, float) and not math.isfinite(v) else v)
+                for k, v in row.items()
+            }
+            for row in alphas
+        ]
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(alphas, f, indent=2, ensure_ascii=False)
+                json.dump(sanitized_alphas, f, indent=2, ensure_ascii=False, allow_nan=False)
                 f.flush()
                 os.fsync(f.fileno())
             for attempt in range(5):

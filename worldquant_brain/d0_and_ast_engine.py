@@ -81,8 +81,12 @@ _KNOWN_OPS: Set[str] = {
     "ts_regression", "ts_scale", "ts_skewness", "ts_std_dev", "ts_step", "ts_sum",
     "ts_target_tvr_decay", "ts_zscore", "vec_avg", "vec_count", "vec_ir",
     "vec_max", "vec_min", "vec_norm", "vec_range", "vec_stddev", "vec_sum",
+    "regression_neut", "sigmoid", "tail", "tanh", "ts_target_tvr_hump",
     "vector_neut", "vector_proj", "winsorize", "zscore",
 }
+
+_P613_D0_AST_LOCAL_VAR_AND_OPS_SYNC = True
+_ASSIGN_LHS_RE = re.compile(r"(?:^|;)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)")
 
 _GROUP_IDENTIFIERS: Set[str] = {
     "subindustry", "industry", "sector", "market", "country", "exchange", "currency",
@@ -108,6 +112,7 @@ def _extract_tokens(expr: str) -> List[str]:
 
 def _extract_ops_and_fields(expr: str) -> Tuple[List[str], List[str]]:
     toks = _extract_tokens(expr)
+    local_vars = {v.lower() for v in _ASSIGN_LHS_RE.findall(str(expr or ""))} if isinstance(expr, str) else set()
     ops: List[str] = []
     fields: List[str] = []
     n = len(toks)
@@ -120,7 +125,7 @@ def _extract_ops_and_fields(expr: str) -> Tuple[List[str], List[str]]:
             continue
         if nxt == "(" or low in _KNOWN_OPS:
             ops.append(low)
-        elif low in _GROUP_IDENTIFIERS or low in {"true", "false", "gaussian", "uniform", "cauchy", "nan"}:
+        elif low in local_vars or low in _GROUP_IDENTIFIERS or low in {"true", "false", "gaussian", "uniform", "cauchy", "nan"}:
             continue
         else:
             fields.append(low)

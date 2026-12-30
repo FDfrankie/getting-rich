@@ -158,14 +158,23 @@ def _is_gold_safe_expression(expression: str) -> bool:
     if ops & _LOCKED_ABOVE_GOLD_OPS:
         return False
     depth = 0
-    for ch in expr:
-        if ch == "(":
+    in_q: str | None = None
+    for idx, ch in enumerate(expr):
+        if in_q:
+            if ch == in_q and (idx == 0 or expr[idx - 1] != "\\"):
+                in_q = None
+            continue
+        if ch in ('"', "'"):
+            in_q = ch
+        elif ch == "(":
             depth += 1
         elif ch == ")":
             depth -= 1
             if depth < 0:
                 return False
-    return depth == 0
+        elif ch == ";" and depth > 0:
+            return False
+    return depth == 0 and in_q is None
 
 
 _VALUE_SORT_PYRAMID_REGIONS = frozenset({"GLB", "ASI", "JPN", "EUR", "CHN", "AMR", "IND", "GBR", "DEU"})

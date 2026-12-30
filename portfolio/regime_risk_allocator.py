@@ -15,6 +15,16 @@ REGIME_PRIOR_BUDGETS: dict[str, dict[str, float]] = {
 }
 
 
+def _finite_float(val: Any, default: float) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
 def compute_ledoit_wolf_shrinkage_cov(
     returns_df: pd.DataFrame,
     *,
@@ -22,31 +32,48 @@ def compute_ledoit_wolf_shrinkage_cov(
     ewma_halflife: int = 60,
     shrinkage_alpha: float | None = None,
 ) -> tuple[np.ndarray, float]:
+    _p620_lw_marker = "P620_REGIME_ALLOCATOR_FINITE_AND_NONE_GUARDS"
+    if (
+        returns_df is None
+        or not isinstance(returns_df, pd.DataFrame)
+        or returns_df.empty
+        or returns_df.shape[1] == 0
+    ):
+        n_k = max(1, int(returns_df.shape[1]) if isinstance(returns_df, pd.DataFrame) and returns_df.shape[1] > 0 else 1)
+        return np.eye(n_k, dtype=float) * 0.16, 1.0
     vals = returns_df.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna().to_numpy(dtype=float)
-    if vals.ndim != 2 or vals.shape[0] < 10:
-        n_k = max(1, returns_df.shape[1] if returns_df is not None and not returns_df.empty else 1)
+    if vals.ndim != 2 or vals.shape[0] < 10 or vals.shape[1] == 0:
+        n_k = max(1, int(returns_df.shape[1]) if returns_df.shape[1] > 0 else 1)
         return np.eye(n_k, dtype=float) * 0.16, 1.0
     n_t, n_k = vals.shape
-    hl = max(5.0, float(ewma_halflife))
+    bars_f = max(1.0, _finite_float(bars_per_year, 365.0))
+    hl = max(5.0, _finite_float(ewma_halflife, 60.0))
     lam = math.exp(-math.log(2.0) / hl)
     w = np.array([lam ** (n_t - 1 - i) for i in range(n_t)], dtype=float)
     w /= max(float(np.sum(w)), 1e-12)
     mu = w @ vals
     centered = vals - mu
     cov_s = (centered * w[:, None]).T @ centered
-    cov_ann = cov_s * max(1.0, float(bars_per_year))
-    diag_mat = np.diag(np.maximum(np.diag(cov_ann), 1e-6))
+    cov_ann = cov_s * bars_f
+    diag_vals = np.maximum(np.nan_to_num(np.diag(cov_ann), nan=0.16, posinf=0.16, neginf=1e-6), 1e-6)
+    diag_mat = np.diag(diag_vals)
     if shrinkage_alpha is None:
-        mu_var = float(np.mean(np.diag(cov_ann)))
-        target = np.eye(n_k, dtype=float) * max(mu_var, 1e-6)
+        mu_var = float(np.mean(diag_vals))
+        target = np.eye(n_k, dtype=float) * max(mu_var if math.isfinite(mu_var) else 0.16, 1e-6)
         diff = cov_ann - target
         delta_sq = float(np.sum(diff * diff))
         sample_sq = float(np.sum((centered[:, :, None] * centered[:, None, :] - cov_s[None, :, :]) ** 2)) / max(1.0, float(n_t * n_t))
-        sample_sq_ann = sample_sq * (max(1.0, float(bars_per_year)) ** 2)
-        alpha = max(0.05, min(0.85, sample_sq_ann / max(delta_sq, 1e-9)))
+        sample_sq_ann = sample_sq * (bars_f ** 2)
+        if not (math.isfinite(delta_sq) and math.isfinite(sample_sq_ann)):
+            alpha = 0.85
+        else:
+            ratio = sample_sq_ann / max(delta_sq, 1e-9)
+            alpha = max(0.05, min(0.85, ratio)) if math.isfinite(ratio) else 0.85
     else:
-        alpha = max(0.0, min(1.0, float(shrinkage_alpha)))
+        alpha = max(0.0, min(1.0, _finite_float(shrinkage_alpha, 0.50)))
     sigma = (1.0 - alpha) * cov_ann + alpha * diag_mat
+    if not np.all(np.isfinite(sigma)):
+        return diag_mat, 1.0
     return sigma, round(float(alpha), 4)
 
 
@@ -56,7 +83,13 @@ def compute_market_regime_metrics(
     window: int = 20,
     lookback_pct_window: int = 180,
 ) -> dict[str, Any]:
-    if close_panel_df is None or close_panel_df.empty or len(close_panel_df) < max(window + 5, 25):
+    w = max(5, int(_finite_float(window, 20.0)))
+    if (
+        close_panel_df is None
+        or not isinstance(close_panel_df, pd.DataFrame)
+        or close_panel_df.empty
+        or len(close_panel_df) < max(w + 5, 25)
+    ):
         return {
             "regime": "TRANSITION",
             "efficiency_ratio": 0.35,
@@ -67,8 +100,8 @@ def compute_market_regime_metrics(
             "trend_affinity": 0.50,
             "vol_target_scalar": 1.0,
         }
-    clean = close_panel_df.apply(pd.to_numeric, errors="coerce").replace([0.0, np.inf, -np.inf], np.nan)
-    w = max(5, int(window))
+    clean = close_panel_df.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+    clean = clean.where(clean > 0.0)
     net_chg = (clean - clean.shift(w)).abs()
     path_sum = clean.diff().abs().rolling(w, min_periods=max(3, w // 2)).sum().replace(0.0, np.nan)
     er_panel = (net_chg / path_sum).clip(0.0, 1.0)
@@ -77,24 +110,32 @@ def compute_market_regime_metrics(
     if not math.isfinite(er_val):
         er_val = 0.35
 
-    r5 = clean.pct_change(5).replace([np.inf, -np.inf], np.nan)
+    r5 = clean.pct_change(5, fill_method=None).replace([np.inf, -np.inf], np.nan)
     csd_series = r5.std(axis=1, ddof=1).dropna()
     csd_val = float(csd_series.iloc[-1]) if len(csd_series) else 0.03
-    lb_p = max(30, int(lookback_pct_window))
+    if not math.isfinite(csd_val):
+        csd_val = 0.03
+    lb_p = max(30, int(_finite_float(lookback_pct_window, 180.0)))
     if len(csd_series) >= 15:
         csd_hist = csd_series.tail(lb_p)
         csd_pct = float((csd_hist <= csd_val).mean())
+        if not math.isfinite(csd_pct):
+            csd_pct = 0.50
     else:
         csd_pct = 0.50
 
-    r1 = clean.pct_change().replace([np.inf, -np.inf], np.nan)
+    r1 = clean.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan)
     ew_ret = r1.mean(axis=1).dropna()
     rv_series = ew_ret.rolling(w, min_periods=max(5, w // 2)).std(ddof=1) * math.sqrt(365.0)
     rv_series = rv_series.dropna()
     rv_val = float(rv_series.iloc[-1]) if len(rv_series) else 0.50
+    if not math.isfinite(rv_val):
+        rv_val = 0.50
     if len(rv_series) >= 15:
         rv_hist = rv_series.tail(lb_p)
         vol_pct = float((rv_hist <= rv_val).mean())
+        if not math.isfinite(vol_pct):
+            vol_pct = 0.50
     else:
         vol_pct = 0.50
 
@@ -132,7 +173,8 @@ def allocate_regime_sleeve_budgets(
     enable_sleeve_b: bool = True,
     enable_sleeve_c: bool = True,
 ) -> dict[str, Any]:
-    reg = str(regime_metrics.get("regime") or "TRANSITION").upper()
+    rm = regime_metrics if isinstance(regime_metrics, Mapping) else {}
+    reg = str(rm.get("regime") or "TRANSITION").upper()
     prior = dict(REGIME_PRIOR_BUDGETS.get(reg, REGIME_PRIOR_BUDGETS["TRANSITION"]))
     if not enable_sleeve_b:
         prior["sleeve_b_squeeze"] = 0.0
@@ -152,7 +194,12 @@ def allocate_regime_sleeve_budgets(
             and (enable_sleeve_c or c != "sleeve_c_neutral")
         ]
         if len(cols) >= 2:
-            sub = sleeve_returns_df[cols].dropna()
+            sub = (
+                sleeve_returns_df[cols]
+                .apply(pd.to_numeric, errors="coerce")
+                .replace([np.inf, -np.inf], np.nan)
+                .dropna()
+            )
             if len(sub) >= 20:
                 sigma, shrink_used = compute_ledoit_wolf_shrinkage_cov(sub, bars_per_year=365.0, ewma_halflife=60)
                 diag_v = np.maximum(np.diag(sigma), 1e-6)
@@ -167,7 +214,7 @@ def allocate_regime_sleeve_budgets(
                 for c, wv in zip(cols, raw_rp):
                     rp_weights[c] = float(wv)
 
-    alpha = max(0.0, min(1.0, float(prior_blend)))
+    alpha = max(0.0, min(1.0, _finite_float(prior_blend, 0.60)))
     blended = {
         k: alpha * prior[k] + (1.0 - alpha) * rp_weights.get(k, prior[k])
         for k in prior.keys()
@@ -178,9 +225,10 @@ def allocate_regime_sleeve_budgets(
         blended["sleeve_c_neutral"] = 0.0
     b_sum = sum(blended.values())
     final_b = {k: round(float(v / max(b_sum, 1e-12)), 4) for k, v in blended.items()}
+    vol_scalar_out = max(0.0, _finite_float(rm.get("vol_target_scalar", 1.0), 1.0))
     return {
         "regime": reg,
-        "vol_target_scalar": float(regime_metrics.get("vol_target_scalar", 1.0) or 1.0),
+        "vol_target_scalar": round(vol_scalar_out, 4),
         "shrinkage_alpha": shrink_used,
         "prior_budgets": {k: round(float(v), 4) for k, v in prior.items()},
         "risk_parity_budgets": {k: round(float(v), 4) for k, v in rp_weights.items()},
@@ -198,6 +246,16 @@ def net_cross_sleeve_target_weights(
     max_gross_leverage: float = 1.50,
     min_gross_floor: float = 0.0,
 ) -> dict[str, Any]:
+    if not isinstance(sleeve_symbol_weights, Mapping):
+        return {
+            "net_weights": {},
+            "gross_before_netting": 0.0,
+            "gross_after_netting": 0.0,
+            "netting_savings_pct": 0.0,
+            "net_exposure": 0.0,
+            "expected_port_vol": 0.0,
+        }
+    budgets_map = sleeve_budgets if isinstance(sleeve_budgets, Mapping) else {}
     all_syms: list[str] = sorted({
         str(sym)
         for s_map in sleeve_symbol_weights.values()
@@ -219,19 +277,28 @@ def net_cross_sleeve_target_weights(
     for s_name, s_map in sleeve_symbol_weights.items():
         if not isinstance(s_map, Mapping):
             continue
-        b = max(0.0, float(sleeve_budgets.get(s_name, 0.0) or 0.0))
+        b = max(0.0, _finite_float(budgets_map.get(s_name, 0.0), 0.0))
         if b <= 1e-12:
             continue
         for sym, w_raw in s_map.items():
+            if w_raw is None or isinstance(w_raw, bool):
+                continue
             try:
-                wf = float(w_raw or 0.0)
+                wf = float(w_raw)
             except (TypeError, ValueError):
                 continue
             if not math.isfinite(wf):
                 continue
             contrib = b * wf
+            if not math.isfinite(contrib):
+                continue
             gross_before += abs(contrib)
             net_map[str(sym)] += contrib
+
+    target_vol_f = max(0.0, _finite_float(target_portfolio_vol, 0.32))
+    bars_f = max(1.0, _finite_float(bars_per_year, 365.0))
+    max_gross_f = max(0.0, _finite_float(max_gross_leverage, 1.50))
+    min_floor_f = max(0.0, _finite_float(min_gross_floor, 0.0))
 
     w_vec = np.array([net_map[s] for s in all_syms], dtype=float)
     exp_vol = 0.0
@@ -239,23 +306,29 @@ def net_cross_sleeve_target_weights(
     if isinstance(returns_df, pd.DataFrame) and not returns_df.empty:
         common_cols = [s for s in all_syms if s in returns_df.columns]
         if len(common_cols) >= 1 and len(returns_df) >= 15:
-            sigma, _ = compute_ledoit_wolf_shrinkage_cov(returns_df[common_cols], bars_per_year=bars_per_year)
+            sigma, _ = compute_ledoit_wolf_shrinkage_cov(returns_df[common_cols], bars_per_year=bars_f)
             w_sub = np.array([net_map[s] for s in common_cols], dtype=float)
             p_var = float(w_sub @ sigma @ w_sub)
-            exp_vol = math.sqrt(max(p_var, 0.0))
-            if exp_vol > 1e-6 and target_portfolio_vol > 0.0:
-                scale = float(target_portfolio_vol) / exp_vol
+            exp_vol = math.sqrt(max(p_var, 0.0)) if math.isfinite(p_var) else 0.0
+            if exp_vol > 1e-6 and target_vol_f > 0.0:
+                cand_scale = target_vol_f / exp_vol
+                if math.isfinite(cand_scale):
+                    scale = cand_scale
 
     scaled_vec = w_vec * scale
     eff_port_vol = exp_vol * scale
     gross_scaled = float(np.sum(np.abs(scaled_vec)))
-    if gross_scaled > max_gross_leverage and gross_scaled > 1e-12:
-        cap_mult = float(max_gross_leverage) / gross_scaled
+    if max_gross_f <= 0.0:
+        scaled_vec = np.zeros_like(scaled_vec)
+        eff_port_vol = 0.0
+        gross_scaled = 0.0
+    elif gross_scaled > max_gross_f and gross_scaled > 1e-12:
+        cap_mult = max_gross_f / gross_scaled
         scaled_vec *= cap_mult
         eff_port_vol *= cap_mult
         gross_scaled = float(np.sum(np.abs(scaled_vec)))
-    elif min_gross_floor > 0.0 and 1e-6 < gross_scaled < min_gross_floor:
-        boost = min(float(max_gross_leverage), float(min_gross_floor)) / gross_scaled
+    elif min_floor_f > 0.0 and 1e-6 < gross_scaled < min_floor_f:
+        boost = min(max_gross_f, min_floor_f) / gross_scaled
         scaled_vec *= boost
         eff_port_vol *= boost
         gross_scaled = float(np.sum(np.abs(scaled_vec)))
