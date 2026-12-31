@@ -8,8 +8,34 @@ from typing import Callable
 from worldquant_brain.expr_kernel import split_last_semicolon_stmt as _ek_split_last_semicolon_stmt
 
 
+_VALID_GROUPS: tuple[str, ...] = ("subindustry", "industry", "sector", "country", "market")
+
+
 def _grp() -> str:
     return random.choice(["subindustry", "industry", "sector"])
+
+
+def _normalize_group(grp: str | None, default: str | None = None) -> str:
+    cand = str(grp or "").strip().lower()
+    if cand in _VALID_GROUPS:
+        return cand
+    if default is not None:
+        d_cand = str(default).strip().lower()
+        if d_cand in _VALID_GROUPS:
+            return d_cand
+    return _grp()
+
+
+def _apply_hump_if_valid(tail: str, apply_hump: float | None) -> str:
+    if apply_hump is None:
+        return tail
+    try:
+        hv = float(apply_hump)
+    except (TypeError, ValueError):
+        return tail
+    if math.isfinite(hv) and 0.0 < hv <= 0.0015:
+        return f"hump({tail}, hump={hv})"
+    return tail
 
 
 def _w_short() -> int:
@@ -38,45 +64,43 @@ def _wrap_hygiene(
     h: float | None = None,
     transform: str | None = None,
 ) -> str:
-    g = grp or _grp()
-    prefix, inner = _split_top_level_last_stmt(core)
+    g = _normalize_group(grp)
+    raw_core = str(core or "").strip()
+    prefix, inner = _split_top_level_last_stmt(raw_core)
+    inner = str(inner or "").strip() or "returns"
+    tr = str(transform or "").strip().upper() or None
     def _join(tail: str) -> str:
         return f"{prefix}; {tail}" if prefix else tail
     apply_hump = h
-    if transform == "TS_REGRESSION_RESID" and "ts_regression" not in inner:
+    if tr == "TS_REGRESSION_RESID" and "ts_regression" not in inner:
         inner = f"ts_regression(rank({inner}), returns, {_w_med()}, rettype=0)"
-    elif transform == "REGRESSION_NEUT_CAP" and "ts_regression" not in inner:
+    elif tr == "REGRESSION_NEUT_CAP" and "ts_regression" not in inner:
         inner = f"ts_regression(rank({inner}), log(cap + 1.0), {_w_med()}, lag=0, rettype=0)"
-    elif transform == "REGRESSION_NEUT_VOL" and "ts_regression" not in inner:
+    elif tr == "REGRESSION_NEUT_VOL" and "ts_regression" not in inner:
         inner = f"ts_regression(rank({inner}), ts_std_dev(returns, 20), {_w_med()}, lag=0, rettype=0)"
-    elif transform == "TRADE_WHEN_VOL_EVENT" and "trade_when" not in inner:
+    elif tr == "TRADE_WHEN_VOL_EVENT" and "trade_when" not in inner:
         base_sig = f"group_neutralize(rank({inner}), {g})"
-        return _join(f"trade_when(volume > ts_mean(volume, 20), {base_sig}, -1)")
-    elif transform == "ZSCORE_RANK" and "ts_zscore" not in inner:
+        tw = f"trade_when(volume > ts_mean(volume, 20), {base_sig}, -1)"
+        return _join(_apply_hump_if_valid(tw, apply_hump))
+    elif tr == "ZSCORE_RANK" and "ts_zscore" not in inner:
         inner = f"ts_zscore({inner}, {_w_med()})"
-    elif transform == "SUB_UNIVERSE_LIQ_BOOST":
+    elif tr == "SUB_UNIVERSE_LIQ_BOOST":
         inner = f"(0.5 + 0.5 * rank(ts_mean(volume * close, 21))) * rank({inner})"
-    elif transform == "NONLINEAR_SIGNED_POWER" and "signed_power" not in inner:
+    elif tr == "NONLINEAR_SIGNED_POWER" and "signed_power" not in inner:
         inner = f"signed_power(ts_zscore({inner}, {_w_short()}), 0.75)"
-    elif transform == "WINSORIZE_HUMP":
+    elif tr == "WINSORIZE_HUMP":
         if "winsorize" not in inner and not inner.lstrip().lower().startswith("rank("):
             inner = f"winsorize({inner}, std=4)"
         if apply_hump is None:
             apply_hump = 0.001
-    elif transform == "WINSORIZE_BEFORE_RANK" and "winsorize" not in inner and not inner.lstrip().lower().startswith("rank("):
+    elif tr == "WINSORIZE_BEFORE_RANK" and "winsorize" not in inner and not inner.lstrip().lower().startswith("rank("):
         inner = f"winsorize({inner}, std=4)"
-    elif transform == "LIQUIDITY_TIERED_DECAY" and "ts_decay_linear" not in inner:
+    elif tr == "LIQUIDITY_TIERED_DECAY" and "ts_decay_linear" not in inner:
         _b = f"group_neutralize(rank({inner}), {g})"
-        return _join(f"ts_decay_linear({_b}, 5) * rank(volume * close) + ts_decay_linear({_b}, 10) * (1 - rank(volume * close))")
+        dec = f"ts_decay_linear({_b}, 5) * rank(volume * close) + ts_decay_linear({_b}, 10) * (1 - rank(volume * close))"
+        return _join(_apply_hump_if_valid(dec, apply_hump))
     base = f"group_neutralize(rank({inner}), {g})"
-    if apply_hump is not None:
-        try:
-            hv = float(apply_hump)
-        except (TypeError, ValueError):
-            hv = 0.0
-        if math.isfinite(hv) and 0.0 < hv <= 0.0015:
-            return _join(f"hump({base}, hump={hv})")
-    return _join(base)
+    return _join(_apply_hump_if_valid(base, apply_hump))
 
 
 _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
@@ -195,7 +219,7 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
         ),
         lambda grp=None, transform=None: (
             "Opt_IV_Gated",
-            f"trade_when(ts_mean(parkinson_volatility_60, {_w_med()}) > 0.1, {_wrap_hygiene(f'-1 * ts_zscore(implied_volatility_mean_skew_180, {_w_med()})', grp=grp, transform=transform)}, -1)",
+            f"trade_when(ts_mean(parkinson_volatility_60, {_w_med()}) > 0.1, {_wrap_hygiene(f'-1 * ts_zscore(implied_volatility_mean_skew_180, {_w_med()})', grp=grp, transform=(None if str(transform or '').strip().upper() == 'TRADE_WHEN_VOL_EVENT' else transform))}, -1)",
         ),
         lambda grp=None, transform=None: (
             "Opt_IV_Ir",
@@ -365,11 +389,11 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
     "INTRADAY_OVERNIGHT_DECOMP": [
         lambda grp=None, transform=None: (
             "V154_IntradayVsOvernight_Decomp",
-            f"group_rank(ts_mean(close / open - 1, 20) - ts_mean(open / ts_delay(close, 1) - 1, 20), {grp or 'country'})",
+            f"group_rank(ts_mean(close / (open + 0.0001) - 1, 20) - ts_mean(open / (ts_delay(close, 1) + 0.0001) - 1, 20), {_normalize_group(grp, 'country')})",
         ),
         lambda grp=None, transform=None: (
             "V154_OvernightGapReversal",
-            f"group_rank(ts_sum(open / ts_delay(close, 1) - close / open, 15), {grp or 'industry'})",
+            f"group_rank(ts_sum(open / (ts_delay(close, 1) + 0.0001) - close / (open + 0.0001), 15), {_normalize_group(grp, 'industry')})",
         ),
     ],
     "OPTIONS_IV_SKEW_VRP_PEAD": [
@@ -437,11 +461,11 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
     "CRYPTO_PV1_NON_US_PYRAMID": [
         lambda grp=None, transform=None: (
             "P91_GK_Range_Vol_Stability_PV1",
-            f"group_neutralize(-rank(ts_std_dev(log(high / low), 20)), {grp or 'subindustry'})",
+            f"group_neutralize(-rank(ts_std_dev(log((high + 0.0001) / (low + 0.0001)), 20)), {_normalize_group(grp, 'subindustry')})",
         ),
         lambda grp=None, transform=None: (
             "P91_Intraday_Buying_Pressure_PV1",
-            f"group_neutralize(rank(((close - low) - (high - close)) / (high - low + 0.001) * (volume / adv20)), {grp or 'subindustry'})",
+            f"group_neutralize(rank(((close - low) - (high - close)) / (high - low + 0.001) * (volume / (adv20 + 0.0001))), {_normalize_group(grp, 'subindustry')})",
         ),
     ],
 }
@@ -468,17 +492,21 @@ def generate_diverse_domain_candidate(
     """Generate a structurally diverse FASTEXPR candidate across 40+ sub-families."""
     from worldquant_brain.multi_sim_client import is_consultant_mode
 
-    if str(region or "").strip().upper() == "ALL" and domain is None:
+    dom_req = str(domain).strip().upper() if domain is not None else None
+    if str(region or "").strip().upper() == "ALL" and not dom_req:
         dom = "REGION_AGNOSTIC_PV"
-    elif domain in _TEMPLATE_FAMILIES:
-        dom = domain
+    elif dom_req and dom_req in _TEMPLATE_FAMILIES:
+        dom = dom_req
     else:
         domains = list(_TEMPLATE_FAMILIES.keys())
         if not is_consultant_mode():
             domains = [d for d in domains if d not in _CONSULTANT_ONLY_FAMILIES]
+        if not domains:
+            domains = list(_TEMPLATE_FAMILIES.keys())
         dom = random.choice(domains)
     builder = random.choice(_TEMPLATE_FAMILIES[dom])
-    grp = neutralization.lower() if (neutralization and neutralization.lower() in ("subindustry", "industry", "sector")) else None
+    neut_norm = str(neutralization or "").strip().lower()
+    grp = neut_norm if neut_norm in ("subindustry", "industry", "sector", "country") else None
     name, expr = builder(grp=grp, transform=transform)
     out = {"name": f"Exp_{name}_{random.randint(100, 999)}", "expression": expr, "domain": dom}
     if dom == "REGION_AGNOSTIC_PV":
@@ -491,7 +519,7 @@ def list_template_family_count() -> int:
 
 
 _TEMPLATE_FAMILIES["POWER_POOL_CLEAN_P99"] = [
-    lambda grp=None, transform=None: ("p99_pp_clean_vwap_z60", "group_rank(ts_zscore(vwap / close, 60), subindustry)"),
+    lambda grp=None, transform=None: ("p99_pp_clean_vwap_z60", "group_rank(ts_zscore(vwap / (close + 0.0001), 60), subindustry)"),
     lambda grp=None, transform=None: ("p99_pp_clean_tvr_decay15", "ts_target_tvr_decay(group_neutralize(rank(-returns), industry), lambda_min=0, lambda_max=1, target_tvr=0.15)"),
     lambda grp=None, transform=None: ("p99_pp_clean_delta_std", "group_rank(ts_delta(close, 20) / (ts_std_dev(close, 60) + 0.001), subindustry)"),
 ]
@@ -499,7 +527,7 @@ _TEMPLATE_FAMILIES["POWER_POOL_CLEAN_P99"] = [
 _TEMPLATE_FAMILIES["GOLD_UNUSED_OPS_P99"] = [
     lambda grp=None, transform=None: ("p99_gold_vector_neut", "group_neutralize(vector_neut(rank(ts_delta(close, 5)), rank(volume)), subindustry)"),
     lambda grp=None, transform=None: ("p99_gold_regression_proj", "group_rank(regression_proj(rank(returns), rank(ts_std_dev(returns, 60))), industry)"),
-    lambda grp=None, transform=None: ("p99_gold_ts_entropy", "group_rank(-ts_entropy(returns, 20) * ts_rank(close / vwap, 63), industry)"),
+    lambda grp=None, transform=None: ("p99_gold_ts_entropy", "group_rank(-ts_entropy(returns, 20) * ts_rank(close / (vwap + 0.0001), 63), industry)"),
     lambda grp=None, transform=None: ("p99_gold_arg_max_min", "group_rank(ts_arg_max(high, 60) - ts_arg_min(low, 60), subindustry)"),
     lambda grp=None, transform=None: ("p99_gold_ts_cov", "group_rank(ts_covariance(returns, log(volume + 1), 60), subindustry)"),
 ]

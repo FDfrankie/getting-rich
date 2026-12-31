@@ -599,39 +599,73 @@ def _p122_strip_balanced_call(expr: str, outer_name: str) -> str:
     """Recursively collapse rank(quantile(X)) / rank(rank(X)) / rank(zscore(X)) -> rank(X)."""
     import re
     s = expr
+    pattern = re.compile(rf"\b{outer_name}\s*\(\s*(rank|quantile|zscore)\s*\(", re.IGNORECASE)
     changed = True
     while changed:
         changed = False
-        pattern = re.compile(rf"\b{outer_name}\s*\(\s*(rank|quantile|zscore)\s*\(", re.IGNORECASE)
-        m = pattern.search(s)
-        if not m:
-            break
-        inner_start = m.end() - 1
-        depth = 0
-        inner_end = -1
-        for idx in range(inner_start, len(s)):
-            if s[idx] == "(":
-                depth += 1
-            elif s[idx] == ")":
-                depth -= 1
-                if depth == 0:
-                    inner_end = idx
-                    break
-        if inner_end > inner_start:
-            inner_arg = s[inner_start + 1 : inner_end]
-            c_depth = 0
-            has_comma = False
-            for ch in inner_arg:
-                if ch == "(":
-                    c_depth += 1
+        search_pos = 0
+        while search_pos < len(s):
+            m = pattern.search(s, search_pos)
+            if not m:
+                break
+            inner_start = m.end() - 1
+            depth = 0
+            inner_end = -1
+            in_quote = ""
+            escaped = False
+            for idx in range(inner_start, len(s)):
+                ch = s[idx]
+                if in_quote:
+                    if escaped:
+                        escaped = False
+                    elif ch == "\\":
+                        escaped = True
+                    elif ch == in_quote:
+                        in_quote = ""
+                    continue
+                if ch in ("'" , '"'):
+                    in_quote = ch
+                elif ch == "(":
+                    depth += 1
                 elif ch == ")":
-                    c_depth -= 1
-                elif ch == "," and c_depth == 0:
-                    has_comma = True
-                    break
-            if not has_comma:
-                s = s[: m.start()] + f"{outer_name}({inner_arg}" + s[inner_end + 1 :]
-                changed = True
+                    depth -= 1
+                    if depth == 0:
+                        inner_end = idx
+                        break
+            if inner_end > inner_start:
+                after_idx = inner_end + 1
+                while after_idx < len(s) and s[after_idx].isspace():
+                    after_idx += 1
+                is_sole_arg = after_idx < len(s) and s[after_idx] == ')'
+                if is_sole_arg:
+                    inner_arg = s[inner_start + 1 : inner_end]
+                    c_depth = 0
+                    c_quote = ""
+                    c_esc = False
+                    has_comma = False
+                    for ch in inner_arg:
+                        if c_quote:
+                            if c_esc:
+                                c_esc = False
+                            elif ch == "\\":
+                                c_esc = True
+                            elif ch == c_quote:
+                                c_quote = ""
+                            continue
+                        if ch in ("'" , '"'):
+                            c_quote = ch
+                        elif ch == "(":
+                            c_depth += 1
+                        elif ch == ")":
+                            c_depth -= 1
+                        elif ch == "," and c_depth == 0:
+                            has_comma = True
+                            break
+                    if not has_comma:
+                        s = s[: m.start()] + f"{outer_name}({inner_arg}" + s[inner_end + 1 :]
+                        changed = True
+                        break
+            search_pos = m.start() + 1
     return s
 
 
@@ -659,7 +693,7 @@ def dedup_candidates_by_equivalence(items: list[dict]) -> list[dict]:
     seen: set[str] = set()
     kept: list[dict] = []
     for item in items:
-        expr = str((item or {}).get("expression") or "")
+        expr = str(item.get("expression") or "") if isinstance(item, Mapping) else ""
         key = canonical_equivalence_key(expr) if expr else ""
         if key and key in seen:
             continue

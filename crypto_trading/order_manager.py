@@ -1,6 +1,7 @@
 from decimal import Decimal
 import logging
 import hashlib
+import math
 from contextlib import closing
 import sqlite3
 import time
@@ -157,6 +158,14 @@ class OrderManager:
             conn = self._connect()
             cur = conn.cursor()
             try:
+                safe_arrival_mid = None
+                if arrival_mid is not None and not isinstance(arrival_mid, bool):
+                    try:
+                        _am_f = float(arrival_mid)
+                        if math.isfinite(_am_f) and _am_f > 0.0:
+                            safe_arrival_mid = _am_f
+                    except (TypeError, ValueError, OverflowError):
+                        safe_arrival_mid = None
                 cur.execute(
                     """
                     INSERT INTO idempotent_orders
@@ -171,7 +180,7 @@ class OrderManager:
                         order_type.upper(),
                         amount,
                         price or 0.0,
-                        float(arrival_mid) if (arrival_mid is not None and float(arrival_mid) > 0.0) else None,
+                        safe_arrival_mid,
                         OrderState.SUBMITTING.value,
                         now,
                         now,
@@ -302,12 +311,11 @@ class OrderManager:
         4. 成功更新為 ACKNOWLEDGED / FILLED
         5. 逾時或異常轉入 UNKNOWN 並先查詢遠端狀態，嚴禁重送
         """
-        if str(time_in_force or "").strip().upper() == "IOC":
+        if str(time_in_force or "").strip().upper() in ("IOC", "FOK") or str(order_type or "").strip().upper() == "MARKET":
             post_only = False
-        import math
         try:
-            amt_f = float(amount)
-        except (TypeError, ValueError):
+            amt_f = float("nan") if isinstance(amount, bool) else float(amount)
+        except (TypeError, ValueError, OverflowError):
             amt_f = float("nan")
         if not math.isfinite(amt_f) or amt_f <= 0.0:
             err_msg = f"INVALID_ORDER_QUANTITY: amount={amount} must be strictly positive (prevents -4003)"
@@ -320,8 +328,8 @@ class OrderManager:
             }
         if price is not None:
             try:
-                prc_f = float(price)
-            except (TypeError, ValueError):
+                prc_f = float("nan") if isinstance(price, bool) else float(price)
+            except (TypeError, ValueError, OverflowError):
                 prc_f = float("nan")
             if not math.isfinite(prc_f) or prc_f < 0.0:
                 err_msg = f"INVALID_ORDER_PRICE: price={price} must be finite and non-negative"
@@ -410,7 +418,7 @@ class OrderManager:
                     }
                 new_state = (
                     OrderState.FILLED
-                    if (_st_raw in ("closed", "filled") or order_type.upper() == "MARKET")
+                    if (_st_raw in ("closed", "filled", "part_filled_canceled", "partially_canceled") or order_type.upper() == "MARKET")
                     else OrderState.ACKNOWLEDGED
                 )
                 self.update_order_state(cid, new_state, exchange_order_id=ex_oid)
@@ -493,7 +501,11 @@ class OrderManager:
                             states,
                         ).fetchall()
                     now_utc = datetime.now(timezone.utc)
-                    stale_sec = max(0.0, float(stale_ack_seconds))
+                    try:
+                        _raw_stale = float("nan") if isinstance(stale_ack_seconds, bool) else float(stale_ack_seconds)
+                    except (TypeError, ValueError, OverflowError):
+                        _raw_stale = 300.0
+                    stale_sec = max(0.0, _raw_stale) if math.isfinite(_raw_stale) else 300.0
                     submitting_stale_sec = min(30.0, stale_sec)
                     for st, upd_at, crt_at in rows:
                         if st == OrderState.UNKNOWN.value:
@@ -576,7 +588,11 @@ class OrderManager:
             return summary
 
         now_utc = datetime.now(timezone.utc)
-        stale_sec = max(0.0, float(stale_ack_seconds))
+        try:
+            _raw_stale = float("nan") if isinstance(stale_ack_seconds, bool) else float(stale_ack_seconds)
+        except (TypeError, ValueError, OverflowError):
+            _raw_stale = 300.0
+        stale_sec = max(0.0, _raw_stale) if math.isfinite(_raw_stale) else 300.0
         for cid, eid, sym, st, err_msg, upd_at, crt_at in candidates:
             cid_s = str(cid or "")
             eid_s = str(eid or "")
@@ -623,7 +639,7 @@ class OrderManager:
                     if rst in ("open", "partially_filled", "part_filled", "new"):
                         summary["still_open"] += 1
                         continue
-                    if rst in ("closed", "filled"):
+                    if rst in ("closed", "filled", "part_filled_canceled", "partially_canceled"):
                         new_state = OrderState.FILLED
                         note = f"RECONCILED_REMOTE_{rst.upper()}"
                     elif rst in ("rejected", "failed"):

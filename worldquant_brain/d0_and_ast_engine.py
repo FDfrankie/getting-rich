@@ -321,18 +321,39 @@ def _classify_d0_theme(expr: str) -> str:
     return "other"
 
 
+def _d0_safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return float(default)
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else float(default)
+    except (TypeError, ValueError, OverflowError):
+        return float(default)
+
+
+def _d0_safe_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return int(default)
+    try:
+        f = float(val)
+        return int(f) if math.isfinite(f) else int(default)
+    except (TypeError, ValueError, OverflowError):
+        return int(default)
+
+
 def validate_usa_d0_expression(expr: str, settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     cfg = settings if isinstance(settings, dict) else {}
     region = str(cfg.get("region") or "").upper()
     delay = cfg.get("delay")
-    decay = int(cfg.get("decay") if cfg.get("decay") is not None else 0)
-    trunc = float(cfg.get("truncation") if cfg.get("truncation") is not None else 0.05)
+    decay = _d0_safe_int(cfg.get("decay"), 0)
+    _raw_trunc = cfg.get("truncation")
+    trunc = 0.05 if _raw_trunc is None else _d0_safe_float(_raw_trunc, float("nan"))
     neut = str(cfg.get("neutralization") or "").upper()
 
     issues: List[str] = []
     if region != "USA":
         issues.append(f"region_must_be_USA:{region or 'MISSING'}")
-    if delay != 0:
+    if isinstance(delay, bool) or delay != 0:
         issues.append(f"delay_must_be_0:{delay}")
     ops, fields = _extract_ops_and_fields(expr)
     field_set = set(fields)
@@ -345,8 +366,8 @@ def validate_usa_d0_expression(expr: str, settings: Optional[Dict[str, Any]] = N
         issues.append("missing_normalization_or_bounding_op")
     if decay < 2 and not (set(ops) & _SMOOTH_OPS):
         issues.append("requires_decay_ge_2_or_smoothing_op")
-    if trunc > 0.05 + 1e-9:
-        issues.append(f"truncation_above_0.05:{trunc}")
+    if not math.isfinite(trunc) or trunc <= 0.0 or trunc > 0.05 + 1e-9:
+        issues.append(f"truncation_above_0.05:{_raw_trunc}")
     if neut not in _USA_D0_ALLOWED_NEUT:
         issues.append(f"neutralization_not_allowed:{neut or 'MISSING'}")
     if any(bad in ops for bad in ("tail", "pasteurize", "regression_neut")):
@@ -944,18 +965,19 @@ class SQLiteEVPriorityQueue:
                 continue
             cfg = item.get("settings") if isinstance(item.get("settings"), dict) else {}
             region = str(item.get("region") or cfg.get("region") or "UNK").upper()
-            delay = int(item.get("delay") if item.get("delay") is not None else (cfg.get("delay") if cfg.get("delay") is not None else 1))
+            delay = _d0_safe_int(item.get("delay") if item.get("delay") is not None else cfg.get("delay"), 1)
             qid = str(item.get("queue_id") or item.get("id") or "")
             if not qid:
                 digest = hashlib.sha1(f"{region}|{delay}|{expr}".encode("utf-8")).hexdigest()[:20]
                 qid = f"evq_{digest}"
-            pass_prob = float(item.get("pass_prob") if item.get("pass_prob") is not None else 0.15)
-            corr_risk = float(item.get("corr_risk_prob") if item.get("corr_risk_prob") is not None else 0.30)
-            est_sec = max(1.0, float(item.get("estimated_sec") if item.get("estimated_sec") is not None else 12.0))
-            if item.get("ev_per_sec") is not None:
-                ev_per_sec = float(item["ev_per_sec"])
+            pass_prob = max(0.0, min(1.0, _d0_safe_float(item.get("pass_prob"), 0.15)))
+            corr_risk = max(0.0, min(1.0, _d0_safe_float(item.get("corr_risk_prob"), 0.30)))
+            est_sec = max(1.0, _d0_safe_float(item.get("estimated_sec"), 12.0))
+            _raw_evps = item.get("ev_per_sec")
+            if _raw_evps is not None:
+                ev_per_sec = max(0.0, _d0_safe_float(_raw_evps, (pass_prob * max(0.05, 1.0 - corr_risk)) / est_sec))
             else:
-                ev_score = float(item.get("ev_score") if item.get("ev_score") is not None else (pass_prob * max(0.05, 1.0 - corr_risk)))
+                ev_score = max(0.0, _d0_safe_float(item.get("ev_score"), pass_prob * max(0.05, 1.0 - corr_risk)))
                 try:
                     from worldquant_brain.catalog_value_prior import (
                         compute_catalog_value_multiplier as _cvm_evq,
@@ -982,8 +1004,8 @@ class SQLiteEVPriorityQueue:
                 str(cfg.get("universe") or item.get("universe") or ""),
                 str(item.get("dataset_id") or ""),
                 str(cfg.get("neutralization") or item.get("neutralization") or ""),
-                int(cfg.get("decay") if cfg.get("decay") is not None else (item.get("decay") or 0)),
-                float(cfg.get("truncation") if cfg.get("truncation") is not None else (item.get("truncation") or 0.05)),
+                _d0_safe_int(cfg.get("decay") if cfg.get("decay") is not None else item.get("decay"), 0),
+                _d0_safe_float(cfg.get("truncation") if cfg.get("truncation") is not None else item.get("truncation"), 0.05),
                 ev_per_sec,
                 pass_prob,
                 corr_risk,

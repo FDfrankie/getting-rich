@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -59,6 +60,16 @@ def _extract_fields(expr: str) -> frozenset[str]:
     )
 
 
+def _safe_finite_float(raw_val: Any, default: float = 0.0) -> float:
+    if raw_val is None or isinstance(raw_val, bool):
+        return float(default)
+    try:
+        val = float(raw_val)
+    except (TypeError, ValueError):
+        return float(default)
+    return val if math.isfinite(val) else float(default)
+
+
 def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
     if not a or not b:
         return 0.0
@@ -69,9 +80,9 @@ def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
 
 class CrowdedFactorBank:
     def __init__(self, vault_path: str | Path | None = None, *, crowding_threshold: float = 0.65) -> None:
-        self.crowding_threshold = float(crowding_threshold)
-        self._factors: list[tuple[str, str, frozenset[str], str]] = [
-            (name, fexpr, flds, "ALL") for name, fexpr, flds in _CANONICAL_CROWDED_FACTORS
+        self.crowding_threshold = min(1.0, max(0.0, _safe_finite_float(crowding_threshold, 0.65)))
+        self._factors: list[tuple[str, str, frozenset[str], str, frozenset[str]]] = [
+            (name, fexpr, flds, "ALL", _extract_fields(fexpr)) for name, fexpr, flds in _CANONICAL_CROWDED_FACTORS
         ]
         if vault_path is not None:
             vp = Path(vault_path)
@@ -97,7 +108,7 @@ class CrowdedFactorBank:
                 aid = str(item.get("alpha_id") or f"{bucket}_{len(self._factors)}")
                 flds = _extract_fields(expr)
                 if flds:
-                    self._factors.append((f"vault:{bucket}:{aid}", expr, flds, reg))
+                    self._factors.append((f"vault:{bucket}:{aid}", expr, flds, reg, flds))
 
     def evaluate_crowding(
         self,
@@ -110,11 +121,10 @@ class CrowdedFactorBank:
         best_score = 0.0
         best_name = ""
         best_expr = ""
-        for name, fexpr, ref_flds, freg in self._factors:
+        for name, fexpr, ref_flds, freg, ref_expr_flds in self._factors:
             if freg != "ALL" and freg != reg_u:
                 continue
             jac = _jaccard(flds, ref_flds)
-            ref_expr_flds = _extract_fields(fexpr)
             if flds and flds == ref_expr_flds:
                 sim = 1.0
             elif flds and flds.issubset(ref_flds):
@@ -127,11 +137,11 @@ class CrowdedFactorBank:
                 best_expr = fexpr
         if isinstance(panel_corr_map, Mapping):
             for fname, corr_val in panel_corr_map.items():
-                ac = abs(float(corr_val or 0.0))
+                ac = abs(_safe_finite_float(corr_val, 0.0))
                 if ac > best_score:
                     best_score = ac
                     best_name = str(fname)
-                    best_expr = next((fe for nm, fe, _, _ in self._factors if nm == fname), "ts_delta(close, 5)")
+                    best_expr = next((fe for nm, fe, _, _, _ in self._factors if nm == fname), "ts_delta(close, 5)")
         is_crowded = best_score >= self.crowding_threshold
         return {
             "is_crowded": bool(is_crowded),

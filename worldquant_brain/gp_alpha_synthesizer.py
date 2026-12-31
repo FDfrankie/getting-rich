@@ -71,16 +71,21 @@ def apply_survey_regional_guardrails(region: str, settings: Mapping[str, Any]) -
     out = dict(settings or {})
     if reg_u in _APAC_MAX_TRADE_REGIONS:
         out["maxTrade"] = "ON"
+    _raw_trunc = out.get("truncation", 0.08)
     try:
-        cur_trunc = float(out.get("truncation", 0.08))
-    except (TypeError, ValueError):
+        cur_trunc = float("nan") if isinstance(_raw_trunc, bool) else float(_raw_trunc)
+    except (TypeError, ValueError, OverflowError):
         cur_trunc = 0.08
     if not math.isfinite(cur_trunc) or cur_trunc > 0.05 or cur_trunc <= 0.0:
         out["truncation"] = 0.05
+    _raw_decay = out.get("decay", 4)
     try:
-        _raw_decay = out.get("decay", 4)
-        cur_decay = int(_raw_decay) if _raw_decay is not None and not isinstance(_raw_decay, bool) else 4
-    except (TypeError, ValueError):
+        if _raw_decay is None or isinstance(_raw_decay, bool):
+            cur_decay = 4
+        else:
+            _decay_f = float(_raw_decay)
+            cur_decay = int(_decay_f) if math.isfinite(_decay_f) else 4
+    except (TypeError, ValueError, OverflowError):
         cur_decay = 4
     if cur_decay < 0:
         cur_decay = 0
@@ -107,9 +112,10 @@ def load_survey_kb_seeds(
         parsed: list[tuple[str, set[str], int]] = []
         if seeds_path.exists():
             try:
-                raw = json.loads(seeds_path.read_text(encoding="utf-8"))
-                for item in raw.get("seeds", []):
-                    if not item.get("power_pool_op_ok"):
+                raw = json.loads(seeds_path.read_text(encoding="utf-8-sig"))
+                seeds_list = raw.get("seeds", []) if isinstance(raw, dict) else []
+                for item in (seeds_list if isinstance(seeds_list, list) else []):
+                    if not isinstance(item, dict) or not item.get("power_pool_op_ok"):
                         continue
                     expr = str(item.get("expression", "")).strip()
                     if not expr or len(expr) > 260:
@@ -169,11 +175,13 @@ def record_gp_elite(
     expr_clean = str(expression or "").strip()
     if conn is None or not expr_clean:
         return False
+    if isinstance(sharpe, bool) or isinstance(fitness, bool) or isinstance(prod_corr, bool):
+        return False
     try:
         sharpe_f = float(sharpe)
         fitness_f = float(fitness)
         pc_f = None if prod_corr is None else float(prod_corr)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     if not math.isfinite(sharpe_f) or not math.isfinite(fitness_f) or sharpe_f < 1.35:
         return False

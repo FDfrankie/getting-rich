@@ -33,7 +33,7 @@ def _resolve_default_timeframe() -> str:
         try:
             data = json.loads(rep.read_text(encoding="utf-8"))
             tf = str(data.get("recommended_timeframe", "")).strip()
-            if tf in {"1m", "3m", "5m", "15m", "1h", "1d"}:
+            if tf in {"1m", "3m", "5m", "15m", "1h", "4h", "1d"}:
                 return tf
         except Exception as exc:
             _logger.warning("Failed reading mtf_conditional_prob_benchmark.json: %s", exc)
@@ -47,15 +47,25 @@ def should_skip_rebalance_no_trade_band(
     is_reduce_only: bool = False,
     is_exit: bool = False,
 ) -> bool:
-    """Whalley-Wilmott No-Trade Band: skip minor (<20%) same-side rebalance churn without blocking exits/SL."""
+    """Whalley-Wilmott No-Trade Band: skip minor (<20%) same-side rebalance churn without blocking exits/SL or reversals."""
     if is_reduce_only or is_exit:
         return False
-    cur = abs(float(current_qty))
-    tgt = abs(float(target_qty))
+    try:
+        raw_cur = float(current_qty)
+        raw_tgt = float(target_qty)
+        band = float(band_pct)
+    except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(raw_cur) and math.isfinite(raw_tgt) and math.isfinite(band)):
+        return False
+    if (raw_cur * raw_tgt) <= 0.0:
+        return False
+    cur = abs(raw_cur)
+    tgt = abs(raw_tgt)
     if cur <= 1e-12 or tgt <= 1e-12:
         return False
     rel_delta = abs(tgt - cur) / max(cur, 1e-9)
-    return rel_delta < max(0.0, float(band_pct))
+    return rel_delta < max(0.0, band)
 
 def _resolve_profile_for_symbol(symbol: str, default_profile: str = "cta_trend_4h") -> tuple[str, str | None]:
     """Resolve per-symbol (strategy_profile, timeframe_override) from CRYPTO_SYMBOL_PROFILES or fallback."""
@@ -394,7 +404,7 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         self._exec_quality_stats[key] = int(self._exec_quality_stats.get(key, 0)) + 1
         if (not is_maker) and is_ioc:
             self._exec_quality_stats["ioc_fills"] = int(self._exec_quality_stats.get("ioc_fills", 0)) + 1
-        if arrival_mid > 0.0 and fill_price > 0.0:
+        if math.isfinite(arrival_mid) and math.isfinite(fill_price) and arrival_mid > 0.0 and fill_price > 0.0:
             sign = 1.0 if str(side or "").upper() == "BUY" else -1.0
             is_bps = sign * (fill_price - arrival_mid) / arrival_mid * 10000.0
             if math.isfinite(is_bps):

@@ -544,7 +544,9 @@ _POWER_POOL_EXCLUDED_GROUPS: frozenset[str] = frozenset({
 })
 _POWER_POOL_KWARGS: frozenset[str] = frozenset({
     "std", "hump", "driver", "range", "lag", "rettype", "k", "ignore", "dense", "true", "false", "nan",
+    "lambda_min", "lambda_max", "target_tvr", "constant", "filter", "limit", "threshold", "weight", "rate", "sigma",
 })
+_ASSIGN_LHS_RE = re.compile(r"(?:^|;)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)")
 
 
 def check_power_pool_eligibility(expression: str) -> dict[str, Any]:
@@ -553,10 +555,12 @@ def check_power_pool_eligibility(expression: str) -> dict[str, Any]:
     calls = [c.lower() for c in _FASTEXPR_CALL_RE.findall(expr)]
     counted_ops = [c for c in calls if c not in {"ts_backfill", "group_backfill"}]
     op_set = set(calls)
+    local_vars = {v.lower() for v in _ASSIGN_LHS_RE.findall(expr)}
     all_idents = re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", expr)
     unique_fields = sorted({
         tok for tok in all_idents
         if tok.lower() not in op_set
+        and tok.lower() not in local_vars
         and tok.lower() not in _POWER_POOL_EXCLUDED_GROUPS
         and tok.lower() not in _POWER_POOL_KWARGS
     })
@@ -569,14 +573,21 @@ def check_power_pool_eligibility(expression: str) -> dict[str, Any]:
 
 
 _UNIVERSE_FLAG_BACKFILL_RE = re.compile(r"ts_backfill\(\s*(top\d+|topsp500)\s*,\s*[^()]*\)", re.IGNORECASE)
-_SCI_EPS_RE = re.compile(r"\b1e-(\d+)\b", re.IGNORECASE)
+_SCI_EPS_RE = re.compile(r"(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?)[eE]([+-]?\d+)(?![A-Za-z0-9_])")
 
 
 def _sci_to_decimal(m: re.Match[str]) -> str:
-    exp = int(m.group(1))
-    if exp <= 0 or exp > 12:
+    try:
+        exp = int(m.group(2))
+        if abs(exp) > 12:
+            return m.group(0)
+        val = float(m.group(0))
+        if not math.isfinite(val):
+            return m.group(0)
+        s = f"{val:.12f}".rstrip("0").rstrip(".")
+        return s or "0"
+    except (TypeError, ValueError):
         return m.group(0)
-    return "0." + ("0" * (exp - 1)) + "1"
 
 
 def strip_universe_flag_backfill(expression: str) -> str:
@@ -659,7 +670,8 @@ def _request_with_retry(
 ) -> Any:
     timeout = float(getattr(client, "timeout", 30.0) or 30.0)
     resp = None
-    _sleep_cap = max(1.0, float(max_sleep_sec))
+    _raw_cap = _safe_finite_float(max_sleep_sec)
+    _sleep_cap = max(1.0, _raw_cap if _raw_cap is not None else 60.0)
     try:
         import requests as _req_mod
         _net_excs: tuple[type[BaseException], ...] = (OSError, TimeoutError, _req_mod.RequestException)
@@ -693,10 +705,8 @@ def _request_with_retry(
         if code == 429:
             resp_text = str(getattr(resp, "text", "") or "")
             raw_ra = resp.headers.get("Retry-After")
-            try:
-                retry_after = float(raw_ra) if raw_ra else (3.0 * (2**attempt))
-            except (TypeError, ValueError):
-                retry_after = 3.0 * (2**attempt)
+            parsed_ra = _safe_finite_float(raw_ra)
+            retry_after = parsed_ra if (parsed_ra is not None and parsed_ra > 0.0) else (3.0 * (2**attempt))
             _is_sim_post = str(method or "").upper() == "POST" and str(url or "").rstrip("/").endswith("/simulations")
             if _is_sim_post:
                 _SIM_TOKEN_BUCKET.record_429(retry_after)
@@ -733,7 +743,7 @@ def fetch_available_datasets(
     """
     if getattr(client, "offline_mode", True):
         return []
-    if not getattr(client, "is_authenticated", False) and not client.authenticate():
+    if not _ensure_authenticated(client):
         return []
 
     base_url = getattr(client, "BASE_URL", "https://api.worldquantbrain.com")

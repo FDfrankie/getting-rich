@@ -1387,6 +1387,20 @@ def _run_headless_crypto_loop(
     _starting_snap["symbols"] = list(syms)
     _starting_snap["updated_at"] = _starting_snap["updated_at_utc"]
     _write_hb_local_first(_starting_snap, tag="status=STARTING")
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        _preimp_t0 = time.monotonic()
+        try:
+            import crypto_trading.leg3_shadow_observer as _pre_l3
+            import portfolio.regime_risk_allocator as _pre_rra
+            _ = (getattr(_pre_l3, "_load_daily_close_panel", None), getattr(_pre_rra, "allocate_regime_sleeve_budgets", None))
+            if hasattr(mgr, "_load_cached_daily_close_panel"):
+                _warm_df = mgr._load_cached_daily_close_panel()
+                _warm_rows = int(len(_warm_df)) if _warm_df is not None else 0
+            else:
+                _warm_rows = 0
+            _emit_log(bot_logger, "info", f"[CRYPTO_PREIMPORT_WARM] elapsed_ms={(time.monotonic() - _preimp_t0) * 1000.0:.1f} daily_panel_rows={_warm_rows}")
+        except Exception as _preimp_exc:
+            _emit_log(bot_logger, "warning", f"[CRYPTO_PREIMPORT_WARN] {_preimp_exc}")
     if _adapter is not None and _recon_svc is not None:
         _recon_ok = _sync_headless_reconciliation(mgr, _adapter, _recon_svc, mode_str, bot_logger)
         _emit_log(bot_logger, "info", f"[CRYPTO_EXCHANGE_ATTACHED] mode={mode_str} adapter={type(_adapter).__name__} reconciled={_recon_ok}")

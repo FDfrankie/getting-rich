@@ -1,8 +1,8 @@
 {
   "schema_version": 3,
-  "updated_at_utc": "2026-12-30T21:59:31.464870+00:00",
-  "head_applied_patch": "P613",
-  "next_patch_id": 614,
+  "updated_at_utc": "2026-12-31T07:41:10.872706+00:00",
+  "head_applied_patch": "P614",
+  "next_patch_id": 615,
   "active_kb": {
     "brain": "BRAIN_官方知識庫與研究紀錄/worldquant_brain_official_kb_v783_clean_quant.json.gz",
     "brain_ai_digest": "BRAIN_官方知識庫與研究紀錄/brain_quant_kb_ai_digest.json",

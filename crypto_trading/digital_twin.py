@@ -398,8 +398,15 @@ def _load_4h_and_funding_panel(
         df = _mds_load_cached(cands[0], ttl_sec=30.0).copy()
         if df.empty or "OpenTime" not in df.columns:
             continue
-        df["OpenTime"] = pd.to_numeric(df["OpenTime"], errors="coerce").astype("int64")
-        df = df.drop_duplicates(subset=["OpenTime"]).sort_values("OpenTime").reset_index(drop=True)
+        ot_ser = pd.to_numeric(df["OpenTime"], errors="coerce")
+        df = df.loc[ot_ser.notna()].copy()
+        if df.empty:
+            continue
+        ot_vals = ot_ser.loc[ot_ser.notna()].astype("int64")
+        if len(ot_vals) > 0 and float(ot_vals.abs().median()) < 1e11:
+            ot_vals = ot_vals * 1000
+        df["OpenTime"] = ot_vals
+        df = df.drop_duplicates(subset=["OpenTime"], keep="last").sort_values("OpenTime").reset_index(drop=True)
         df.index = pd.DatetimeIndex(pd.to_datetime(df["OpenTime"], unit="ms", utc=True))
         for col in ("Open", "High", "Low", "Close", "Volume", "QuoteVol", "TakerBuyBaseVol"):
             if col in df.columns:
@@ -418,12 +425,19 @@ def _load_4h_and_funding_panel(
             fdf = pd.read_csv(fp)
             if not fdf.empty and "fundingTime" in fdf.columns and "fundingRate" in fdf.columns:
                 fdf = fdf[["fundingTime", "fundingRate"]].copy()
-                fdf["fundingTime"] = pd.to_numeric(fdf["fundingTime"], errors="coerce").astype("int64")
+                ft_ser = pd.to_numeric(fdf["fundingTime"], errors="coerce")
+                fdf = fdf.loc[ft_ser.notna()].copy()
+                if fdf.empty:
+                    continue
+                ft_vals = ft_ser.loc[ft_ser.notna()].astype("int64")
+                if len(ft_vals) > 0 and float(ft_vals.abs().median()) < 1e11:
+                    ft_vals = ft_vals * 1000
+                fdf["fundingTime"] = ft_vals
                 fdf["fundingRate"] = pd.to_numeric(fdf["fundingRate"], errors="coerce").fillna(0.0)
                 fund_frames.append(fdf)
         if fund_frames:
             fdf_all = pd.concat(fund_frames, ignore_index=True)
-            fdf_all = fdf_all.drop_duplicates(subset=["fundingTime"]).sort_values("fundingTime").reset_index(drop=True)
+            fdf_all = fdf_all.drop_duplicates(subset=["fundingTime"], keep="last").sort_values("fundingTime").reset_index(drop=True)
             fund_raw[sym] = fdf_all
 
     avail_syms = [s for s in symbols if s in ohlcv]
@@ -526,10 +540,11 @@ def _simulate_3sleeve_window(
         for j in range(n_syms):
             w_prev = cur_w[j]
             if abs(w_prev) > 1e-9:
-                r_j = ret_mat[i, j]
+                r_j = _safe_float(ret_mat[i, j], 0.0)
                 bar_gross += eq * w_prev * r_j
                 if use_real_funding:
-                    bar_fund += eq * (-w_prev * fund_mat[i, j])
+                    f_j = _safe_float(fund_mat[i, j], 0.0)
+                    bar_fund += eq * (-w_prev * f_j)
                 else:
                     if idx[i].hour in (0, 8, 16):
                         bar_fund += eq * (-w_prev * (assumed_funding_8h_bps / 10000.0))
@@ -887,9 +902,15 @@ def decompose_live_vs_replay_drift(
             }
         else:
             ch = unique_cancel_chains[chain_key]
+            if dt < ch["first_dt"]:
+                ch["first_dt"] = dt
+                ch["first_req_px"] = req_px
             ch["last_dt"] = max(ch["last_dt"], dt)
             ch["max_amt"] = max(ch["max_amt"], amt)
             ch["attempts"] += 1
+
+    for _flist in filled_by_sym.values():
+        _flist.sort(key=lambda pair: pair[0])
 
     panel_ms_q = close_panel.index.as_unit("ms").asi8 if (isinstance(close_panel, pd.DataFrame) and not close_panel.empty) else np.array([], dtype="int64")
     for ch in unique_cancel_chains.values():
@@ -1112,9 +1133,15 @@ def simulate_urgency_maker_to_ioc_replay(
             }
         else:
             ch = unique_cancel_chains[chain_key]
+            if dt < ch["first_dt"]:
+                ch["first_dt"] = dt
+                ch["first_req_px"] = req_px
             ch["last_dt"] = max(ch["last_dt"], dt)
             ch["max_amt"] = max(ch["max_amt"], amt)
             ch["attempts"] += 1
+
+    for _flist in filled_by_sym.values():
+        _flist.sort(key=lambda pair: pair[0])
 
     baseline_queue_miss_usdt = 0.0
     baseline_missed_fav_usdt = 0.0

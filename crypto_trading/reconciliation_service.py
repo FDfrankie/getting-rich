@@ -2,6 +2,7 @@ import logging
 import math
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from crypto_trading.order_execution_service import is_exchange_risk_event_order
@@ -9,6 +10,16 @@ from crypto_trading.order_manager import OrderManager, OrderState
 from crypto_trading.execution_core import CancelResult as _CoreCancelResult
 
 _logger = logging.getLogger(__name__)
+
+
+def _safe_finite_float(raw_val: Any, default: float = 0.0) -> float:
+    if raw_val is None or isinstance(raw_val, bool):
+        return float(default)
+    try:
+        val = float(raw_val)
+    except (TypeError, ValueError):
+        return float(default)
+    return val if math.isfinite(val) else float(default)
 
 
 def _norm_order_state_str(raw_state: Any) -> str:
@@ -268,7 +279,16 @@ class ReconciliationService:
                 _norm_order_state_str(lo.get("state")) in active_local_states or not _norm_order_state_str(lo.get("state"))
             )
         }
-        terminal_remote_statuses = {"filled", "closed", "canceled", "cancelled", "rejected", "expired"}
+        terminal_remote_statuses = {
+            "filled",
+            "closed",
+            "canceled",
+            "cancelled",
+            "rejected",
+            "expired",
+            "part_filled_canceled",
+            "partially_canceled",
+        }
         orphan_remote_orders: list[dict[str, Any]] = []
         for ro in (remote_orders or []):
             if not isinstance(ro, dict):
@@ -469,10 +489,15 @@ def reconcile_sqlite_ledger(
             ).fetchone()
             booked_funding = round(float((bf_row[0] if bf_row else 0.0) or 0.0), 4)
 
-        ex_realized = float(inc.get("realized_pnl_usdt") or 0.0)
-        ex_comm = float(inc.get("commission_usdt") or 0.0)
-        ex_funding = float(inc.get("funding_fee_usdt") or 0.0)
-        ex_net = float(inc.get("net_income_usdt") or (ex_realized + ex_comm + ex_funding))
+        ex_realized = _safe_finite_float(inc.get("realized_pnl_usdt"), 0.0)
+        ex_comm = _safe_finite_float(inc.get("commission_usdt"), 0.0)
+        ex_funding = _safe_finite_float(inc.get("funding_fee_usdt"), 0.0)
+        _raw_net = inc.get("net_income_usdt")
+        ex_net = (
+            _safe_finite_float(_raw_net, ex_realized + ex_comm + ex_funding)
+            if _raw_net is not None
+            else (ex_realized + ex_comm + ex_funding)
+        )
         funding_delta = round(ex_funding - booked_funding, 4)
 
         applied_actions: list[dict[str, Any]] = []
@@ -499,11 +524,11 @@ def reconcile_sqlite_ledger(
                     continue
                 eoid = m["exchange_order_id"]
                 conn.execute(
-                    "UPDATE orders SET status = 'PARTIALLY_FILLED' WHERE exchange_order_id = ? AND status = 'FILLED' AND amount + 1e-6 < ?",
+                    "UPDATE orders SET status = 'PARTIALLY_FILLED' WHERE exchange_order_id = ? AND UPPER(COALESCE(status, '')) IN ('FILLED', 'CLOSED') AND amount + 1e-6 < ?",
                     (eoid, m["idempotent_amount"]),
                 )
                 conn.execute(
-                    "UPDATE idempotent_orders SET state = 'PARTIALLY_FILLED', updated_at = ? WHERE exchange_order_id = ? AND state = 'FILLED'",
+                    "UPDATE idempotent_orders SET state = 'PARTIALLY_FILLED', updated_at = ? WHERE exchange_order_id = ? AND UPPER(COALESCE(state, '')) IN ('FILLED', 'CLOSED')",
                     (now_utc, eoid),
                 )
                 conn.execute(

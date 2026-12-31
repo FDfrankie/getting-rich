@@ -183,18 +183,18 @@ def _maybe_spawn_full_catalog_crawl(root_dir: Path | None = None) -> bool:
 
         runtime_dir = Path(os.getenv("QUANT_LOCAL_RUNTIME_DIR") or (r"C:\quant_envs\runtime" if os.name == "nt" else str(base_dir / "data")))
         runtime_dir.mkdir(parents=True, exist_ok=True)
-        log_f = open(runtime_dir / "catalog_crawl.log", "a", encoding="utf-8")
-        kw: dict[str, Any] = {
-            "cwd": str(base_dir),
-            "stdout": log_f,
-            "stderr": _subp.STDOUT,
-            "close_fds": True,
-        }
-        if os.name == "nt":
-            kw["creationflags"] = getattr(_subp, "DETACHED_PROCESS", 0x00000008) | getattr(_subp, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-        else:
-            kw["start_new_session"] = True
-        _subp.Popen([sys.executable, "-B", str(crawler)], **kw)
+        with open(runtime_dir / "catalog_crawl.log", "a", encoding="utf-8") as log_f:
+            kw: dict[str, Any] = {
+                "cwd": str(base_dir),
+                "stdout": log_f,
+                "stderr": _subp.STDOUT,
+                "close_fds": True,
+            }
+            if os.name == "nt":
+                kw["creationflags"] = getattr(_subp, "DETACHED_PROCESS", 0x00000008) | getattr(_subp, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            else:
+                kw["start_new_session"] = True
+            _subp.Popen([sys.executable, "-B", str(crawler)], **kw)
         _logger.info("[P551_AUTO_CRAWL] Spawned detached full /data-fields crawler -> %s", runtime_dir / "catalog_crawl.log")
         return True
     except Exception as _sp_exc:
@@ -212,8 +212,14 @@ def hydrate_region_datasets_from_catalog(region_code: str, delay: int | None = N
     import gzip as _gz
     import json as _js
 
+    _d_int: int | None = None
+    if delay is not None and not isinstance(delay, bool):
+        try:
+            _d_int = int(delay)
+        except (TypeError, ValueError):
+            _d_int = None
     live_cat_path = resolve_region_fields_cache_path().parent / "brain_live_catalog_full.json.gz"
-    if live_cat_path.exists():
+    if _d_int != 0 and live_cat_path.exists():
         try:
             _lst = live_cat_path.stat()
             _lsig = (int(_lst.st_size), int(_lst.st_mtime_ns))
@@ -310,8 +316,7 @@ def hydrate_region_datasets_from_catalog(region_code: str, delay: int | None = N
                 _FULL_CATALOG_MEM_CACHE[_fk] = (_fsig, _parsed_full)
                 _fhit = _FULL_CATALOG_MEM_CACHE[_fk]
             _pf = _fhit[1]
-            if delay is not None:
-                _d_int = int(delay)
+            if _d_int is not None:
                 _primary = _pf.get(f"{reg_u}|D{_d_int}") or ({} if _d_int == 0 else (_pf.get(f"{reg_u}|LEGACY") or {}))
             else:
                 _primary = _pf.get(f"{reg_u}|D1") or (_pf.get(f"{reg_u}|LEGACY") or {})
@@ -483,9 +488,13 @@ def _extract_daily_sim_remaining(text: str) -> int | None:
 def _next_est_sim_reset_utc_iso() -> str:
     """Return next 00:05 America/New_York (EST/EDT) reset timestamp as UTC ISO string."""
     from datetime import datetime, timedelta, timezone
-    from zoneinfo import ZoneInfo
 
-    ny_tz = ZoneInfo("America/New_York")
+    try:
+        from zoneinfo import ZoneInfo
+
+        ny_tz = ZoneInfo("America/New_York")
+    except Exception:
+        ny_tz = timezone(timedelta(hours=-5))
     now_ny = datetime.now(timezone.utc).astimezone(ny_tz)
     next_reset_ny = (now_ny + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
     return next_reset_ny.astimezone(timezone.utc).isoformat()
@@ -534,7 +543,7 @@ def apply_stepwise_cauchy_fwer_gate(
     indexed_pvals: list[tuple[int, float]] = []
     scale = math.sqrt(max(1.0, float(n_obs)) / 252.0) / math.sqrt(2.0)
     for idx, r in enumerate(out):
-        if not r.get("success") or r.get("sharpe") is None:
+        if not r.get("success") or r.get("sharpe") is None or isinstance(r.get("sharpe"), bool):
             continue
         try:
             sh = abs(float(r["sharpe"]))

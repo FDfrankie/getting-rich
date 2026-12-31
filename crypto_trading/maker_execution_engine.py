@@ -41,8 +41,9 @@ def _maker_safe_int(val: Any, default: int = 0) -> int:
     if val is None or isinstance(val, bool):
         return default
     try:
-        return int(val)
-    except (TypeError, ValueError):
+        f = float(val)
+        return int(f) if math.isfinite(f) else default
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -217,10 +218,10 @@ def compute_microprice_passive_price(
     else:
         microprice = mid
         imbalance = 0.0
-    step = float(tick_size) if (tick_size and float(tick_size) > 0.0) else max(mid * 0.0001, 1e-8)
+    step = tick_f if tick_f > 0.0 else max(mid * 0.0001, 1e-8)
     lean = ((microprice - mid) / spread) if spread > 1e-12 else 0.0
-    lean_thr = max(0.0, min(0.5, float(lean_threshold)))
-    extra = max(0, int(extra_passive_ticks))
+    lean_thr = max(0.0, min(0.5, _maker_finite_float(lean_threshold, 0.25)))
+    extra = max(0, _maker_safe_int(extra_passive_ticks, 0))
     adverse_lean_ticks = 0
     if side_u == "BUY":
         if lean < -lean_thr:
@@ -229,9 +230,9 @@ def compute_microprice_passive_price(
         raw_px = max_passive - (extra + adverse_lean_ticks) * step
         if raw_px >= a:
             raw_px = a - step
-        final_px = _round_to_tick(max(step, raw_px), float(tick_size or 0.0), "BUY")
-        if tick_size and float(tick_size) > 0.0 and final_px >= a:
-            final_px = _round_to_tick(max(step, a - step), float(tick_size), "BUY")
+        final_px = _round_to_tick(max(step, raw_px), tick_f, "BUY")
+        if tick_f > 0.0 and final_px >= a:
+            final_px = _round_to_tick(max(step, a - step), tick_f, "BUY")
     else:
         if lean > lean_thr:
             adverse_lean_ticks = 1
@@ -239,9 +240,9 @@ def compute_microprice_passive_price(
         raw_px = min_passive + (extra + adverse_lean_ticks) * step
         if raw_px <= b:
             raw_px = b + step
-        final_px = _round_to_tick(max(step, raw_px), float(tick_size or 0.0), "SELL")
-        if tick_size and float(tick_size) > 0.0 and final_px <= b:
-            final_px = _round_to_tick(max(step, b + step), float(tick_size), "SELL")
+        final_px = _round_to_tick(max(step, raw_px), tick_f, "SELL")
+        if tick_f > 0.0 and final_px <= b:
+            final_px = _round_to_tick(max(step, b + step), tick_f, "SELL")
     spread_bps = (spread / mid * 10000.0) if mid > 0.0 else 0.0
     return {
         "price": float(final_px),
@@ -291,7 +292,7 @@ class MakerFirstExecutionStateMachine:
             extra_passive_ticks=0,
             lean_threshold=self.cfg.microprice_lean_threshold,
         )
-        q = max(0.0, float(qty or 0.0))
+        q = max(0.0, _maker_finite_float(qty, 0.0))
         return MakerOrderState(
             symbol=str(symbol),
             side=str(side).upper(),
@@ -313,10 +314,11 @@ class MakerFirstExecutionStateMachine:
     def _should_escalate_ioc(self, urgency_bps: float, spread_bps: float) -> bool:
         if not bool(self.cfg.enable_urgency_ioc):
             return False
-        u = float(urgency_bps or 0.0)
-        sp = max(0.0, float(spread_bps or 0.0))
-        if not math.isfinite(u) or not math.isfinite(sp):
+        u = _maker_finite_float(urgency_bps, float("nan"))
+        sp_raw = _maker_finite_float(spread_bps, float("nan"))
+        if not math.isfinite(u) or not math.isfinite(sp_raw) or sp_raw < 0.0:
             return False
+        sp = sp_raw
         if u < float(self.cfg.ioc_urgency_bps_threshold):
             return False
         if sp > float(self.cfg.ioc_max_spread_bps):
@@ -384,7 +386,8 @@ class MakerFirstExecutionStateMachine:
                 "remaining_qty": state.remaining_qty,
             }
 
-        step = float(tick_size) if (tick_size and float(tick_size) > 0.0) else max(cur_mid * 0.0001, 1e-8)
+        _reprice_tick = _maker_finite_float(tick_size, 0.0)
+        step = _reprice_tick if _reprice_tick > 0.0 else max(cur_mid * 0.0001, 1e-8)
         price_moved = abs(px_info["price"] - state.limit_price) >= (step * 0.99)
         _eff_ttl_sec = (
             min(float(self.cfg.order_ttl_sec), max(15.0, float(self.cfg.urgent_order_ttl_sec)))

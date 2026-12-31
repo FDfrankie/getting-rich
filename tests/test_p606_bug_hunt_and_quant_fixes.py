@@ -85,7 +85,7 @@ def test_p606_submit_api_corr_word_match_and_already_submitted_and_sc_cache() ->
 
 def test_p606_testnet_client_timeout_and_lock() -> None:
     cli = BinanceTestnetClient(api_key="", api_secret="")
-    assert isinstance(getattr(cli, "_exchange_lock", None), type(threading.Lock()))
+    assert isinstance(getattr(cli, "_exchange_lock", None), (type(threading.Lock()), type(threading.RLock())))
     src = Path("crypto_trading/testnet_client.py").read_text(encoding="utf-8")
     assert '"timeout": int(os.getenv("BINANCE_TESTNET_TIMEOUT_MS", "8000") or 8000)' in src
     assert "with self._exchange_lock:" in src

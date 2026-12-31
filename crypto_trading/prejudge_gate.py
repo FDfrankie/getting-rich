@@ -30,6 +30,10 @@ from scripts.backtest_crypto_usdt_walkforward import WalkForwardMetrics, simulat
 TZ_TAIPEI = timezone(timedelta(hours=8))
 
 
+def _normalize_symbol_key(symbol: Any) -> str:
+    return str(symbol or "").upper().replace("/", "").replace("-", "").replace("_", "").split(":")[0].strip()
+
+
 @dataclass
 class FoldPreJudgeResult:
     fold_index: int
@@ -116,7 +120,29 @@ def compute_risk_parity_portfolio(
     active_bars_map: dict[str, int] = {}
     trade_conf_map: dict[str, float] = {}
     raw_score: dict[str, float] = {}
-    ref_trades = max(1.0, float(min_active_trades_ref))
+    try:
+        eff_ppy = float(periods_per_year)
+    except (TypeError, ValueError):
+        eff_ppy = 365.0
+    if not math.isfinite(eff_ppy) or eff_ppy <= 0.0:
+        eff_ppy = 365.0
+    try:
+        eff_shrink_k = float(shrinkage_k)
+    except (TypeError, ValueError):
+        eff_shrink_k = 180.0
+    if not math.isfinite(eff_shrink_k) or eff_shrink_k < 1.0:
+        eff_shrink_k = 180.0
+    try:
+        eff_ref_trades = float(min_active_trades_ref)
+    except (TypeError, ValueError):
+        eff_ref_trades = 60.0
+    ref_trades = max(1.0, eff_ref_trades) if math.isfinite(eff_ref_trades) else 60.0
+    try:
+        eff_max_w = float(max_single_weight)
+    except (TypeError, ValueError):
+        eff_max_w = 0.65
+    if not math.isfinite(eff_max_w) or eff_max_w <= 0.0 or eff_max_w >= 1.0:
+        eff_max_w = 0.65
     for c in cols:
         col_s = df_r[c]
         s = stds[c]
@@ -140,22 +166,23 @@ def compute_risk_parity_portfolio(
             active_std = float(col_s[active_mask].std(ddof=1))
             if math.isfinite(active_std) and active_std > 1e-12:
                 eff_std = max(s, active_std * math.sqrt(float(active_cnt) / float(n_bars)), active_std * 0.50)
-        shrink_factor = float(active_cnt) / (float(active_cnt) + max(1.0, float(shrinkage_k)))
-        sample_sh = (float(col_s.mean()) / eff_std) * math.sqrt(float(periods_per_year))
+        shrink_factor = float(active_cnt) / (float(active_cnt) + eff_shrink_k)
+        sample_sh = (float(col_s.mean()) / eff_std) * math.sqrt(eff_ppy)
         ss = sample_sh * shrink_factor * t_conf
         shrunk_sh[c] = round(float(ss), 3) if math.isfinite(ss) else 0.0
         if use_shrinkage_sharpe:
-            sh_mult = max(0.05, max(0.0, ss))
-            raw_score[c] = (sh_mult * t_conf) / eff_std
+            sh_mult = max(0.05, max(0.0, ss)) if math.isfinite(ss) else 0.05
+            cand_score = (sh_mult * t_conf) / eff_std
         else:
-            raw_score[c] = t_conf / eff_std
+            cand_score = t_conf / eff_std
+        raw_score[c] = cand_score if (math.isfinite(cand_score) and cand_score > 0.0) else 0.0
     score_sum = sum(raw_score.values())
-    if score_sum > 0.0:
+    if math.isfinite(score_sum) and score_sum > 0.0:
         weights = {c: raw_score[c] / score_sum for c in cols}
     else:
         weights = {c: 1.0 / len(cols) for c in cols}
-    if len(cols) >= 2 and 0.0 < float(max_single_weight) < 1.0:
-        cap = max(float(max_single_weight), 1.0 / len(cols))
+    if len(cols) >= 2 and 0.0 < eff_max_w < 1.0:
+        cap = max(eff_max_w, 1.0 / len(cols))
         for _ in range(10):
             over = [c for c in cols if weights[c] > cap + 1e-9]
             if not over:
@@ -174,21 +201,22 @@ def compute_risk_parity_portfolio(
             weights = {c: weights[c] / w_tot for c in cols}
     w_vec = _np.array([weights[c] for c in cols], dtype=_np.float64)
     port_r = pd.Series(df_r.to_numpy(dtype=_np.float64) @ w_vec, index=df_r.index)
-    eq = (1.0 + port_r.clip(-0.95, 2.0)).cumprod()
+    port_r_clipped = port_r.clip(-0.95, 2.0)
+    eq = (1.0 + port_r_clipped).cumprod()
     peak = eq.cummax()
     dd = (peak - eq) / peak.replace(0.0, _np.nan)
     p_std = float(port_r.std(ddof=1)) if len(port_r) > 1 else 0.0
-    p_sh = (float(port_r.mean()) / p_std) * math.sqrt(float(periods_per_year)) if p_std > 1e-12 else 0.0
+    p_sh = (float(port_r.mean()) / p_std) * math.sqrt(eff_ppy) if p_std > 1e-12 else 0.0
     worst_month_dd = 0.0
-    if isinstance(df_r.index, pd.DatetimeIndex) and len(port_r) > 0:
-        m_ret = (1.0 + port_r).resample("ME").prod() - 1.0
+    if isinstance(df_r.index, pd.DatetimeIndex) and len(port_r_clipped) > 0:
+        m_ret = (1.0 + port_r_clipped).resample("ME").prod() - 1.0
         if len(m_ret) > 0:
             worst_month_dd = round(float(min(0.0, float(m_ret.min())) * 100.0), 3)
     corr_mat = df_r.corr().fillna(0.0).round(3).to_dict() if len(cols) >= 2 else ({cols[0]: {cols[0]: 1.0}} if cols else {})
     return {
         "ok": True,
         "weighting_mode": "SHRINKAGE_SHARPE_RISK_PARITY" if use_shrinkage_sharpe else "INVERSE_VOL_RISK_PARITY",
-        "max_single_weight": float(max_single_weight) if len(cols) >= 2 else 1.0,
+        "max_single_weight": eff_max_w if len(cols) >= 2 else 1.0,
         "shrunk_sharpe_by_profile": shrunk_sh,
         "active_bars_by_profile": active_bars_map,
         "trade_confidence_by_profile": trade_conf_map,
@@ -225,8 +253,20 @@ def prejudge_strategy_multi_window(
 ) -> dict[str, Any]:
     if df is None or df.empty:
         raise ValueError("Input OHLCV DataFrame is empty")
+    fee_f = float(fee_one_way)
+    slip_f = float(slippage_one_way)
+    if not (math.isfinite(fee_f) and fee_f >= 0.0 and math.isfinite(slip_f) and slip_f >= 0.0):
+        raise ValueError("fee_one_way and slippage_one_way must be finite and non-negative")
     total_len = len(df)
-    eff_windows = sorted({int(w) for w in windows if 200 <= int(w) <= total_len})
+    parsed_windows: set[int] = set()
+    for w in windows:
+        try:
+            wi = int(w)
+        except (TypeError, ValueError):
+            continue
+        if 200 <= wi <= total_len:
+            parsed_windows.add(wi)
+    eff_windows = sorted(parsed_windows)
     if not eff_windows or eff_windows[-1] < total_len:
         if total_len not in eff_windows:
             eff_windows.append(total_len)
@@ -254,6 +294,8 @@ def prejudge_strategy_multi_window(
             or (
                 math.isfinite(float(rep.full_net_return_pct))
                 and math.isfinite(float(rep.full_sharpe))
+                and math.isfinite(float(rep.full_max_drawdown_pct))
+                and math.isfinite(float(rep.full_profit_factor))
                 and int(rep.full_trades) > 0
                 and rep.full_net_return_pct > 0.0
                 and rep.full_sharpe > 0.50
@@ -284,7 +326,14 @@ def prejudge_strategy_multi_window(
 
     stress_results: list[dict[str, Any]] = []
     for mult in fee_stress_multipliers:
-        m_val = float(mult)
+        try:
+            m_val = float(mult)
+        except (TypeError, ValueError):
+            reject_reasons.append(f"INVALID_FEE_STRESS_MULT({mult})")
+            continue
+        if not math.isfinite(m_val) or m_val <= 0.0:
+            reject_reasons.append(f"INVALID_FEE_STRESS_MULT({mult})")
+            continue
         s_rep = prejudge_strategy(
             df,
             strategy_factory,
@@ -427,21 +476,35 @@ def _classify_verdict(
     folds_pos = sum(1 for f in folds if f.positive)
     req_pos = max(1, math.ceil((2 * len(folds)) / 3.0)) if folds else 1
     reasons: list[str] = list(getattr(full, "gate_reasons", None) or [])
-    sharpe = float(getattr(full, "sharpe_annualized", 0.0) or 0.0)
-    net_ret = float(getattr(full, "net_return_pct", 0.0) or 0.0)
-    if not all(math.isfinite(v) for v in (sharpe, net_ret, float(crypto_fitness))):
+    try:
+        sharpe = float(getattr(full, "sharpe_annualized", 0.0) or 0.0)
+        net_ret = float(getattr(full, "net_return_pct", 0.0) or 0.0)
+        fitness_val = float(crypto_fitness)
+        max_dd = float(getattr(full, "max_drawdown_pct", 0.0) or 0.0)
+        pf_val = float(getattr(full, "profit_factor", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        reasons.append("non_finite_oos_metrics")
+        return "REJECT", reasons
+    if not all(math.isfinite(v) for v in (sharpe, net_ret, fitness_val, max_dd, pf_val)):
         reasons.append("non_finite_oos_metrics")
         return "REJECT", reasons
     if folds and folds_pos < req_pos:
         reasons.append(f"folds_positive {folds_pos}/{len(folds)} < {req_pos}")
-    if crypto_fitness < 1.25:
-        reasons.append(f"crypto_fitness {crypto_fitness:.2f} < 1.25")
-    _gross = float(getattr(full, "gross_return_pct", 0.0) or 0.0)
-    _fees = float(getattr(full, "total_fees_pct", 0.0) or 0.0)
+    if fitness_val < 1.25:
+        reasons.append(f"crypto_fitness {fitness_val:.2f} < 1.25")
+    try:
+        _gross = float(getattr(full, "gross_return_pct", 0.0) or 0.0)
+        _fees = float(getattr(full, "total_fees_pct", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        _gross = float("nan")
+        _fees = float("nan")
     _fee_drag_ok = True
     if not (math.isfinite(_gross) and math.isfinite(_fees)):
         _fee_drag_ok = False
         reasons.append("non_finite_fee_metrics")
+    elif _fees < 0.0:
+        _fee_drag_ok = False
+        reasons.append(f"invalid_negative_fees ({_fees:.2f}%)")
     elif _gross > 0.0 and _fees > 0.40 * _gross:
         _fee_drag_ok = False
         reasons.append(f"fee_drag_excessive ({_fees:.2f}% > 40% of gross {_gross:.2f}%)")
@@ -471,7 +534,7 @@ def prejudge_strategy(
     if df is None or df.empty:
         raise ValueError("Input OHLCV DataFrame is empty")
 
-    norm_sym = str(symbol or "").upper().replace("/", "").replace("-", "").replace("_", "").split(":")[0].strip()
+    norm_sym = _normalize_symbol_key(symbol)
     btc_full = None if (btc_df is None or norm_sym == "BTCUSDT") else btc_df
     full_strat = _bind_btc_lead(strategy_factory(), btc_full)
     full_metrics = simulate_walkforward_oos(
@@ -661,12 +724,12 @@ def write_prejudge_report(
     if preserve_untested_symbols and approved_path.is_file():
         tested_keys = {
             (
-                str(r.symbol or "").strip().upper(),
+                _normalize_symbol_key(r.symbol),
                 str(r.strategy_name or "").strip().lower(),
                 str(r.timeframe or "").strip().lower(),
             )
             for r in reports
-            if str(r.symbol or "").strip()
+            if _normalize_symbol_key(r.symbol)
         }
         tested_sym_strat = {(k[0], k[1]) for k in tested_keys}
         try:
@@ -679,7 +742,7 @@ def write_prejudge_report(
             for prow in prev_profiles:
                 if not isinstance(prow, dict):
                     continue
-                psym = str(prow.get("symbol") or "").strip().upper()
+                psym = _normalize_symbol_key(prow.get("symbol"))
                 pstrat = str(prow.get("strategy_name") or prow.get("strategy") or "").strip().lower()
                 ptf = str(prow.get("timeframe") or "").strip().lower()
                 pver = str(prow.get("verdict") or "").strip().upper()

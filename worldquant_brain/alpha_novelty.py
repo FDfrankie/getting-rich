@@ -1,6 +1,7 @@
 """Three-layer Alpha Novelty, Public Expression Denylist, and Conservative Self-Correlation Buffer."""
 from __future__ import annotations
 
+import json
 import math
 import sqlite3
 from dataclasses import dataclass
@@ -119,7 +120,18 @@ def find_duplicate(
     threshold: float = 0.86,
 ) -> DuplicateDecision:
     fp = fingerprint(expression)
-    for pub in (public_denylist or DEFAULT_PUBLIC_FORMULAS):
+    if isinstance(threshold, bool):
+        eff_thr = 0.86
+    else:
+        try:
+            _thr_f = float(threshold)
+            eff_thr = min(1.0, max(0.0, _thr_f)) if math.isfinite(_thr_f) else 0.86
+        except (TypeError, ValueError):
+            eff_thr = 0.86
+    deny_iter = DEFAULT_PUBLIC_FORMULAS if public_denylist is None else public_denylist
+    for pub in deny_iter:
+        if not isinstance(pub, Mapping):
+            continue
         pub_expr = str(pub.get("expression") or "")
         if not pub_expr:
             continue
@@ -130,6 +142,8 @@ def find_duplicate(
     best_sim = 0.0
     best_id: str | None = None
     for item in existing:
+        if not isinstance(item, Mapping):
+            continue
         ex_expr = str(item.get("expression") or "")
         if not ex_expr:
             continue
@@ -143,7 +157,7 @@ def find_duplicate(
         if sim > best_sim:
             best_sim = sim
             best_id = aid or None
-    if best_sim >= threshold:
+    if best_sim >= eff_thr:
         return DuplicateDecision(True, "SEMANTIC_NEAR_DUPLICATE", best_sim, best_id)
     return DuplicateDecision(False, "NOVEL", best_sim, best_id)
 
@@ -156,6 +170,8 @@ def evaluate_correlation_buffer(
     """Conservative self-correlation buffer (< 0.45 PRIORITY, 0.45-0.50 ACCEPT_LOW, 0.50-0.60 QUARANTINE, >= 0.60 REJECT_BEFORE_BRAIN).
     Applies an extra 0.05 safety margin when sharing raw fields with an existing alpha.
     """
+    if isinstance(local_corr, bool):
+        return CorrelationPrecheckDecision("QUARANTINE", False, 1.0, "invalid_corr_value")
     try:
         raw_c = float(local_corr)
     except (TypeError, ValueError):
@@ -194,8 +210,8 @@ def seed_public_denylist(conn: sqlite3.Connection) -> None:
                 pub["source_title"],
                 pub["source_url"],
                 pub["license"],
-                str(list(fp.fields)),
-                str(list(fp.operators)),
+                json.dumps(list(fp.fields)),
+                json.dumps(list(fp.operators)),
                 fp.family,
                 now,
             ),

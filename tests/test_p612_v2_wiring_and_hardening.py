@@ -142,7 +142,8 @@ def test_p623_to_p626_absorbed_defenses(tmp_path: Path) -> None:
     assert validate_cache_dir(tmp_path)["ok"] is True
     d1 = load_ohlcv_cached(cp, ttl_sec=30.0)
     d2 = load_ohlcv_cached(cp, ttl_sec=30.0)
-    assert d1 is d2
+    assert d1 is not d2
+    pd.testing.assert_frame_equal(d1, d2)
 
 
 def test_execution_core_ledger_scheduler_and_surrogate_v6(tmp_path: Path) -> None:

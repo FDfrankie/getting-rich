@@ -142,7 +142,7 @@ class AlphaVault:
             ro_conn = None
             try:
                 from pathlib import Path as _P
-                ro_conn = sqlite3.connect(f"file:{_P(self.db_path).as_posix()}?mode=ro", uri=True, timeout=2.0)
+                ro_conn = sqlite3.connect(f"{_P(self.db_path).resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
                 t_row = ro_conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='alphas' LIMIT 1").fetchone()
                 if t_row:
                     has_alphas_table = True
@@ -329,11 +329,25 @@ class AlphaVault:
         now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         reg_norm = str(region or "USA").strip().upper() or "USA"
         univ_norm = str(universe or "TOP3000").strip().upper() or "TOP3000"
-        delay_norm = int(delay)
+        if delay is None or isinstance(delay, bool):
+            delay_norm = 1
+        else:
+            try:
+                _df = float(delay)
+                delay_norm = int(_df) if math.isfinite(_df) else 1
+            except (TypeError, ValueError, OverflowError):
+                delay_norm = 1
+        if decay is None or isinstance(decay, bool):
+            decay_norm = 4
+        else:
+            try:
+                _dcf = float(decay)
+                decay_norm = max(0, int(_dcf)) if math.isfinite(_dcf) else 4
+            except (TypeError, ValueError, OverflowError):
+                decay_norm = 4
 
         with self._managed_conn(immediate_write=True) as conn:
             cursor = conn.cursor()
-            expr_clean = expression.strip()
             expr_hash = self._canonical_expression_hash(expr_clean)
             try:
                 from worldquant_brain.alpha_miner import extract_expression_skeleton
@@ -428,7 +442,7 @@ class AlphaVault:
                     category,
                     reg_norm,
                     univ_norm,
-                    decay,
+                    decay_norm,
                     delay_norm,
                     round(sharpe_f, 4),
                     round(fitness_f, 4),
@@ -542,11 +556,14 @@ class AlphaVault:
         def _safe_mean(key: str) -> float:
             vals: list[float] = []
             for r in rows:
+                raw_v = r.get(key)
+                if raw_v is None or isinstance(raw_v, bool):
+                    continue
                 try:
-                    v = float(r.get(key))
+                    v = float(raw_v)
                     if math.isfinite(v):
                         vals.append(v)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
             return (sum(vals) / len(vals)) if vals else 0.0
 
@@ -718,11 +735,20 @@ class AlphaVault:
         3. Turnover 換手率懲罰 (Penalty):
            - 若換手率 > 50%，每高出 10% 扣減 5% 獎金以反映真實滑價成本
         """
+        if any(isinstance(v, bool) for v in (quarterly_pnl_usd, sharpe, turnover_pct)):
+            return {
+                "quarterly_pnl_usd": quarterly_pnl_usd,
+                "sharpe": sharpe,
+                "payout_usd": 0.0,
+                "final_estimated_payout_usd": 0.0,
+                "formula_notes": "輸入指標無效，無法估算分潤。",
+                "status": "UNQUALIFIED",
+            }
         try:
             q_pnl = float(quarterly_pnl_usd)
             s_val = float(sharpe)
             to_pct = float(turnover_pct)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return {
                 "quarterly_pnl_usd": quarterly_pnl_usd,
                 "sharpe": sharpe,

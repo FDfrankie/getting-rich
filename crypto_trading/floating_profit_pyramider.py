@@ -51,16 +51,24 @@ class PyramidState:
 
 def compute_short_liq_price(entry_px: float, equity: float, qty: float, mmr: float = 0.005) -> float:
     """Isolated/cross short liquidation price where equity + qty*(entry - liq) = mmr * qty * liq."""
-    if qty <= 0.0 or entry_px <= 0.0:
+    safe_qty = _sanitize_state_float(qty, 0.0)
+    safe_entry = _sanitize_state_float(entry_px, 0.0)
+    safe_eq = _sanitize_state_float(equity, 0.0)
+    safe_mmr = max(0.0, _sanitize_state_float(mmr, 0.005))
+    if safe_qty <= 0.0 or safe_entry <= 0.0:
         return float("inf")
-    return (equity + qty * entry_px) / (qty * (1.0 + mmr))
+    return (safe_eq + safe_qty * safe_entry) / (safe_qty * (1.0 + safe_mmr))
 
 
 def compute_short_liq_buffer_pct(mark_px: float, entry_px: float, equity: float, qty: float, mmr: float = 0.005) -> float:
-    if mark_px <= 0.0 or qty <= 0.0:
+    safe_mark = _sanitize_state_float(mark_px, 0.0)
+    safe_qty = _sanitize_state_float(qty, 0.0)
+    if safe_mark <= 0.0 or safe_qty <= 0.0:
         return 1.0
-    liq_px = compute_short_liq_price(entry_px, equity, qty, mmr=mmr)
-    return max(0.0, (liq_px - mark_px) / mark_px)
+    liq_px = compute_short_liq_price(entry_px, equity, safe_qty, mmr=mmr)
+    if not math.isfinite(liq_px):
+        return 1.0 if liq_px > 0.0 else 0.0
+    return max(0.0, (liq_px - safe_mark) / safe_mark)
 
 
 def _sanitize_state_float(val: Any, default: float = 0.0) -> float:
@@ -78,6 +86,7 @@ _P431_PYRAMIDER_POST_ADD_LIQ_AND_FUNDING_GUARD = True
 
 
 def _sanitize_pyramid_state(state: PyramidState) -> None:
+    state.level = max(0, int(_sanitize_state_float(state.level, 0.0)))
     state.initial_equity = max(0.0, _sanitize_state_float(state.initial_equity, 0.0))
     state.last_trigger_px = max(0.0, _sanitize_state_float(state.last_trigger_px, 0.0))
     state.peak_favorable_px = max(0.0, _sanitize_state_float(state.peak_favorable_px, 0.0))
@@ -167,7 +176,7 @@ class FloatingProfitPyramider:
         liq_buf = compute_short_liq_buffer_pct(mark_px, avg_entry_px, eff_balance, qty, mmr=self.cfg.mmr)
 
         if liq_buf < self.cfg.emergency_delev_liq_pct:
-            target_notional = equity / (self.cfg.delev_restore_liq_pct + self.cfg.mmr)
+            target_notional = equity / max(1e-6, _sanitize_state_float(self.cfg.delev_restore_liq_pct, 0.125) + max(0.0, _sanitize_state_float(self.cfg.mmr, 0.005)))
             target_qty = max(0.0, target_notional / mark_px)
             reduce_qty = max(0.0, qty - target_qty)
             if reduce_qty > 0.0:
@@ -200,7 +209,7 @@ class FloatingProfitPyramider:
         if skew_25d_zscore >= self.cfg.skew_25d_boost_z:
             desired_lev = min(self.cfg.max_leverage, desired_lev + 0.2)
 
-        max_lev_for_buf = 1.0 / (self.cfg.min_liq_buffer_pct + self.cfg.mmr)
+        max_lev_for_buf = 1.0 / max(1e-6, _sanitize_state_float(self.cfg.min_liq_buffer_pct, 0.135) + max(0.0, _sanitize_state_float(self.cfg.mmr, 0.005)))
         eff_target_lev = min(desired_lev, self.cfg.max_leverage, max_lev_for_buf)
         target_qty = (equity * eff_target_lev) / mark_px
         add_qty = target_qty - qty
@@ -346,7 +355,9 @@ def commit_tiered_stop_fill(
             state.level = 0
         state.last_trigger_px = float(state.peak_favorable_px or mpx or state.last_trigger_px)
     elif act == "STOP_ALL":
+        state.base_qty = 0.0
         state.addon_qty = 0.0
+        state.peak_favorable_px = 0.0
         state.latched_addon_sl = 0.0
         state.latched_base_sl = 0.0
         state.level = 0

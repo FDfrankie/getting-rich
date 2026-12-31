@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -12,6 +13,23 @@ class DispatchPriority:
     delay: int
     weight: float
     reason: str
+
+
+def _safe_nonneg_int(raw_val: Any, default: int = 0) -> int:
+    if raw_val is None or isinstance(raw_val, bool):
+        return max(0, int(default))
+    try:
+        fv = float(raw_val)
+    except (TypeError, ValueError):
+        return max(0, int(default))
+    if not math.isfinite(fv):
+        return max(0, int(default))
+    return max(0, int(fv))
+
+
+def _canon_scope_key(scope: Any) -> str:
+    sk = str(scope or "").strip().upper()
+    return sk.replace("|D", "_D")
 
 
 DEFAULT_OSMOSIS_LOCK_UTC = datetime(2027, 1, 4, 4, 59, 59, tzinfo=timezone.utc)
@@ -27,32 +45,46 @@ def compute_scope_dispatch_weights(
     ref = now_utc or datetime.now(timezone.utc)
     if ref.tzinfo is None:
         ref = ref.replace(tzinfo=timezone.utc)
-    days_left = max(0.0, (osmosis_lock_utc - ref).total_seconds() / 86400.0)
+    lock_utc = osmosis_lock_utc
+    if lock_utc.tzinfo is None:
+        lock_utc = lock_utc.replace(tzinfo=timezone.utc)
+    days_left = max(0.0, (lock_utc - ref).total_seconds() / 86400.0)
     urgency = 2.0 if days_left <= 3.0 else (1.5 if days_left <= 7.0 else 1.15)
 
     weights: dict[str, tuple[float, str]] = {}
+    display_scopes: dict[str, str] = {}
     for scope, gap in (osmosis_gaps or {}).items():
-        g = max(0, int(gap or 0))
+        g = _safe_nonneg_int(gap, 0)
         if g <= 0:
             continue
+        raw_sk = str(scope or "").strip().upper()
+        ck = _canon_scope_key(raw_sk)
+        if not ck:
+            continue
+        display_scopes.setdefault(ck, raw_sk)
         small_gap_bonus = 1.0 / (1.0 + 0.15 * max(0, g - 1))
         w = round(urgency * (1.2 + small_gap_bonus), 4)
-        weights[str(scope).upper()] = (w, f"OSMOSIS_GAP={g}(d={days_left:.1f})")
+        weights[ck] = (w, f"OSMOSIS_GAP={g}(d={days_left:.1f})")
 
     for scope, deficit in (pyramid_deficits or {}).items():
-        d = max(0, int(deficit or 0))
+        d = _safe_nonneg_int(deficit, 0)
         if d <= 0:
             continue
-        sk = str(scope).upper()
-        cur_w, cur_r = weights.get(sk, (0.0, ""))
+        raw_sk = str(scope or "").strip().upper()
+        ck = _canon_scope_key(raw_sk)
+        if not ck:
+            continue
+        display_scopes.setdefault(ck, raw_sk)
+        cur_w, cur_r = weights.get(ck, (0.0, ""))
         add_w = round(min(1.5, 0.25 + 0.08 * d), 4)
         reason = f"{cur_r}+PYRAMID_DEFICIT={d}" if cur_r else f"PYRAMID_DEFICIT={d}"
-        weights[sk] = (round(cur_w + add_w, 4), reason)
+        weights[ck] = (round(cur_w + add_w, 4), reason)
 
     out: list[DispatchPriority] = []
-    for sk, (w, r) in sorted(weights.items(), key=lambda kv: (-kv[1][0], kv[0])):
-        parts = sk.split("_D") if "_D" in sk else sk.split("|D")
-        reg = parts[0] if parts else sk
+    for ck, (w, r) in sorted(weights.items(), key=lambda kv: (-kv[1][0], kv[0])):
+        sk = display_scopes.get(ck, ck)
+        parts = ck.split("_D") if "_D" in ck else ck.split("|D")
+        reg = parts[0] if parts else ck
         try:
             dly = int(parts[1]) if len(parts) > 1 else 1
         except ValueError:
@@ -71,7 +103,7 @@ def extract_osmosis_gaps(plan_payload: Mapping[str, Any] | None) -> dict[str, in
     for sk, blk in scopes.items():
         if not isinstance(blk, Mapping):
             continue
-        g = int(blk.get("gap_ic_clean") or 0)
+        g = _safe_nonneg_int(blk.get("gap_ic_clean"), 0)
         if g > 0:
             gaps[str(sk).upper()] = g
     return gaps

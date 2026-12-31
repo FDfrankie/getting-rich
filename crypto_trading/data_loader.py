@@ -97,6 +97,7 @@ class CryptoDataLoader:
         """獲取 OHLCVResult 包含結構與來源元資料"""
         target_symbol = symbol or self.symbol
         target_timeframe = timeframe or self.timeframe
+        limit = max(1, int(limit))
         delta = parse_timeframe_delta(target_timeframe)
         now_utc = datetime.now(timezone.utc)
 
@@ -115,7 +116,10 @@ class CryptoDataLoader:
                     raw_rows = []
                     remaining = int(limit) + 1
                     end_time: int | None = None
-                    while remaining > 0:
+                    max_pages = max(2, (remaining // 1500) + 3)
+                    pages_fetched = 0
+                    while remaining > 0 and pages_fetched < max_pages:
+                        pages_fetched += 1
                         chunk_lim = min(1500, remaining)
                         q_params: dict[str, Any] = {
                             "symbol": fapi_sym,
@@ -135,8 +139,11 @@ class CryptoDataLoader:
                         batch = resp.json()
                         if not isinstance(batch, list) or not batch:
                             break
+                        next_end = int(batch[0][0]) - 1
+                        if end_time is not None and next_end >= end_time:
+                            break
                         raw_rows = batch + raw_rows
-                        end_time = int(batch[0][0]) - 1
+                        end_time = next_end
                         remaining -= len(batch)
                         if len(batch) < chunk_lim:
                             break
@@ -152,6 +159,7 @@ class CryptoDataLoader:
                             float(r[9]),
                         ]
                         for r in raw_rows
+                        if isinstance(r, (list, tuple)) and len(r) >= 10
                     ]
                     df = pd.DataFrame(
                         rows,
@@ -199,6 +207,7 @@ class CryptoDataLoader:
                 )
                 df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
                 df.set_index("timestamp", inplace=True)
+                df = df[~df.index.duplicated(keep="last")].sort_index()
 
                 if len(df) > 0:
                     last_open = df.index[-1].to_pydatetime()
@@ -265,8 +274,22 @@ class CryptoDataLoader:
                     cdf = _mds_load_cached(candidates[0], ttl_sec=15.0).copy()
                     ts_col = "timestamp" if "timestamp" in cdf.columns else ("datetime" if "datetime" in cdf.columns else None)
                     if ts_col:
-                        cdf[ts_col] = pd.to_datetime(cdf[ts_col], utc=True)
+                        cdf[ts_col] = pd.to_datetime(cdf[ts_col], utc=True, errors="coerce")
+                        cdf = cdf.dropna(subset=[ts_col])
                         cdf.set_index(ts_col, inplace=True)
+                    elif "OpenTime" in cdf.columns and not isinstance(cdf.index, pd.DatetimeIndex):
+                        ot_num = pd.to_numeric(cdf["OpenTime"], errors="coerce")
+                        ot_unit = "s" if (ot_num.notna().any() and float(ot_num.dropna().abs().median()) < 1e11) else "ms"
+                        cdf["__cache_ts__"] = pd.to_datetime(ot_num, unit=ot_unit, utc=True, errors="coerce")
+                        cdf = cdf.dropna(subset=["__cache_ts__"]).set_index("__cache_ts__")
+                        cdf.index.name = "timestamp"
+                    if isinstance(cdf.index, pd.DatetimeIndex) and len(cdf) > 0:
+                        cdf = cdf[~cdf.index.duplicated(keep="last")].sort_index()
+                        last_open = cdf.index[-1].to_pydatetime()
+                        if last_open.tzinfo is None:
+                            last_open = last_open.replace(tzinfo=timezone.utc)
+                        if (last_open + delta.to_pytimedelta()) > now_utc:
+                            cdf = cdf.iloc[:-1]
                     cdf.rename(columns={"open": "Open", "high": "High", "low": "Low", "close": "Close", "volume": "Volume"}, inplace=True)
                     req_cols = ["Open", "High", "Low", "Close", "Volume"]
                     opt_cols = [c for c in ("TakerBuyBaseVol", "taker_buy_base_volume", "OpenTime") if c in cdf.columns]
@@ -344,6 +367,7 @@ class CryptoDataLoader:
         """使用 hashlib.sha256 確定性 seed 生成幾何布朗運動 (GBM) 與厚尾特徵的量化測試數據"""
         target_symbol = symbol or self.symbol
         target_tf = timeframe or self.timeframe
+        limit = max(1, int(limit))
 
         seed_str = f"{target_symbol}_{target_tf}"
         seed_hash = hashlib.sha256(seed_str.encode("utf-8")).hexdigest()

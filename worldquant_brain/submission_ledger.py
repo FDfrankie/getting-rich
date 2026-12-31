@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -32,6 +33,18 @@ class QuotaSnapshot:
         return max(0, self.super_alpha_limit - self.super_alpha_submitted)
 
 
+def _safe_nonneg_int(raw_val: Any, default: int = 0) -> int:
+    if raw_val is None or isinstance(raw_val, bool):
+        return max(0, int(default))
+    try:
+        fv = float(raw_val)
+    except (TypeError, ValueError):
+        return max(0, int(default))
+    if not math.isfinite(fv):
+        return max(0, int(default))
+    return max(0, int(fv))
+
+
 def _est_day_str(now_utc: datetime | None = None) -> str:
     from zoneinfo import ZoneInfo
 
@@ -57,7 +70,7 @@ def read_quota_snapshot(
     ex_pp = False
     p = Path(db_path)
     if p.is_file():
-        con = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5.0)
+        con = sqlite3.connect(f"{p.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
         try:
             tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "brain_daily_quota_state" in tbls:
@@ -83,7 +96,7 @@ def read_quota_snapshot(
                             f"SELECT UPPER(COALESCE({tcol},'REGULAR')), COUNT(*) FROM brain_daily_submissions WHERE {dcol}=? GROUP BY UPPER(COALESCE({tcol},'REGULAR'))",
                             (day,),
                         ).fetchall():
-                            su = str(stype or "REGULAR").upper()
+                            su = str(stype or "REGULAR").strip().upper()
                             if su == "SUPERALPHA" or "SUPER" in su:
                                 sa_cnt += int(cnt)
                             elif su in ("POWER_POOL_PURE", "PP_PURE"):
@@ -101,11 +114,11 @@ def read_quota_snapshot(
     return QuotaSnapshot(
         day_est=day,
         regular_submitted=reg_cnt,
-        regular_limit=max(0, int(regular_limit)),
+        regular_limit=_safe_nonneg_int(regular_limit, 1),
         power_pool_submitted=pp_cnt,
-        power_pool_limit=max(0, int(power_pool_limit)),
+        power_pool_limit=_safe_nonneg_int(power_pool_limit, 2),
         super_alpha_submitted=sa_cnt,
-        super_alpha_limit=max(0, int(super_alpha_limit)),
+        super_alpha_limit=_safe_nonneg_int(super_alpha_limit, 1),
         exhausted_regular=ex_reg,
         exhausted_power_pool=ex_pp,
     )
@@ -116,8 +129,14 @@ def summarize_submission_breakdown(today_sub: Mapping[str, Any] | None) -> dict[
     reg = data.get("regular_count")
     if reg is None:
         reg = data.get("count", 0)
+    pp_raw = data.get("power_pool_count")
+    if pp_raw is None:
+        pp_raw = data.get("pp_count", 0)
+    sa_raw = data.get("super_alpha_count")
+    if sa_raw is None:
+        sa_raw = data.get("sa_count", 0)
     return {
-        "regular": max(0, int(reg or 0)),
-        "power_pool": max(0, int(data.get("power_pool_count") or data.get("pp_count") or 0)),
-        "super_alpha": max(0, int(data.get("super_alpha_count") or data.get("sa_count") or 0)),
+        "regular": _safe_nonneg_int(reg, 0),
+        "power_pool": _safe_nonneg_int(pp_raw, 0),
+        "super_alpha": _safe_nonneg_int(sa_raw, 0),
     }

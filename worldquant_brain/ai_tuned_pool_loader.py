@@ -143,7 +143,11 @@ def _normalize_expr(expr: str) -> str:
 
 
 def _candidate_hash(region: str, expression: str, decay: int, neutralization: str, truncation: float) -> str:
-    payload = f"{region.upper()}|{_normalize_expr(expression)}|{int(decay)}|{neutralization.upper()}|{round(float(truncation), 4)}"
+    reg_c = str(region or "USA").strip().upper() or "USA"
+    neut_c = str(neutralization or "SUBINDUSTRY").strip().upper() or "SUBINDUSTRY"
+    dec_c = _safe_int(decay, 4, lo=0, hi=252)
+    trunc_c = round(_safe_float(truncation, 0.08, lo=0.001, hi=0.5), 4)
+    payload = f"{reg_c}|{_normalize_expr(expression)}|{dec_c}|{neut_c}|{trunc_c}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
@@ -342,7 +346,7 @@ def _infer_blended_arm_tilt(region: str, delay: int, dataset_id: str, expr: str,
     if not blended_map:
         return 1.0
     reg_u = str(region or "USA").strip().upper()
-    dly_i = int(delay if delay is not None else 1)
+    dly_i = _safe_int(delay, 1, lo=0, hi=1)
     if reg_u == "USA" and dly_i == 0:
         return 1.0
     ds_l = str(dataset_id or "").lower()
@@ -432,9 +436,9 @@ def _compute_anti_crowding_score(expr: str, sett: Mapping[str, Any], has_orth: b
 def _apply_turnover_floor_if_raw_pv(expr: str, sett: dict[str, Any], toks: set[str]) -> None:
     from worldquant_brain.shared_constants import NON_FIELD_TOKENS
 
-    if int(sett.get("delay") if sett.get("delay") is not None else 1) != 1:
+    if _safe_int(sett.get("delay"), 1, lo=0, hi=1) != 1:
         return
-    if int(sett.get("decay") or 0) > 1:
+    if _safe_int(sett.get("decay"), 0, lo=0, hi=252) > 1:
         return
     data_toks = {str(t).lower() for t in toks} - NON_FIELD_TOKENS
     if not data_toks or not data_toks.issubset(_RAW_PV_FIELDS):
@@ -708,7 +712,9 @@ def load_ai_tuned_pool_batch(
                         if _turbo_items:
                             _now_t_iso = datetime.now(timezone.utc).isoformat()
                             _claimed_turbo: list[dict[str, Any]] = []
+                            _staged_turbo_hashes: list[str] = []
                             for _tb_try, _tb_wait in enumerate((0.15, 0.4, 0.8)):
+                                _staged_turbo_hashes.clear()
                                 try:
                                     with conn:
                                         conn.execute("BEGIN IMMEDIATE")
@@ -726,7 +732,8 @@ def load_ai_tuned_pool_batch(
                                                 (_th1, "", _tbid, _tj["expression"], _treg, _now_t_iso),
                                             )
                                             if _cur_t.rowcount == 1:
-                                                seen_hashes.add(_th1)
+                                                if _th1:
+                                                    _staged_turbo_hashes.append(_th1)
                                                 if _th2 and _th2 != _th1:
                                                     conn.execute(
                                                         """
@@ -736,13 +743,15 @@ def load_ai_tuned_pool_batch(
                                                         """,
                                                         (_th2, "", _tbid, _tj["expression"], _treg, _now_t_iso),
                                                     )
-                                                    seen_hashes.add(_th2)
+                                                    _staged_turbo_hashes.append(_th2)
                                                 _claimed_turbo.append(_tj)
+                                    seen_hashes.update(_staged_turbo_hashes)
                                     _turbo_lock_failed = False
                                     break
                                 except sqlite3.OperationalError as _tlock_exc:
                                     _logger.debug("triage turbo BEGIN IMMEDIATE retry %d: %s", _tb_try + 1, _tlock_exc)
                                     _claimed_turbo.clear()
+                                    _staged_turbo_hashes.clear()
                                     _turbo_lock_failed = True
                                     if _tb_try < 2:
                                         time.sleep(_tb_wait)
@@ -1485,25 +1494,38 @@ def load_ai_tuned_pool_batch(
 
         now_iso = datetime.now(timezone.utc).isoformat()
         claimed_jobs: list[dict[str, Any]] = []
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
-            for batch_id, parent_id, chash, job in selected:
-                cur = conn.execute(
-                    """
-                    INSERT OR IGNORE INTO ai_tuned_ingest_history
-                        (candidate_hash, parent_alpha_id, batch_id, expression, region, status, ingested_at)
-                    VALUES (?, ?, ?, ?, ?, 'DISPATCHED', ?)
-                    """,
-                    (chash, parent_id, batch_id, job["expression"], job["settings"]["region"], now_iso),
-                )
-                if cur.rowcount == 1:
-                    claimed_jobs.append(job)
+        _slow_lock_failed = False
+        for _sl_try, _sl_wait in enumerate((0.15, 0.4, 0.8)):
+            try:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    for batch_id, parent_id, chash, job in selected:
+                        cur = conn.execute(
+                            """
+                            INSERT OR IGNORE INTO ai_tuned_ingest_history
+                                (candidate_hash, parent_alpha_id, batch_id, expression, region, status, ingested_at)
+                            VALUES (?, ?, ?, ?, ?, 'DISPATCHED', ?)
+                            """,
+                            (chash, parent_id, batch_id, job["expression"], job["settings"]["region"], now_iso),
+                        )
+                        if cur.rowcount == 1:
+                            claimed_jobs.append(job)
+                _slow_lock_failed = False
+                break
+            except sqlite3.OperationalError as _sl_exc:
+                _logger.debug("slow pool BEGIN IMMEDIATE retry %d: %s", _sl_try + 1, _sl_exc)
+                claimed_jobs.clear()
+                _slow_lock_failed = True
+                if _sl_try < 2:
+                    time.sleep(_sl_wait)
+        if _slow_lock_failed:
+            return []
         if claimed_jobs:
             for _cj in claimed_jobs:
                 _cjh = str(_cj.get("ai_tuned_hash") or "").strip()
                 if _cjh:
                     seen_hashes.add(_cjh)
-            _SEEN_HASHES_COUNT[_db_cache_k] = _row_cnt_now + len(claimed_jobs)
+            _SEEN_HASHES_COUNT[_db_cache_k] = int((conn.execute("SELECT COUNT(*) FROM ai_tuned_ingest_history").fetchone() or [0])[0])
             _LAST_DISPATCHED_REG_BY_DB[_db_cache_k] = anchor_sig[0]
         return claimed_jobs
 
@@ -1592,6 +1614,8 @@ def prune_dispatched_ai_tuned_batches(
     cutoff_sec = max(1, int(max_age_days)) * 86400.0
     pruned: list[str] = []
     for bf in batch_files:
+        if bf.name == _MASTER_BATCH_FILENAME:
+            continue
         try:
             age_sec = ref_now - bf.stat().st_mtime
             if age_sec < cutoff_sec:

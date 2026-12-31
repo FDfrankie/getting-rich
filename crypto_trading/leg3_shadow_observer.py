@@ -69,10 +69,19 @@ def _load_daily_close_panel(market_cache_dir: Path, symbols: tuple[str, ...] = S
         if df.empty:
             continue
         ts_col = "OpenTime" if "OpenTime" in df.columns else ("open_time" if "open_time" in df.columns else df.columns[0])
-        c_col = "Close" if "Close" in df.columns else ("close" if "close" in df.columns else df.columns[4])
-        idx = pd.to_datetime(df[ts_col], unit="ms", utc=True, errors="coerce")
+        c_col = "Close" if "Close" in df.columns else ("close" if "close" in df.columns else (df.columns[4] if len(df.columns) > 4 else df.columns[-1]))
+        raw_ts = df[ts_col]
+        num_ts = pd.to_numeric(raw_ts, errors="coerce")
+        if num_ts.notna().any():
+            ts_unit = "s" if float(num_ts.dropna().abs().median()) < 1e11 else "ms"
+            idx = pd.to_datetime(num_ts, unit=ts_unit, utc=True, errors="coerce")
+        else:
+            idx = pd.to_datetime(raw_ts, utc=True, errors="coerce")
         vals = pd.to_numeric(df[c_col], errors="coerce")
-        s = pd.Series(vals.to_numpy(dtype=float), index=idx).dropna()
+        s = pd.Series(vals.to_numpy(dtype=float), index=idx)
+        s = s[s.index.notna()].dropna()
+        if s.empty:
+            continue
         s = s[~s.index.duplicated(keep="last")].sort_index()
         series_map[sym] = s
     if not series_map:
@@ -193,9 +202,13 @@ def compute_blend_bc_weights(
     common = [c for c in wb.columns if c in wc.columns]
     if not common:
         return pd.DataFrame(0.0, index=close_df.index, columns=[])
-    tot = max(1e-12, float(b_weight) + float(c_weight))
-    bw = float(b_weight) / tot
-    cw = float(c_weight) / tot
+    bw_raw = max(0.0, float(b_weight)) if math.isfinite(float(b_weight)) else 0.5
+    cw_raw = max(0.0, float(c_weight)) if math.isfinite(float(c_weight)) else 0.5
+    tot = bw_raw + cw_raw
+    if tot <= 1e-12:
+        bw, cw = 0.5, 0.5
+    else:
+        bw, cw = bw_raw / tot, cw_raw / tot
     blend = wb[common].fillna(0.0) * bw + wc[common].fillna(0.0) * cw
     row_net = blend.sum(axis=1)
     active_cnt = (blend.abs() > 1e-9).sum(axis=1).replace(0, np.nan)
@@ -219,6 +232,8 @@ def load_daily_funding_panel(
         if not cand.is_file():
             cand = market_cache_dir / f"{sym}_funding_hist.csv"
         if not cand.is_file():
+            cand = market_cache_dir / f"{sym}_funding_500.csv"
+        if not cand.is_file():
             continue
         try:
             df = pd.read_csv(cand)
@@ -227,12 +242,17 @@ def load_daily_funding_panel(
             ts_col = next((c for c in ("FundingTime", "fundingTime", "OpenTime", "timestamp", "time") if c in df.columns), df.columns[0])
             fr_col = next((c for c in ("FundingRate", "fundingRate", "funding_rate", "rate") if c in df.columns), df.columns[-1])
             raw_ts = df[ts_col]
-            if pd.api.types.is_numeric_dtype(raw_ts):
-                idx = pd.to_datetime(pd.to_numeric(raw_ts, errors="coerce"), unit="ms", utc=True, errors="coerce")
+            num_ts = pd.to_numeric(raw_ts, errors="coerce")
+            if num_ts.notna().any():
+                ts_unit = "s" if float(num_ts.dropna().abs().median()) < 1e11 else "ms"
+                idx = pd.to_datetime(num_ts, unit=ts_unit, utc=True, errors="coerce")
             else:
                 idx = pd.to_datetime(raw_ts, utc=True, errors="coerce")
             vals = pd.to_numeric(df[fr_col], errors="coerce").fillna(0.0)
-            s = pd.Series(vals.to_numpy(dtype=float), index=idx).dropna()
+            s = pd.Series(vals.to_numpy(dtype=float), index=idx)
+            s = s[s.index.notna()].dropna()
+            if s.empty:
+                continue
             s = s[~s.index.duplicated(keep="last")].sort_index()
             daily_s = s.resample("1D").sum()
             daily_s.index = daily_s.index.normalize()
@@ -540,7 +560,12 @@ def _refresh_closed_market_cache(
                 if df_old.empty or "OpenTime" not in df_old.columns:
                     continue
                 ts_col_name = "OpenTime" if "OpenTime" in df_old.columns else ("open_time" if "open_time" in df_old.columns else df_old.columns[0])
-                last_ot = int(pd.to_numeric(df_old[ts_col_name], errors="coerce").dropna().max())
+                valid_ots = pd.to_numeric(df_old[ts_col_name], errors="coerce").dropna()
+                if valid_ots.empty:
+                    continue
+                last_ot = int(valid_ots.max())
+                if last_ot < 100_000_000_000:
+                    last_ot *= 1000
                 url = f"https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval={iv}&startTime={last_ot + 1}&limit=100"
                 with urllib.request.urlopen(url, timeout=8) as kr:
                     klines = json.loads(kr.read().decode("utf-8"))

@@ -1,4 +1,5 @@
 import argparse
+import math
 import os
 import sys
 import threading
@@ -18,6 +19,16 @@ from crypto_trading.config import (
     BINANCE_TESTNET_API_SECRET,
     DEFAULT_SETTLEMENT_CURRENCY,
 )
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
 
 
 def _is_ambiguous_timeout_error(exc: BaseException) -> bool:
@@ -95,7 +106,7 @@ class BinanceTestnetClient:
         self.mock_mode = False
 
         self.exchange = None
-        self._exchange_lock = threading.Lock()
+        self._exchange_lock = threading.RLock()
         self._init_exchange()
 
         self._mock_balance = {"USDT": 15000.0, "USDC": 15000.0, "BTC": 0.05, "ETH": 0.8}
@@ -243,8 +254,9 @@ class BinanceTestnetClient:
             }
 
         try:
-            acc = self.exchange.fapiPrivateV2GetAccount()
-            assets = acc.get("assets", [])
+            with self._exchange_lock:
+                acc = self.exchange.fapiPrivateV2GetAccount()
+            assets = acc.get("assets", []) if isinstance(acc, dict) else []
             total_usdt = 0.0
             free_usdt = 0.0
             upnl_usdt = 0.0
@@ -255,11 +267,13 @@ class BinanceTestnetClient:
             margin_usdc = 0.0
             balances = {}
             for a in assets:
+                if not isinstance(a, dict):
+                    continue
                 asset_name = a.get("asset")
-                wallet_bal = float(a.get("walletBalance", 0.0))
-                avail_bal = float(a.get("availableBalance", 0.0))
-                upnl_val = float(a.get("unrealizedProfit", 0.0) or 0.0)
-                margin_val = float(a.get("marginBalance", wallet_bal + upnl_val) or (wallet_bal + upnl_val))
+                wallet_bal = _safe_float(a.get("walletBalance"), 0.0)
+                avail_bal = _safe_float(a.get("availableBalance"), 0.0)
+                upnl_val = _safe_float(a.get("unrealizedProfit"), 0.0)
+                margin_val = _safe_float(a.get("marginBalance"), wallet_bal + upnl_val)
                 if wallet_bal > 0 or avail_bal > 0:
                     balances[asset_name] = wallet_bal
                 if asset_name == "USDT":
@@ -313,12 +327,15 @@ class BinanceTestnetClient:
             return self._mock_positions
 
         try:
-            pos_data = self.exchange.fapiPrivateV2GetPositionRisk()
+            with self._exchange_lock:
+                pos_data = self.exchange.fapiPrivateV2GetPositionRisk()
             positions = []
-            for p in pos_data:
-                amt = float(p.get("positionAmt", 0.0))
-                if abs(amt) > 0:
-                    sym = p.get("symbol", "")
+            for p in (pos_data if isinstance(pos_data, list) else []):
+                if not isinstance(p, dict):
+                    continue
+                amt = _safe_float(p.get("positionAmt"), 0.0)
+                if abs(amt) > 0.0:
+                    sym = str(p.get("symbol") or "")
                     inferred_side = "LONG" if amt > 0 else "SHORT"
                     raw_pos_side = str(
                         p.get("positionSide")
@@ -327,6 +344,7 @@ class BinanceTestnetClient:
                     ).strip().upper()
                     pos_side = raw_pos_side if raw_pos_side in ("LONG", "SHORT", "BOTH") else inferred_side
                     is_hedge = raw_pos_side in ("LONG", "SHORT")
+                    lev_f = _safe_float(p.get("leverage"), 1.0)
                     positions.append(
                         {
                             "symbol": sym,
@@ -334,9 +352,9 @@ class BinanceTestnetClient:
                             "positionSide": pos_side,
                             "hedge_mode": is_hedge,
                             "contracts": abs(amt),
-                            "entry_price": float(p.get("entryPrice", 0.0)),
-                            "unrealized_pnl": float(p.get("unRealizedProfit", 0.0)),
-                            "leverage": int(float(p.get("leverage", 1) or 1)),
+                            "entry_price": _safe_float(p.get("entryPrice"), 0.0),
+                            "unrealized_pnl": _safe_float(p.get("unRealizedProfit"), 0.0),
+                            "leverage": max(1, int(lev_f)) if lev_f >= 1.0 else 1,
                             "zero_fee": "USDC" in sym,
                         }
                     )
@@ -353,10 +371,14 @@ class BinanceTestnetClient:
         """
         target_symbol = self.format_symbol(symbol)
         raw_symbol = self._to_raw_symbol(symbol)
+        eff_max_spread = _safe_float(max_spread_pct, 0.50)
+        if eff_max_spread <= 0.0:
+            eff_max_spread = 0.50
 
         if self.exchange and self.is_connected:
             try:
-                ob = self.exchange.fapiPublicGetDepth({"symbol": raw_symbol, "limit": 5})
+                with self._exchange_lock:
+                    ob = self.exchange.fapiPublicGetDepth({"symbol": raw_symbol, "limit": 5})
                 bids = ob.get("bids", []) if isinstance(ob, dict) else []
                 asks = ob.get("asks", []) if isinstance(ob, dict) else []
                 if not bids or not asks:
@@ -366,25 +388,25 @@ class BinanceTestnetClient:
                         "spread_pct": None,
                         "bid_depth_top5": 0.0,
                         "ask_depth_top5": 0.0,
-                        "max_spread_pct": max_spread_pct,
+                        "max_spread_pct": eff_max_spread,
                         "reason": "ORDERBOOK_EMPTY",
                     }
-                best_bid = float(bids[0][0])
-                best_ask = float(asks[0][0])
-                if best_bid <= 0 or best_ask <= 0 or best_ask < best_bid:
+                best_bid = _safe_float(bids[0][0], -1.0)
+                best_ask = _safe_float(asks[0][0], -1.0)
+                if best_bid <= 0.0 or best_ask <= 0.0 or best_ask < best_bid:
                     return {
                         "passed": False,
                         "symbol": target_symbol,
                         "spread_pct": None,
                         "bid_depth_top5": 0.0,
                         "ask_depth_top5": 0.0,
-                        "max_spread_pct": max_spread_pct,
+                        "max_spread_pct": eff_max_spread,
                         "reason": "INVALID_ORDERBOOK_PRICES",
                     }
-                bid_depth_top5 = sum(float(b[1]) for b in bids[:5])
-                ask_depth_top5 = sum(float(a[1]) for a in asks[:5])
+                bid_depth_top5 = sum(max(0.0, _safe_float(b[1], 0.0)) for b in bids[:5])
+                ask_depth_top5 = sum(max(0.0, _safe_float(a[1], 0.0)) for a in asks[:5])
                 spread_pct = ((best_ask - best_bid) / best_bid) * 100.0
-                passed = spread_pct <= max_spread_pct and min(bid_depth_top5, ask_depth_top5) > 0.01
+                passed = math.isfinite(spread_pct) and spread_pct <= eff_max_spread and min(bid_depth_top5, ask_depth_top5) > 0.01
                 return {
                     "passed": passed,
                     "symbol": target_symbol,
@@ -466,20 +488,20 @@ class BinanceTestnetClient:
         target_symbol = self.format_symbol(symbol)
         raw_symbol = self._to_raw_symbol(symbol)
 
+        local_pos_f = _safe_float(local_position, 0.0)
         exchange_positions = self.fetch_positions()
-        matched = None
+        remote_amt = 0.0
         for p in exchange_positions:
-            p_sym = p.get("symbol", "")
+            p_sym = str(p.get("symbol") or "")
             if p_sym == target_symbol or p_sym == raw_symbol:
-                matched = p
-                break
-
-        remote_amt = (
-            matched["contracts"]
-            if (matched and matched.get("side") == "LONG")
-            else (-matched["contracts"] if (matched and matched.get("side") == "SHORT") else 0.0)
-        )
-        discrepancy = round(abs(local_position - remote_amt), 6)
+                c_val = _safe_float(p.get("contracts"), 0.0)
+                p_side = str(p.get("side") or "").upper()
+                if p_side == "LONG":
+                    remote_amt += c_val
+                elif p_side == "SHORT":
+                    remote_amt -= c_val
+        remote_amt = round(remote_amt, 8)
+        discrepancy = round(abs(local_pos_f - remote_amt), 6)
         in_sync = discrepancy < 1e-4
 
         return {
@@ -525,8 +547,21 @@ class BinanceTestnetClient:
         post_only: bool = False,
     ) -> dict[str, Any]:
         """掛單或送出市價單 (支援 USDC 0 費率撮合與 Liquidity Guard)"""
-        side = side.upper()
-        order_type = order_type.upper()
+        side = str(side or "").strip().upper()
+        order_type = str(order_type or "").strip().upper()
+        if side not in ("BUY", "SELL"):
+            return {"success": False, "ambiguous_timeout": False, "mode": "INVALID_ORDER_PARAMS", "error": f"Invalid side: {side}", "message": f"無效下單方向: {side}"}
+        amt_f = _safe_float(amount, -1.0)
+        if amt_f <= 0.0:
+            return {"success": False, "ambiguous_timeout": False, "mode": "INVALID_ORDER_PARAMS", "error": f"Invalid amount: {amount}", "message": f"無效下單數量: {amount}"}
+        amount = amt_f
+        if price is not None:
+            px_f = _safe_float(price, -1.0)
+            if px_f <= 0.0:
+                return {"success": False, "ambiguous_timeout": False, "mode": "INVALID_ORDER_PARAMS", "error": f"Invalid price: {price}", "message": f"無效限價價格: {price}"}
+            price = px_f
+        elif order_type == "LIMIT":
+            return {"success": False, "ambiguous_timeout": False, "mode": "INVALID_ORDER_PARAMS", "error": "LIMIT order requires positive price", "message": "限價單必須提供有效價格"}
         target_symbol = self.format_symbol(symbol)
         raw_symbol = self._to_raw_symbol(symbol)
         fee_rate = 0.0 if self.settlement == "USDC" else (0.0002 if (order_type == "LIMIT" and post_only) else 0.0005)
@@ -545,7 +580,9 @@ class BinanceTestnetClient:
 
         if self.mock_mode or not self.is_connected or not self.exchange:
             ticker = self.fetch_ticker(target_symbol)
-            exec_price = price if (order_type == "LIMIT" and price) else ticker["last"]
+            exec_price = price if (order_type == "LIMIT" and price) else _safe_float(ticker.get("last"), -1.0)
+            if exec_price <= 0.0:
+                return {"success": False, "ambiguous_timeout": False, "mode": "MOCK_TICKER_UNAVAILABLE", "error": "Mock ticker unavailable", "message": "無法取得有效報價"}
             order_info = {
                 "id": f"testnet_ord_{int(time.time() * 1000)}",
                 "symbol": target_symbol,
@@ -600,13 +637,14 @@ class BinanceTestnetClient:
                 closing_position_side=closing_position_side,
                 post_only=post_only,
             )
-            if endpoint == "/fapi/v1/algoOrder":
-                if hasattr(self.exchange, "fapiPrivatePostAlgoOrder"):
-                    order = self.exchange.fapiPrivatePostAlgoOrder(params)
+            with self._exchange_lock:
+                if endpoint == "/fapi/v1/algoOrder":
+                    if hasattr(self.exchange, "fapiPrivatePostAlgoOrder"):
+                        order = self.exchange.fapiPrivatePostAlgoOrder(params)
+                    else:
+                        order = self.exchange.request("algoOrder", "fapiPrivate", "POST", params)
                 else:
-                    order = self.exchange.request("algoOrder", "fapiPrivate", "POST", params)
-            else:
-                order = self.exchange.fapiPrivatePostOrder(params)
+                    order = self.exchange.fapiPrivatePostOrder(params)
             return {
                 "success": True,
                 "mode": "OFFICIAL_BINANCE_TESTNET",
@@ -674,10 +712,10 @@ class BinanceTestnetClient:
             "EXPIRED": "expired",
         }
         norm_status = status_map.get(raw_status, raw_status.lower() or "open")
-        orig_qty = float(raw_order.get("origQty") or raw_order.get("amount") or 0.0)
-        exec_qty = float(raw_order.get("executedQty") or raw_order.get("filled") or 0.0)
-        avg_px = float(raw_order.get("avgPrice") or raw_order.get("average") or 0.0)
-        limit_px = float(raw_order.get("price") or 0.0)
+        orig_qty = _safe_float(raw_order.get("origQty") if raw_order.get("origQty") not in (None, "") else raw_order.get("amount"), 0.0)
+        exec_qty = _safe_float(raw_order.get("executedQty") if raw_order.get("executedQty") not in (None, "") else raw_order.get("filled"), 0.0)
+        avg_px = _safe_float(raw_order.get("avgPrice") if raw_order.get("avgPrice") not in (None, "") else raw_order.get("average"), 0.0)
+        limit_px = _safe_float(raw_order.get("price"), 0.0)
         return {
             **raw_order,
             "id": str(raw_order.get("orderId") or raw_order.get("id") or ""),
@@ -697,14 +735,18 @@ class BinanceTestnetClient:
         """Fetch remote order status for limit-order fill reconciliation."""
         target_symbol = self.format_symbol(symbol)
         raw_symbol = self._to_raw_symbol(target_symbol)
+        oid_str = "" if order_id is None else str(order_id).strip()
+        if not oid_str:
+            return {"id": "", "symbol": target_symbol, "status": "unknown", "filled": 0.0, "amount": 0.0, "error": "EMPTY_ORDER_ID"}
         if self.mock_mode or not self.is_connected or not self.exchange:
-            return {"id": str(order_id), "symbol": target_symbol, "status": "open", "filled": 0.0, "amount": 0.0}
+            return {"id": oid_str, "symbol": target_symbol, "status": "open", "filled": 0.0, "amount": 0.0}
         params: dict[str, Any] = {"symbol": raw_symbol}
-        if str(order_id).isdigit():
-            params["orderId"] = int(order_id)
+        if oid_str.isdigit():
+            params["orderId"] = int(oid_str)
         else:
-            params["origClientOrderId"] = str(order_id)
-        raw = self.exchange.fapiPrivateGetOrder(params)
+            params["origClientOrderId"] = oid_str
+        with self._exchange_lock:
+            raw = self.exchange.fapiPrivateGetOrder(params)
         return self._normalize_binance_order(raw if isinstance(raw, dict) else {}, target_symbol)
 
     def fetch_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
@@ -743,7 +785,8 @@ class BinanceTestnetClient:
         elif order_id is not None:
             params["origClientOrderId"] = str(order_id)
         try:
-            raw = self.exchange.fapiPrivateDeleteOrder(params)
+            with self._exchange_lock:
+                raw = self.exchange.fapiPrivateDeleteOrder(params)
             norm = self._normalize_binance_order(raw if isinstance(raw, dict) else {}, target_symbol)
             norm["success"] = True
             return norm
@@ -794,7 +837,8 @@ class BinanceTestnetClient:
                         hedge_mode=is_hedge,
                         closing_position_side=pos_side if is_hedge else None,
                     )
-                    self.exchange.fapiPrivatePostOrder(close_params)
+                    with self._exchange_lock:
+                        self.exchange.fapiPrivatePostOrder(close_params)
                     count += 1
                 except Exception as e:
                     print(f"[!] 幣安合約測試網平倉 {pos.get('symbol')} 異常: {e}")

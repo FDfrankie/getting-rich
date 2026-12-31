@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -76,11 +77,38 @@ def _pick_supported_neutralization(region: str, preferred: tuple[str, ...], *, e
     return "MARKET"
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return float(default)
+    try:
+        out = float(val)
+        return out if math.isfinite(out) else float(default)
+    except (TypeError, ValueError, OverflowError):
+        return float(default)
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return int(default)
+    try:
+        f = float(val)
+        return int(f) if math.isfinite(f) else int(default)
+    except (TypeError, ValueError, OverflowError):
+        return int(default)
+
+
+def _clamp_trunc(val: Any, cap: float = 0.04) -> float:
+    v = _safe_float(val, cap)
+    if v <= 0.0:
+        return float(cap)
+    return min(float(cap), v)
+
+
 def _clamp_repair_decay(region: str, delay: int, min_decay: int, current_decay: Any) -> int:
-    cur = int(current_decay) if current_decay is not None else 4
-    if str(region or "").strip().upper() == "USA" and int(delay) == 0:
+    cur = _safe_int(current_decay, 4)
+    if str(region or "").strip().upper() == "USA" and _safe_int(delay, 1) == 0:
         return min(4, max(0, cur))
-    return max(int(min_decay), cur)
+    return max(_safe_int(min_decay, 0), cur)
 
 
 def build_failure_repair_mutations(
@@ -93,7 +121,7 @@ def build_failure_repair_mutations(
     if not expr:
         return []
     reg = str(settings.get("region") or "USA").strip().upper() or "USA"
-    dly = int(settings.get("delay") if settings.get("delay") is not None else 1)
+    dly = _safe_int(settings.get("delay"), 1)
     base_s = dict(settings)
     base_s["region"] = reg
     base_s["delay"] = dly
@@ -132,7 +160,7 @@ def build_failure_repair_mutations(
     if "LOW_ROBUST_UNIVERSE_SHARPE" in codes_u or "LOW_SUB_UNIVERSE_SHARPE" in codes_u:
         s1 = dict(base_s)
         s1["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), exclude=orig_neut)
-        s1["truncation"] = min(0.04, float(s1.get("truncation") or 0.04))
+        s1["truncation"] = _clamp_trunc(s1.get("truncation"), 0.04)
         s1["decay"] = _clamp_repair_decay(reg, dly, 6, s1.get("decay"))
         m_expr = expr if (has_semicolon or _has_wrapper(expr, "group_neutralize") or _heavy_cnt >= 5) else f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
         muts.append(("FIX_ROBUST_UNIV_GROUP_NEUT", m_expr, s1))
@@ -267,7 +295,7 @@ def build_failure_repair_mutations(
             slow_expr = f"winsorize(zscore(ts_decay_linear({slow_expr}, 10)), std=3.0)"
             s5_hump = dict(s5)
             s5_hump["decay"] = _clamp_repair_decay(reg, dly, 4, s5_hump.get("decay"))
-            s5_hump["truncation"] = min(0.04, float(s5_hump.get("truncation") or 0.04))
+            s5_hump["truncation"] = _clamp_trunc(s5_hump.get("truncation"), 0.04)
             _hump_expr = f"hump(winsorize(zscore(ts_decay_linear({_replace_short_window(expr, min_win=30)}, 12)), std=3.0), hump=0.002)"
             muts.append(("FIX_LADDER_SLOW_DECAY12_HUMP", _hump_expr, s5_hump))
         if dly != 0 or slow_expr != expr:
@@ -276,21 +304,21 @@ def build_failure_repair_mutations(
             _gm_expr = f"group_neutralize(winsorize(vector_neut(ts_decay_linear({_replace_short_window(expr, min_win=40)}, 8), group_mean(returns, 1, subindustry)), std=3.0), subindustry)"
             s5b = dict(s5)
             s5b["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "CROWDING", "STATISTICAL"), exclude=orig_neut)
-            s5b["truncation"] = min(0.04, float(s5b.get("truncation") or 0.04))
+            s5b["truncation"] = _clamp_trunc(s5b.get("truncation"), 0.04)
             s5b["decay"] = _clamp_repair_decay(reg, dly, 4, s5b.get("decay"))
             muts.append(("FIX_LADDER_GMEAN_NEUT_W40", _gm_expr, s5b))
 
     if "LOW_DURATION" in codes_u:
         s6 = dict(base_s)
         s6["decay"] = _clamp_repair_decay(reg, dly, 8, s6.get("decay"))
-        s6["truncation"] = min(0.04, float(s6.get("truncation") or 0.04))
+        s6["truncation"] = _clamp_trunc(s6.get("truncation"), 0.04)
         dur_expr = expr if (has_semicolon or has_tvr_wrap or _heavy_cnt >= 5) else f"winsorize(zscore(ts_decay_linear(ts_backfill({expr}, 60), 12)), std=3.0)"
         muts.append(("FIX_LOW_DURATION_BACKFILL12", dur_expr, s6))
 
     if "LOW_MARGIN" in codes_u:
         s_mg = dict(base_s)
         s_mg["decay"] = _clamp_repair_decay(reg, dly, 10, s_mg.get("decay"))
-        s_mg["truncation"] = min(0.04, float(s_mg.get("truncation") or 0.04))
+        s_mg["truncation"] = _clamp_trunc(s_mg.get("truncation"), 0.04)
         mg_expr = _replace_short_window(expr, min_win=15) if (has_semicolon or has_tvr_wrap or _heavy_cnt >= 5) else f"hump({expr}, hump=0.003)"
         muts.append(("FIX_LOW_MARGIN_DECAY_HUMP", mg_expr, s_mg))
 
@@ -710,9 +738,10 @@ def run_post_mortem_auto_repair(
 
                 _src_ds = str(src.get("dataset_id") or "post_mortem_repair")
                 sr = score_alpha_with_surrogate(m_expr, region=reg, dataset_id=_src_ds, delay=dly)
-                pp = float(sr.get("pass_prob") or 0.0)
-                cr = float(sr.get("corr_risk_prob") or 0.0)
-                _eff_corr_thr = resolve_effective_corr_threshold(float(max_corr_risk), sr)
+                pp = _safe_float(sr.get("pass_prob"), 0.0)
+                _raw_cr = sr.get("corr_risk_prob")
+                cr = 0.0 if _raw_cr is None else _safe_float(_raw_cr, 1.0)
+                _eff_corr_thr = resolve_effective_corr_threshold(_safe_float(max_corr_risk, 0.70), sr)
                 _enforce_corr_gate = (
                     tag != "FIX_OLD_SIM_REFRESH"
                     and bool(sr.get("surrogate_active"))

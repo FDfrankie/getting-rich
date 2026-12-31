@@ -57,7 +57,7 @@ def _load_daily_risk_state() -> dict[str, Any]:
         if not cand.is_file():
             continue
         try:
-            data = json.loads(cand.read_text(encoding="utf-8"))
+            data = json.loads(cand.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
                 return data
         except Exception as exc:
@@ -106,22 +106,42 @@ def compute_covariance_risk_parity_weights(
     import math as _m
     import numpy as _np
 
+    def _safe_fin(raw_val: Any, default: float) -> float:
+        if raw_val is None or isinstance(raw_val, bool):
+            return float(default)
+        try:
+            fv = float(raw_val)
+            return fv if _m.isfinite(fv) else float(default)
+        except (TypeError, ValueError, OverflowError):
+            return float(default)
+
     if returns_df is None or returns_df.empty or not signals:
         return {k: 0.0 for k in signals}
-    active_syms = [
-        sym for sym, s_val in signals.items()
-        if sym in returns_df.columns and s_val is not None and _m.isfinite(float(s_val)) and abs(float(s_val)) > 1e-8
-    ]
+    clean_signals: dict[str, float] = {}
+    for sym, s_val in signals.items():
+        if sym not in returns_df.columns or s_val is None or isinstance(s_val, bool):
+            continue
+        try:
+            sf = float(s_val)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if _m.isfinite(sf) and abs(sf) > 1e-8:
+            clean_signals[sym] = sf
+    active_syms = list(clean_signals.keys())
     if not active_syms:
         return {k: 0.0 for k in signals}
+    eff_target_vol = max(0.01, _safe_fin(target_portfolio_vol, 0.40))
+    eff_max_lev = max(0.0, _safe_fin(max_gross_leverage, 1.5))
     sub = returns_df[active_syms].apply(pd.to_numeric, errors="coerce").replace([_np.inf, -_np.inf], _np.nan).dropna()
     out: dict[str, float] = {k: 0.0 for k in signals}
+    if eff_max_lev <= 1e-12:
+        return out
     if len(sub) < 10:
         n_act = len(active_syms)
         eq_b = 1.0 / float(n_act)
-        raw_w = _np.array([max(-1.0, min(1.0, float(signals[s]))) * eq_b for s in active_syms], dtype=float)
+        raw_w = _np.array([max(-1.0, min(1.0, clean_signals[s])) * eq_b for s in active_syms], dtype=float)
         gross = float(_np.sum(_np.abs(raw_w)))
-        scale = min(1.0, float(max_gross_leverage) / max(gross, 1e-8))
+        scale = min(1.0, eff_max_lev / max(gross, 1e-8))
         for s, wv in zip(active_syms, raw_w * scale):
             out[s] = round(float(wv), 6)
         return out
@@ -151,13 +171,13 @@ def compute_covariance_risk_parity_weights(
         base_b = _np.full(n_k, 1.0 / n_k, dtype=float)
     else:
         base_b /= b_sum
-    sig_vec = _np.array([max(-1.0, min(1.0, float(signals[s]))) for s in active_syms], dtype=float)
+    sig_vec = _np.array([max(-1.0, min(1.0, clean_signals[s])) for s in active_syms], dtype=float)
     w_tilde = sig_vec * base_b
     port_var = float(w_tilde @ sigma @ w_tilde)
     port_vol = _m.sqrt(max(port_var, 1e-8))
     gross_tilde = float(_np.sum(_np.abs(w_tilde)))
-    vol_scale = float(target_portfolio_vol) / max(port_vol, 1e-8)
-    lev_cap_scale = float(max_gross_leverage) / max(gross_tilde, 1e-8)
+    vol_scale = eff_target_vol / max(port_vol, 1e-8)
+    lev_cap_scale = eff_max_lev / max(gross_tilde, 1e-8)
     eff_scale = min(vol_scale, lev_cap_scale)
     w_final = w_tilde * eff_scale
     for s, wv in zip(active_syms, w_final):
@@ -173,9 +193,20 @@ def allocate_trend_sleeve_risk_bucket(
     max_gross_leverage: float = 1.0,
     active_symbols: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> dict[str, Any]:
-    eq = max(0.0, float(total_equity_usdt or 0.0))
-    ratio = max(0.10, min(0.85, float(sleeve_budget_ratio)))
-    lev = max(0.25, min(2.0, float(max_gross_leverage)))
+    import math as _m
+
+    def _safe_nonneg(raw_val: Any, default: float = 0.0) -> float:
+        if raw_val is None or isinstance(raw_val, bool):
+            return float(default)
+        try:
+            fv = float(raw_val)
+            return max(0.0, fv) if _m.isfinite(fv) else float(default)
+        except (TypeError, ValueError, OverflowError):
+            return float(default)
+
+    eq = _safe_nonneg(total_equity_usdt, 0.0)
+    ratio = max(0.10, min(0.85, _safe_nonneg(sleeve_budget_ratio, TREND_SLEEVE_DEFAULT_WEIGHT)))
+    lev = max(0.25, min(2.0, _safe_nonneg(max_gross_leverage, 1.0)))
     syms = [_normalize_usdt_symbol(s) for s in _resolve_trend_sleeve_symbols()]
     eff_syms = syms
     if active_symbols is not None:
@@ -184,9 +215,9 @@ def allocate_trend_sleeve_risk_bucket(
         if _inter:
             eff_syms = _inter
     if sleeve_weights:
-        raw_w = {s: max(0.0, float(sleeve_weights.get(s, sleeve_weights.get(s.replace("/", ""), 0.0)) or 0.0)) for s in eff_syms}
+        raw_w = {s: _safe_nonneg(sleeve_weights.get(s, sleeve_weights.get(s.replace("/", ""), 0.0)), 0.0) for s in eff_syms}
         w_sum = sum(raw_w.values())
-        norm_w = {s: (raw_w[s] / w_sum) for s in eff_syms} if w_sum > 1e-12 else {s: 1.0 / len(eff_syms) for s in eff_syms}
+        norm_w = {s: (raw_w[s] / w_sum) for s in eff_syms} if (w_sum > 1e-12 and _m.isfinite(w_sum)) else {s: 1.0 / len(eff_syms) for s in eff_syms}
     else:
         norm_w = {s: 1.0 / len(eff_syms) for s in eff_syms}
     sleeve_notional = eq * ratio * lev

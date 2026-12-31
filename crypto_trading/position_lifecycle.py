@@ -10,6 +10,16 @@ from typing import Any
 _P427_PROFIT_LOCK_AND_MAX_HOLD_EXIT = True
 
 
+def _safe_finite_nonneg(raw_val: Any, default: float = 0.0) -> float:
+    if raw_val is None or isinstance(raw_val, bool):
+        return float(default)
+    try:
+        fv = float(raw_val)
+    except (TypeError, ValueError):
+        return float(default)
+    return fv if (math.isfinite(fv) and fv >= 0.0) else float(default)
+
+
 class PositionLifecycleMixin:
     """Manages position cooldowns, flat resets, stop ratcheting, partial TP, and Chandelier trails."""
 
@@ -28,9 +38,9 @@ class PositionLifecycleMixin:
             remaining_qty=0.0,
             status="CANCELLED",
         )
-        """Reset all position-scoped fields cleanly when position reaches FLAT."""
-        if float(getattr(self, "entry_price", 0.0) or 0.0) > 0.0:
-            self._last_known_entry_price = float(self.entry_price)
+        _prev_ep = _safe_finite_nonneg(getattr(self, "entry_price", 0.0), 0.0)
+        if _prev_ep > 0.0:
+            self._last_known_entry_price = _prev_ep
         if str(getattr(self, "position_side", "FLAT") or "FLAT").upper() in ("LONG", "SHORT"):
             self._last_known_position_side = str(self.position_side).upper()
         self.position = 0.0
@@ -223,6 +233,9 @@ class PositionLifecycleMixin:
                     safe_open = _bo
             except (TypeError, ValueError):
                 safe_open = None
+        atr = _safe_finite_nonneg(atr, 0.0)
+        min_qty = _safe_finite_nonneg(min_qty, 0.0)
+        partial_tp_mult = _safe_finite_nonneg(partial_tp_mult, 0.0)
         norm_side = str(side or "").strip().upper()
         if norm_side not in ("LONG", "SHORT"):
             return False
@@ -461,16 +474,17 @@ class PositionLifecycleMixin:
             return
         _getter = row.get if hasattr(row, "get") else (lambda k, d=None: getattr(row, k, d))
         norm_side = str(side or "").strip().upper()
+        _cur_sl = _safe_finite_nonneg(getattr(self, "active_stop_loss", 0.0), 0.0)
         try:
-            if norm_side == "LONG" and (current_price - self.entry_price) >= 1.0 * atr:
+            if norm_side == "LONG" and (current_price - _entry_px) >= 1.0 * atr:
                 tl = float(_getter("tl_up_support", float("nan")))
-                if math.isfinite(tl) and self.entry_price < tl < current_price - 0.35 * atr:
-                    self.active_stop_loss = max(self.active_stop_loss, tl - 0.25 * atr)
-            elif norm_side == "SHORT" and (self.entry_price - current_price) >= 1.0 * atr:
+                if math.isfinite(tl) and _entry_px < tl < current_price - 0.35 * atr:
+                    self.active_stop_loss = max(_cur_sl, tl - 0.25 * atr)
+            elif norm_side == "SHORT" and (_entry_px - current_price) >= 1.0 * atr:
                 tl = float(_getter("tl_dn_resist", float("nan")))
-                if math.isfinite(tl) and (current_price + 0.35 * atr) < tl < self.entry_price:
+                if math.isfinite(tl) and (current_price + 0.35 * atr) < tl < _entry_px:
                     cand_sl = tl + 0.25 * atr
-                    self.active_stop_loss = min(self.active_stop_loss, cand_sl) if self.active_stop_loss > 0.0 else cand_sl
+                    self.active_stop_loss = min(_cur_sl, cand_sl) if _cur_sl > 0.0 else cand_sl
         except (TypeError, ValueError) as _exc_l461:
             _logger.debug("Suppressed %s at position_lifecycle.py:461: %s", type(_exc_l461).__name__, _exc_l461)
 

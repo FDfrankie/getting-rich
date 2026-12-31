@@ -62,11 +62,15 @@ def compute_rebalance_order(
     raw_unrl = _coerce_float_or_nan(unrealized_loss_pct)
     raw_dd = _coerce_float_or_nan(daily_dd_pct)
     atr_p = max(0.002, raw_atr_p) if (math.isfinite(raw_atr_p) and raw_atr_p > 0.0) else 0.02
+    max_w = max(0.01, _finite_float_default(cfg.max_weight, 1.0))
+    deadband = max(0.0, _finite_float_default(cfg.deadband, 0.05))
+    min_notional = max(0.0, _finite_float_default(cfg.min_rebalance_notional_usdt, 25.0))
+    max_daily_dd = max(0.001, _finite_float_default(cfg.max_portfolio_daily_dd, 0.03))
     emg_mult = max(0.5, _finite_float_default(cfg.emergency_atr_mult, 4.5))
     emg_stop_pct = min(0.20, max(0.005, emg_mult * atr_p))
 
     if not all(math.isfinite(v) for v in (raw_eq, raw_px, raw_cur_w, raw_tgt_w)) or raw_eq <= 0.0 or raw_px <= 0.0:
-        safe_cur = max(-cfg.max_weight, min(cfg.max_weight, raw_cur_w)) if math.isfinite(raw_cur_w) else 0.0
+        safe_cur = max(-max_w, min(max_w, raw_cur_w)) if math.isfinite(raw_cur_w) else 0.0
         return {
             "action": "HOLD",
             "order_type": "NONE",
@@ -81,8 +85,8 @@ def compute_rebalance_order(
 
     eq = max(0.0, raw_eq)
     px = max(0.0, raw_px)
-    cur_w = max(-cfg.max_weight, min(cfg.max_weight, raw_cur_w))
-    tgt_w = max(-cfg.max_weight, min(cfg.max_weight, raw_tgt_w))
+    cur_w = max(-max_w, min(max_w, raw_cur_w))
+    tgt_w = max(-max_w, min(max_w, raw_tgt_w))
 
     if abs(cur_w) > 1e-6 and math.isfinite(raw_unrl) and raw_unrl >= emg_stop_pct:
         delta_w = -cur_w
@@ -99,8 +103,9 @@ def compute_rebalance_order(
             "reason": f"ATR_EMERGENCY_STOP({raw_unrl:.4f}>={emg_stop_pct:.4f})",
         }
 
-    soft_stop_pct = min(emg_stop_pct * 0.85, max(0.004, float(cfg.soft_unwind_atr_mult) * atr_p))
-    cut_frac = max(0.10, min(0.90, float(cfg.soft_unwind_cut_fraction)))
+    soft_mult = max(0.0, _finite_float_default(cfg.soft_unwind_atr_mult, 2.8))
+    soft_stop_pct = min(emg_stop_pct * 0.85, max(0.004, soft_mult * atr_p))
+    cut_frac = max(0.10, min(0.90, _finite_float_default(cfg.soft_unwind_cut_fraction, 0.50)))
     if (
         (not bool(soft_unwind_latched))
         and abs(cur_w) > 1e-6
@@ -110,11 +115,11 @@ def compute_rebalance_order(
         and (tgt_w * cur_w > 0.0 and abs(tgt_w) > abs(cur_w) * (1.0 - cut_frac) + 1e-6)
     ):
         tgt_soft = cur_w * (1.0 - cut_frac)
-        if abs(tgt_soft) * eq < cfg.min_rebalance_notional_usdt:
+        if abs(tgt_soft) * eq < min_notional:
             tgt_soft = 0.0
         delta_w = tgt_soft - cur_w
         notional = abs(delta_w) * eq
-        if notional >= cfg.min_rebalance_notional_usdt or tgt_soft == 0.0:
+        if notional >= min_notional or tgt_soft == 0.0:
             _su_side = "SELL" if cur_w > 0.0 else "BUY"
             _su_qty = round(notional / px, 8) if px > 0.0 else 0.0
             _CoreRebalanceDecision(
@@ -139,11 +144,11 @@ def compute_rebalance_order(
             }
 
     is_risk_increasing = (abs(tgt_w) > abs(cur_w) + 1e-9) or (cur_w * tgt_w < 0.0)
-    if is_risk_increasing and ((not math.isfinite(raw_dd)) or (not math.isfinite(raw_unrl)) or raw_dd >= cfg.max_portfolio_daily_dd):
+    if is_risk_increasing and ((not math.isfinite(raw_dd)) or (not math.isfinite(raw_unrl)) or raw_dd >= max_daily_dd):
         dd_reason = (
             "NON_FINITE_RISK_METRIC"
             if ((not math.isfinite(raw_dd)) or (not math.isfinite(raw_unrl)))
-            else f"DAILY_DD_HALT({raw_dd:.4f}>={cfg.max_portfolio_daily_dd:.4f})"
+            else f"DAILY_DD_HALT({raw_dd:.4f}>={max_daily_dd:.4f})"
         )
         return {
             "action": "DD_HALT",
@@ -160,7 +165,7 @@ def compute_rebalance_order(
     delta_w = tgt_w - cur_w
     cross_zero = (cur_w * tgt_w) < 0.0
     to_flat = abs(tgt_w) < 1e-6 and abs(cur_w) >= 1e-6
-    if (not cross_zero) and (not to_flat) and abs(delta_w) < cfg.deadband:
+    if (not cross_zero) and (not to_flat) and abs(delta_w) < deadband:
         return {
             "action": "HOLD",
             "order_type": "NONE",
@@ -170,11 +175,11 @@ def compute_rebalance_order(
             "notional_usdt": 0.0,
             "qty": 0.0,
             "emergency_stop_pct": round(emg_stop_pct, 4),
-            "reason": f"DEADBAND_HOLD(|dw|={abs(delta_w):.4f}<{cfg.deadband:.4f})",
+            "reason": f"DEADBAND_HOLD(|dw|={abs(delta_w):.4f}<{deadband:.4f})",
         }
 
     notional = abs(delta_w) * eq
-    if (not to_flat) and (not cross_zero) and notional < cfg.min_rebalance_notional_usdt:
+    if (not to_flat) and (not cross_zero) and notional < min_notional:
         return {
             "action": "HOLD",
             "order_type": "NONE",
@@ -184,7 +189,7 @@ def compute_rebalance_order(
             "notional_usdt": 0.0,
             "qty": 0.0,
             "emergency_stop_pct": round(emg_stop_pct, 4),
-            "reason": f"MIN_NOTIONAL_HOLD({notional:.2f}<{cfg.min_rebalance_notional_usdt:.2f})",
+            "reason": f"MIN_NOTIONAL_HOLD({notional:.2f}<{min_notional:.2f})",
         }
 
     return {
@@ -207,7 +212,9 @@ def _extract_datetime_index(df: pd.DataFrame) -> pd.DatetimeIndex:
         if col in df.columns:
             raw = df[col]
             if pd.api.types.is_numeric_dtype(raw):
-                vmax = float(np.nanmax(raw.to_numpy(dtype=float))) if len(raw) else 0.0
+                _arr = raw.to_numpy(dtype=float)
+                _fin = _arr[np.isfinite(_arr)]
+                vmax = float(np.max(_fin)) if len(_fin) else 0.0
                 unit = "ms" if vmax > 1e11 else "s"
                 return pd.DatetimeIndex(pd.to_datetime(raw.to_numpy(), unit=unit, utc=True))
             return pd.DatetimeIndex(pd.to_datetime(raw.to_numpy(), utc=True, errors="coerce"))
@@ -297,8 +304,12 @@ def backtest_continuous_target_weight(
             unrl_loss = 0.0
             soft_unwind_latched = False
 
-        emg_stop = min(0.20, cfg.emergency_atr_mult * max(0.002, float(atr_pct[i - 1])))
-        soft_stop = min(emg_stop * 0.85, max(0.004, float(cfg.soft_unwind_atr_mult) * max(0.002, float(atr_pct[i - 1]))))
+        _bt_atr = _finite_float_default(atr_pct[i - 1], 0.02)
+        _bt_atr = max(0.002, _bt_atr) if _bt_atr > 0.0 else 0.02
+        _bt_emg_mult = max(0.5, _finite_float_default(cfg.emergency_atr_mult, 4.5))
+        _bt_soft_mult = max(0.0, _finite_float_default(cfg.soft_unwind_atr_mult, 2.8))
+        emg_stop = min(0.20, max(0.005, _bt_emg_mult * _bt_atr))
+        soft_stop = min(emg_stop * 0.85, max(0.004, _bt_soft_mult * _bt_atr))
         if soft_unwind_latched and unrl_loss < soft_stop * 0.50:
             soft_unwind_latched = False
         if abs(cur_w) > 1e-6 and unrl_loss >= emg_stop:
@@ -537,8 +548,10 @@ def compute_vol_regime_scale(
 ) -> pd.Series:
     if portfolio_returns is None or len(portfolio_returns) == 0:
         return pd.Series(dtype=float)
-    s = pd.to_numeric(portfolio_returns, errors="coerce").fillna(0.0)
+    s = pd.to_numeric(portfolio_returns, errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    _lo_s = max(0.05, _finite_float_default(min_scale, 0.65))
+    _hi_s = max(_lo_s, _finite_float_default(max_scale, 1.05))
     rv = s.rolling(max(5, int(window)), min_periods=max(3, int(window) // 2)).std().shift(1)
     med = rv.expanding(min_periods=max(5, int(window))).median()
-    scale = (med / rv.replace(0.0, np.nan)).clip(float(min_scale), float(max_scale)).fillna(1.0)
+    scale = (med / rv.replace(0.0, np.nan)).clip(_lo_s, _hi_s).fillna(1.0)
     return scale

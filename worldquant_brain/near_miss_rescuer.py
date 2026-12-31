@@ -79,8 +79,18 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
     try:
         out = float(default if val is None else val)
         return out if math.isfinite(out) else float(default)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return float(default)
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return int(default)
+    try:
+        f = float(val)
+        return int(f) if math.isfinite(f) else int(default)
+    except (TypeError, ValueError, OverflowError):
+        return int(default)
 
 
 _P611_RESCUER_SEMICOLON_AND_DOUBLE_WINSOR_HYGIENE = True
@@ -678,7 +688,8 @@ def load_near_miss_rescue_batch(
                     _logger.debug("Near-miss lint check skipped for %s: %s", m_expr, _lint_exc)
                 _sur_pass = 0.5
                 _sur_corr = 0.0
-                if float(max_surrogate_corr_risk or 0.0) > 0.0:
+                _safe_max_corr = _safe_float(max_surrogate_corr_risk, 0.0)
+                if _safe_max_corr > 0.0:
                     try:
                         from worldquant_brain.local_alpha_prescreener import (
                             resolve_effective_corr_threshold,
@@ -688,13 +699,13 @@ def load_near_miss_rescue_batch(
                             m_expr,
                             region=reg_u,
                             dataset_id=f"near_miss_rescue_{mut['strategy']}",
-                            delay=int(sett.get("delay") if sett.get("delay") is not None else 1),
+                            delay=_safe_int(sett.get("delay"), 1),
                             model_dir=surrogate_model_dir,
                         )
                         if _sc.get("surrogate_active"):
-                            _sur_pass = float(_sc.get("pass_prob") or 0.5)
-                            _sur_corr = float(_sc.get("corr_risk_prob") or 0.0)
-                            if _sur_corr >= resolve_effective_corr_threshold(float(max_surrogate_corr_risk), _sc):
+                            _sur_pass = _safe_float(_sc.get("pass_prob"), 0.5)
+                            _sur_corr = _safe_float(_sc.get("corr_risk_prob"), 0.0)
+                            if _sur_corr >= resolve_effective_corr_threshold(_safe_max_corr, _sc):
                                 continue
                     except Exception as _sur_exc:
                         _logger.debug("Near-miss surrogate scoring skipped: %s", _sur_exc)
@@ -723,9 +734,9 @@ def load_near_miss_rescue_batch(
                     hsig = (
                         str(sett.get("region") or reg_u).upper(),
                         str(sett.get("universe") or "").upper(),
-                        int(sett.get("delay") if sett.get("delay") is not None else 1),
+                        _safe_int(sett.get("delay"), 1),
                         str(sett.get("neutralization") or "SUBINDUSTRY").upper(),
-                        int(sett.get("decay") if sett.get("decay") is not None else 4),
+                        _safe_int(sett.get("decay"), 4),
                         "FULL",
                     )
                     bkt = cand_buckets.setdefault(hsig, [])
@@ -986,7 +997,7 @@ def run_offline_cooldown_prescreen_cycle(
             exprs = list(candidate_expressions)
         else:
             _known = seen_by_reg.get(reg_u, set())
-            _target_n = max(8, int(max_candidates or 48))
+            _target_n = max(8, _safe_int(max_candidates, 48))
             from worldquant_brain.local_alpha_prescreener import _region_expr_hash, is_pure_pv_fastexpr
             _novel_exprs: list[str] = []
             _novel_seen: set[str] = set()

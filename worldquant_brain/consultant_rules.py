@@ -360,7 +360,7 @@ def get_region_profile(region: str | None) -> RegionProfile:
 
 def get_delay_submission_thresholds(region: str | None, delay: int = 1) -> tuple[float, float]:
     prof = get_region_profile(region)
-    dly = int(delay if delay is not None else 1)
+    dly = safe_int(delay, 1)
     if dly == 0:
         min_sh = float(getattr(prof, "min_sharpe_d0", 2.69) or 2.69)
         if prof.region == "CHN":
@@ -453,14 +453,16 @@ def sanitize_regional_sim_settings(
     if prof.require_max_trade_on or prof.region in {"ASI", "JPN", "CHN", "HKG", "KOR", "TWN"}:
         out["maxTrade"] = "ON"
     else:
-        out.setdefault("maxTrade", "OFF")
+        mt_norm = str(out.get("maxTrade") or "OFF").strip().upper()
+        out["maxTrade"] = "ON" if mt_norm == "ON" else "OFF"
 
     neut = str(out.get("neutralization") or "").strip().upper()
     if neut == "RAM":
         neut = "REVERSION_AND_MOMENTUM"
-        out["neutralization"] = neut
     if not neut or neut in prof.unsupported_neutralizations:
         out["neutralization"] = prof.preferred_neutralizations[0]
+    else:
+        out["neutralization"] = neut
 
     _legacy_tp = out.pop("test_period", None)
     if quick_mode and is_cons:
@@ -517,10 +519,9 @@ def evaluate_consultant_alpha_quality(
     expr = str(record.get("expression") or "")
     op_count = count_expression_operators(expr, exclude_backfill=True)
 
-    min_sharpe = CONSULTANT_VALUE_FACTOR_THRESHOLDS["power_pool_min_sharpe"] if is_power_pool else (
-        prof.min_sharpe_d0 if delay == 0 else prof.min_sharpe_d1
-    )
-    min_fitness = prof.min_fitness_d0 if delay == 0 else prof.min_fitness_d1
+    _sub_sh, _sub_fit = get_delay_submission_thresholds(prof.region, delay)
+    min_sharpe = CONSULTANT_VALUE_FACTOR_THRESHOLDS["power_pool_min_sharpe"] if is_power_pool else _sub_sh
+    min_fitness = max(prof.min_fitness_d0 if delay == 0 else prof.min_fitness_d1, _sub_fit)
     reasons: list[str] = []
     if reg == "CHN":
         if sharpe < min_sharpe:
@@ -538,11 +539,15 @@ def evaluate_consultant_alpha_quality(
             reasons.append(f"SHARPE_BELOW_CONSULTANT_FLOOR:{sharpe:.2f}<{min_sharpe:.2f}")
         if fitness < min_fitness:
             reasons.append(f"FITNESS_BELOW_FLOOR:{fitness:.2f}<{min_fitness:.2f}")
+    _eff_min_to = float(CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_turnover"])
     _eff_max_to = 0.70 if (reg == "USA" and int(delay) == 0) else prof.max_turnover
-    if not (CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_turnover"] <= turnover <= _eff_max_to):
+    if turnover < _eff_min_to:
+        reasons.append(f"TURNOVER_OUT_OF_VALUE_FACTOR_RANGE:{turnover:.4f}<{_eff_min_to:.2f}")
+    elif turnover > _eff_max_to:
         reasons.append(f"TURNOVER_OUT_OF_VALUE_FACTOR_RANGE:{turnover:.4f}>{_eff_max_to:.2f}")
-    if margin_bps < CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_margin_bps"]:
-        reasons.append(f"MARGIN_BELOW_VALUE_FACTOR_FLOOR:{margin_bps:.2f}bps<5.0bps")
+    _min_margin_bps = 10.0 if prof.region == "TWN" else float(CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_margin_bps"])
+    if margin_bps < _min_margin_bps:
+        reasons.append(f"MARGIN_BELOW_VALUE_FACTOR_FLOOR:{margin_bps:.2f}bps<{_min_margin_bps:.1f}bps")
     if sub_sharpe is not None and sharpe > 0:
         retention = safe_float(sub_sharpe, 0.0) / sharpe
         if retention < CONSULTANT_VALUE_FACTOR_THRESHOLDS["min_sub_super_sharpe_retention"]:

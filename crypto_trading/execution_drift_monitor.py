@@ -11,6 +11,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
+def _safe_finite_float(raw_val: Any, default: float = 0.0) -> float:
+    if raw_val is None or isinstance(raw_val, bool):
+        return float(default)
+    try:
+        val = float(raw_val)
+    except (TypeError, ValueError):
+        return float(default)
+    return val if math.isfinite(val) else float(default)
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -94,7 +104,7 @@ def compute_implementation_shortfall(
     if not dp.exists():
         return {"ok": False, "error": f"db_not_found:{dp}", "matched_orders": 0}
     try:
-        conn = sqlite3.connect(f"file:{dp.as_posix()}?mode=ro", uri=True, timeout=5.0)
+        conn = sqlite3.connect(f"{dp.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
     except sqlite3.OperationalError:
         conn = sqlite3.connect(str(dp), timeout=5.0)
     conn.row_factory = sqlite3.Row
@@ -157,13 +167,16 @@ def compute_implementation_shortfall(
         nonzero_drift_count = 0
         out_rows = 0
         for r in rows:
-            req_px = float(r["req_price"])
-            fill_px = float(r["fill_price"])
-            amt = float(r["amount"] or 0.0)
-            cost = float(r["cost"] or (fill_px * amt))
+            req_px = _safe_finite_float(r["req_price"], 0.0)
+            fill_px = _safe_finite_float(r["fill_price"], 0.0)
+            if req_px <= 0.0 or fill_px <= 0.0:
+                out_rows += 1
+                continue
+            amt = max(0.0, _safe_finite_float(r["amount"], 0.0))
+            cost = _safe_finite_float(r["cost"], 0.0)
             if cost <= 0.0:
-                cost = fill_px * max(amt, 0.0)
-            fee = float(r["fee"] or 0.0)
+                cost = fill_px * amt
+            fee = max(0.0, _safe_finite_float(r["fee"], 0.0))
             side = str(r["side"] or "").upper()
             otype = str(r["order_type"] or "UNKNOWN").upper()
             sym = str(r["symbol"] or "UNKNOWN").upper()
@@ -233,7 +246,7 @@ def compute_implementation_shortfall(
             if "exchange_order_id" in t_cols:
                 clauses.append("UPPER(COALESCE(exchange_order_id, '')) NOT LIKE 'PAPER_%'")
             t_rows = conn.execute(f"SELECT pnl FROM trade_logs WHERE {' AND '.join(clauses)}").fetchall()
-            gross_abs = sum(abs(float(r["pnl"])) for r in t_rows if float(r["pnl"]) != 0.0)
+            gross_abs = sum(abs(_safe_finite_float(r["pnl"], 0.0)) for r in t_rows if _safe_finite_float(r["pnl"], 0.0) != 0.0)
         fee_to_gross = (total_fee / gross_abs) if gross_abs > 0 else None
         if fee_to_gross is not None and fee_to_gross > fee_ratio_alert:
             alerts.append(f"HIGH_FEE_TO_ABS_PNL:{fee_to_gross:.3f}")
@@ -256,10 +269,12 @@ def compute_implementation_shortfall(
         post_p557_fee = 0.0
         p557_cutoff = "2026-12-23"
         for ar in all_ord_rows:
-            _px = float(ar["price"] or 0.0)
-            _am = float(ar["amount"] or 0.0)
-            _co = float(ar["cost"] or (_px * _am))
-            _fe = float(ar["fee"] or 0.0)
+            _px = max(0.0, _safe_finite_float(ar["price"], 0.0))
+            _am = max(0.0, _safe_finite_float(ar["amount"], 0.0))
+            _co = _safe_finite_float(ar["cost"], 0.0)
+            if _co <= 0.0:
+                _co = _px * _am
+            _fe = max(0.0, _safe_finite_float(ar["fee"], 0.0))
             _ot = str(ar["order_type"] or "").upper()
             _ts = str(ar["timestamp"] or "")
             _bps = (_fe / _co * 10000.0) if (_co > 0.0 and _fe > 0.0) else (-1.0)
@@ -278,9 +293,23 @@ def compute_implementation_shortfall(
         _tot_fills_mt = maker_fills + taker_fills
         maker_ratio_pct = (maker_fills / _tot_fills_mt * 100.0) if _tot_fills_mt > 0 else 0.0
         taker_ratio_pct = (100.0 - maker_ratio_pct) if _tot_fills_mt > 0 else 0.0
+        _cancel_wheres = [
+            "UPPER(COALESCE(status, '')) IN ('CANCELED', 'CANCELLED', 'EXPIRED', 'PART_FILLED_CANCELED', 'PARTIALLY_CANCELED')"
+        ]
+        _cancel_params: list[Any] = []
+        if since_utc:
+            _cancel_wheres.append("timestamp >= ?")
+            _cancel_params.append(str(since_utc).strip())
+        if symbols:
+            _c_syms = sorted({str(s).strip().upper().replace('/', '') for s in symbols if str(s).strip()})
+            if _c_syms:
+                _c_ph = ",".join("?" for _ in _c_syms)
+                _cancel_wheres.append(f"UPPER(REPLACE(COALESCE(symbol, ''), '/', '')) IN ({_c_ph})")
+                _cancel_params.extend(_c_syms)
         _cancel_cnt = int(
             conn.execute(
-                "SELECT COUNT(*) FROM orders WHERE UPPER(COALESCE(status, '')) IN ('CANCELED', 'CANCELLED', 'EXPIRED')"
+                f"SELECT COUNT(*) FROM orders WHERE {' AND '.join(_cancel_wheres)}",
+                _cancel_params,
             ).fetchone()[0]
         )
         cancel_replace_rate = (_cancel_cnt / max(1, _tot_fills_mt + _cancel_cnt))

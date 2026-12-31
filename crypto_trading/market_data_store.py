@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
@@ -9,7 +10,7 @@ from typing import Any, Mapping, Sequence
 import pandas as pd
 
 _CACHE_LOCK = threading.Lock()
-_OHLCV_MEM_CACHE: dict[str, tuple[float, float, pd.DataFrame]] = {}
+_OHLCV_MEM_CACHE: dict[tuple[str, bool], tuple[float, tuple[int, int], pd.DataFrame]] = {}
 
 OHLCV_CANONICAL_COLS: tuple[str, ...] = (
     "OpenTime",
@@ -41,7 +42,7 @@ def backfill_timestamps(df: pd.DataFrame) -> pd.DataFrame:
         return df
     out = df.copy()
     if "Timestamp" not in out.columns:
-        ot_num = pd.to_numeric(out["OpenTime"], errors="coerce")
+        ot_num = pd.to_numeric(out["OpenTime"], errors="coerce").replace([float("inf"), float("-inf")], pd.NA)
         out["Timestamp"] = pd.to_datetime(ot_num, unit="ms", utc=True).dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
         return out
     ts_str = out["Timestamp"].astype(str).str.strip()
@@ -74,6 +75,18 @@ def load_ohlcv(path: Path | str, *, normalize: bool = False) -> pd.DataFrame:
     return normalize_ohlcv_df(df, columns=list(df.columns) if len(df.columns) else OHLCV_CANONICAL_COLS) if normalize else df
 
 
+def _invalidate_ohlcv_cache(path: Path) -> None:
+    raw_k = str(path)
+    try:
+        res_k = str(path.resolve())
+    except OSError:
+        res_k = raw_k
+    with _CACHE_LOCK:
+        for p_k in (raw_k, res_k):
+            _OHLCV_MEM_CACHE.pop((p_k, False), None)
+            _OHLCV_MEM_CACHE.pop((p_k, True), None)
+
+
 def load_ohlcv_cached(
     path: Path | str,
     *,
@@ -81,21 +94,32 @@ def load_ohlcv_cached(
     normalize: bool = False,
 ) -> pd.DataFrame:
     csv_p = Path(path)
-    key = str(csv_p.resolve()) if csv_p.exists() else str(csv_p)
+    norm_flag = bool(normalize)
+    base_key = str(csv_p.resolve()) if csv_p.exists() else str(csv_p)
+    key = (base_key, norm_flag)
     now = time.monotonic()
+    if isinstance(ttl_sec, bool):
+        eff_ttl = 15.0
+    else:
+        try:
+            _tf = float(ttl_sec)
+            eff_ttl = max(0.0, _tf) if math.isfinite(_tf) else 15.0
+        except (TypeError, ValueError):
+            eff_ttl = 15.0
     try:
-        mtime = float(csv_p.stat().st_mtime)
+        st = csv_p.stat()
+        file_sig = (int(st.st_mtime_ns), int(st.st_size))
     except OSError:
-        mtime = -1.0
+        file_sig = (-1, -1)
     with _CACHE_LOCK:
         hit = _OHLCV_MEM_CACHE.get(key)
-        if hit is not None and hit[1] == mtime and (now - hit[0]) <= max(0.0, float(ttl_sec)):
-            return hit[2]
-    df = load_ohlcv(csv_p, normalize=normalize)
+        if hit is not None and hit[1] == file_sig and (now - hit[0]) <= eff_ttl:
+            return hit[2].copy(deep=True)
+    df = load_ohlcv(csv_p, normalize=norm_flag)
     with _CACHE_LOCK:
         if len(_OHLCV_MEM_CACHE) > 256:
             _OHLCV_MEM_CACHE.clear()
-        _OHLCV_MEM_CACHE[key] = (now, mtime, df)
+        _OHLCV_MEM_CACHE[key] = (now, file_sig, df.copy(deep=True))
     return df
 
 
@@ -107,6 +131,7 @@ def save_ohlcv(path: Path | str, df: pd.DataFrame, *, columns: Sequence[str] | N
     try:
         out.to_csv(tmp_csv, index=False, lineterminator="\n")
         os.replace(tmp_csv, csv_p)
+        _invalidate_ohlcv_cache(csv_p)
     except Exception:
         try:
             if tmp_csv.exists():

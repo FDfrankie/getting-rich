@@ -31,13 +31,26 @@ class OrderIntent:
 
     def to_core_intent(self) -> Any:
         from crypto_trading.execution_core import OrderIntent as _CoreOrderIntent
+        if isinstance(self.quantity, bool):
+            raise ValueError(f"Invalid boolean quantity: {self.quantity!r}")
+        if isinstance(self.price, bool):
+            raise ValueError(f"Invalid boolean price: {self.price!r}")
+        norm_otype = str(self.order_type or "").strip().upper()
+        norm_tif = str(self.time_in_force or "").strip().upper()
+        non_post_only = (norm_otype != "LIMIT") or bool(self.is_ioc) or (norm_tif in ("IOC", "FOK"))
+        if non_post_only:
+            eff_post_only = False
+        elif self.post_only is not None:
+            eff_post_only = bool(self.post_only)
+        else:
+            eff_post_only = (not bool(self.urgent)) and (not bool(self.reduce_only))
         return _CoreOrderIntent(
             symbol=self.symbol,
             side=self.side,
             qty=float(self.quantity),
             price=float(self.price) if self.price is not None else None,
             reduce_only=bool(self.reduce_only),
-            post_only=bool(self.post_only) if self.post_only is not None else (not self.is_ioc),
+            post_only=eff_post_only,
             tag=self.client_tag,
         )
 

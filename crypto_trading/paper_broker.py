@@ -242,10 +242,18 @@ class PaperBrokerMixin:
 
     def _compute_order_fee(self, notional: float, *, order_type: str, post_only: bool) -> float:
         """Calculate USDT-M Futures fee: 0.02% Maker (LIMIT+post_only) vs 0.05% Taker (MARKET)."""
+        if isinstance(notional, bool):
+            return 0.0
+        try:
+            not_f = float(notional)
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+        if not math.isfinite(not_f) or not_f <= 0.0:
+            return 0.0
         if "USDC" in self.symbol.upper():
-            return 0.0 if (order_type.upper() == "LIMIT" and post_only) else float(notional) * 0.0004
+            return 0.0 if (order_type.upper() == "LIMIT" and post_only) else not_f * 0.0004
         rate = self.maker_fee_pct if (order_type.upper() == "LIMIT" and post_only) else self.taker_fee_pct
-        return float(notional) * rate
+        return not_f * rate
 
     def execute_paper_order(
         self,
@@ -257,15 +265,19 @@ class PaperBrokerMixin:
         prefer_maker: bool = True,
     ) -> bool:
         """執行合約保證金模擬訂單撮合 (支援 USDT Maker 0.02% / Taker 0.05% 手續費與淨損益入帳)"""
+        if isinstance(amount, bool) or isinstance(current_price, bool):
+            return False
         try:
             amount = float(amount)
             current_price = float(current_price)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return False
         if not (math.isfinite(amount) and math.isfinite(current_price) and amount > 0.0 and current_price > 0.0):
             return False
         _ot = "LIMIT" if prefer_maker else "MARKET"
-        order_side = side.upper()
+        order_side = str(side or "").strip().upper()
+        if order_side not in ("BUY", "SELL"):
+            return False
 
         is_closing = (
             reduce_only
@@ -400,17 +412,25 @@ class PaperBrokerMixin:
     def get_equity(self, current_price: float) -> float:
         """合約淨值計算：equity = wallet_balance + unrealized_pnl"""
         _p372_pb_tag = "P372_PAPER_EQUITY_HURDLE_GUARD"
-        bal = float(self.balance_usdt) if (not isinstance(self.balance_usdt, bool) and math.isfinite(float(self.balance_usdt))) else 0.0
+        def _fin_attr(v: Any) -> float:
+            if v is None or isinstance(v, bool):
+                return 0.0
+            try:
+                f = float(v)
+                return f if math.isfinite(f) else 0.0
+            except (TypeError, ValueError, OverflowError):
+                return 0.0
+        bal = _fin_attr(self.balance_usdt)
         if isinstance(current_price, bool):
             return bal
         try:
             px = float(current_price)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return bal
         if not (math.isfinite(px) and px > 0.0):
             return bal
-        ep = float(self.entry_price) if (not isinstance(self.entry_price, bool) and math.isfinite(float(self.entry_price))) else 0.0
-        pos = float(self.position) if (not isinstance(self.position, bool) and math.isfinite(float(self.position))) else 0.0
+        ep = _fin_attr(self.entry_price)
+        pos = abs(_fin_attr(self.position))
         if self.position_side == "LONG" and ep > 0.0:
             unrealized_pnl = (px - ep) * pos
         elif self.position_side == "SHORT" and ep > 0.0:

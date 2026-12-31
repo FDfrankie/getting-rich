@@ -912,10 +912,20 @@ def classify_verdict(
     checks_passed = bool(result.get("checks_passed", False))
     failed_checks = [str(c).upper() for c in (result.get("failed_checks") or []) if c]
     sett = result.get("settings") if isinstance(result.get("settings"), Mapping) else {}
-    delay = int(sett["delay"]) if sett.get("delay") is not None else 1
+    _raw_dly = sett.get("delay")
+    if _raw_dly is None or isinstance(_raw_dly, bool):
+        delay = 1
+    else:
+        try:
+            _df = float(_raw_dly)
+            delay = int(_df) if math.isfinite(_df) else 1
+        except (TypeError, ValueError, OverflowError):
+            delay = 1
 
     if sharpe is None or fitness is None or turnover is None:
         return "REJECTED", str(result.get("error") or "MISSING_METRICS")
+    if isinstance(sharpe, bool) or isinstance(fitness, bool) or isinstance(turnover, bool) or isinstance(margin, bool):
+        return "REJECTED", "INVALID_METRICS"
 
     is_cons = os.getenv("BRAIN_CONSULTANT_MODE", "false").strip().lower() in ("1", "true", "yes")
     reg = str(sett.get("region") or "USA").strip().upper() or "USA"
@@ -943,14 +953,22 @@ def classify_verdict(
             eff_min_fitness = 1.50 if delay == 0 else float(min_fitness)
     eff_nm_sharpe = max(float(near_miss_sharpe), 1.80) if delay == 0 else float(near_miss_sharpe)
 
-    sh = float(sharpe)
-    fit = float(fitness)
-    raw_to = float(turnover)
+    try:
+        sh = float(sharpe)
+        fit = float(fitness)
+        raw_to = float(turnover)
+        raw_margin = None if margin is None else float(margin)
+    except (TypeError, ValueError, OverflowError):
+        return "REJECTED", "INVALID_METRICS"
+    if not (math.isfinite(sh) and math.isfinite(fit) and math.isfinite(raw_to)):
+        return "REJECTED", "INVALID_METRICS"
+    if raw_margin is not None and not math.isfinite(raw_margin):
+        return "REJECTED", "INVALID_METRICS"
     to = raw_to / 100.0 if 2.0 < raw_to <= 100.0 else raw_to
     norm_margin = (
-        float(margin) / 10000.0
-        if (margin is not None and float(margin) > 0.5)
-        else (float(margin) if margin is not None else None)
+        raw_margin / 10000.0
+        if (raw_margin is not None and raw_margin > 0.5)
+        else raw_margin
     )
 
     reasons: list[str] = []
@@ -2782,7 +2800,15 @@ class TwoStageAlphaFunnel:
 
 def compute_turnover_kink_penalty(turnover: float) -> float:
     """Piecewise turnover penalty reflecting BRAIN Fitness denominator & Consultant IPS kink at 12.5% and 30%."""
-    tv = max(0.0, float(turnover))
+    if isinstance(turnover, bool):
+        return 0.50
+    try:
+        tv_raw = float(turnover)
+    except (TypeError, ValueError, OverflowError):
+        return 0.50
+    if not math.isfinite(tv_raw):
+        return 0.50
+    tv = max(0.0, tv_raw)
     if tv < 0.01:
         return 0.50
     if tv <= 0.125:
@@ -2803,10 +2829,18 @@ def compute_ips_reward(
     is_atom: bool = False,
 ) -> float:
     """Estimate Consultant IPS-aligned reward with 12.5%/30% turnover kink and Power Pool/ATOM bonuses."""
-    sh = float(sharpe)
-    fit = float(fitness)
-    ret = float(returns)
-    sub_sh = float(sub_universe_sharpe)
+    def _fin(v: Any) -> float:
+        if v is None or isinstance(v, bool):
+            return 0.0
+        try:
+            f = float(v)
+            return f if math.isfinite(f) else 0.0
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+    sh = _fin(sharpe)
+    fit = _fin(fitness)
+    ret = _fin(returns)
+    sub_sh = _fin(sub_universe_sharpe)
     penalty = compute_turnover_kink_penalty(turnover)
     base = 0.50 * sh + 0.35 * fit + 0.15 * max(0.0, sub_sh) + 0.80 * max(0.0, ret)
     bonus = (0.25 if is_power_pool else 0.0) + (0.20 if is_atom else 0.0)

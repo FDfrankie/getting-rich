@@ -431,10 +431,14 @@ def lint_fastexpr(
 
     if sett:
         _fe22_reg = str(sett.get("region") or "").strip().upper()
-        try:
-            _fe22_dly = int(sett.get("delay")) if sett.get("delay") is not None else 1
-        except (TypeError, ValueError):
+        _raw_fe22_dly = sett.get("delay")
+        if _raw_fe22_dly is None or isinstance(_raw_fe22_dly, bool):
             _fe22_dly = 1
+        else:
+            try:
+                _fe22_dly = int(_raw_fe22_dly)
+            except (TypeError, ValueError):
+                _fe22_dly = 1
         if "bonus_share_rate" in _fe22_toks and (_fe22_reg != "CHN" or _fe22_dly == 0):
             errors.append(f"FE22: 'bonus_share_rate' is only valid in CHN delay=1 (got {_fe22_reg} d={_fe22_dly})")
             rules.append("FE22")
@@ -592,31 +596,14 @@ def lint_fastexpr(
             errors.append(f"FE23: expression ends with group unit value ({_fe23_reason})")
             rules.append("FE23")
 
-    if "ts_quantile(" in expr.lower():
-        for _tq_m in re.finditer(r"\bts_quantile\s*\(", expr, re.IGNORECASE):
-            _start = _tq_m.end()
-            _depth = 1
-            _cur = _start
-            _args: list[str] = []
-            _seg_start = _start
-            while _cur < len(expr) and _depth > 0:
-                _ch = expr[_cur]
-                if _ch == "(":
-                    _depth += 1
-                elif _ch == ")":
-                    _depth -= 1
-                    if _depth == 0:
-                        _args.append(expr[_seg_start:_cur].strip())
-                elif _ch == "," and _depth == 1:
-                    _args.append(expr[_seg_start:_cur].strip())
-                    _seg_start = _cur + 1
-                _cur += 1
-            if len(_args) >= 3:
-                _a3 = _args[2]
-                if "=" not in _a3 and re.match(r"^[+-]?\d+(?:\.\d+)?$", _a3):
-                    errors.append(f"FE24: ts_quantile positional arg 3 must be driver string, not numeric '{_a3}'")
-                    rules.append("FE24")
-                    break
+    for _tq_arg_str in _extract_func_calls(expr, "ts_quantile"):
+        _args = _split_top_args(_tq_arg_str)
+        if len(_args) >= 3:
+            _a3 = _args[2].strip()
+            if "=" not in _a3 and re.match(r"^[+-]?\d+(?:\.\d+)?$", _a3):
+                errors.append(f"FE24: ts_quantile positional arg 3 must be driver string, not numeric '{_a3}'")
+                rules.append("FE24")
+                break
 
     return {
         "ok": len(errors) == 0,

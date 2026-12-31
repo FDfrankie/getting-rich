@@ -38,7 +38,10 @@ class HierarchicalRegimeFilter:
                 "allow_long": False,
                 "allow_short": False,
                 "sizing_multiplier": 0.0,
+                "edge_hurdle_multiplier": 2.0,
                 "atr_pct": 0.0,
+                "bar_ret_pct": 0.0,
+                "bar_range_pct": 0.0,
                 "reason": "Invalid high-timeframe input type, fail-closed.",
             }
         if len(df_high) < 30:
@@ -48,7 +51,10 @@ class HierarchicalRegimeFilter:
                 "allow_long": True,
                 "allow_short": True,
                 "sizing_multiplier": 0.5,
+                "edge_hurdle_multiplier": 1.4,
                 "atr_pct": 0.0,
+                "bar_ret_pct": 0.0,
+                "bar_range_pct": 0.0,
                 "reason": "High-level data insufficient, fallback to conservative range sizing.",
             }
 
@@ -60,7 +66,10 @@ class HierarchicalRegimeFilter:
                 "allow_long": False,
                 "allow_short": False,
                 "sizing_multiplier": 0.0,
+                "edge_hurdle_multiplier": 2.0,
                 "atr_pct": 0.0,
+                "bar_ret_pct": 0.0,
+                "bar_range_pct": 0.0,
                 "reason": "P313_REGIME_NAN_GUARD: Missing OHLC columns, fail-closed.",
             }
         close = pd.to_numeric(df_high[col_map["close"]], errors="coerce")
@@ -79,15 +88,30 @@ class HierarchicalRegimeFilter:
             np.maximum((high - close.shift(1)).abs(), (low - close.shift(1)).abs()),
         )
         atr14 = tr.rolling(14).mean().iloc[-1]
-        if not (np.isfinite(latest_c) and latest_c > 0.0 and np.isfinite(ma10) and np.isfinite(ma30) and np.isfinite(atr14)):
+        latest_h_chk = high.iloc[-1]
+        latest_l_chk = low.iloc[-1]
+        if not (
+            np.isfinite(latest_c)
+            and latest_c > 0.0
+            and np.isfinite(latest_h_chk)
+            and np.isfinite(latest_l_chk)
+            and latest_l_chk > 0.0
+            and latest_h_chk >= latest_l_chk
+            and np.isfinite(ma10)
+            and np.isfinite(ma30)
+            and np.isfinite(atr14)
+        ):
             return {
                 "regime": "HIGH_VOL_SHOCK",
                 "score": -20,
                 "allow_long": False,
                 "allow_short": False,
                 "sizing_multiplier": 0.0,
+                "edge_hurdle_multiplier": 2.0,
                 "atr_pct": 0.0,
-                "reason": "Non-finite or non-positive high-timeframe price data, fail-closed.",
+                "bar_ret_pct": 0.0,
+                "bar_range_pct": 0.0,
+                "reason": "Non-finite, non-positive, or inverted high-timeframe price data, fail-closed.",
             }
         atr_pct = (atr14 / latest_c) * 100
 
@@ -181,7 +205,7 @@ class HierarchicalRegimeFilter:
         """
         if isinstance(raw_signal, bool) or raw_signal not in (-1, 0, 1):
             return 0
-        if not isinstance(regime_info, Mapping):
+        if not isinstance(regime_info, Mapping) or not regime_info:
             return 0
         if raw_signal == 1 and not regime_info.get("allow_long", True):
             return 0
@@ -192,8 +216,8 @@ class HierarchicalRegimeFilter:
             return 0
         try:
             mult_f = float(raw_mult)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return 0
         if not math.isfinite(mult_f) or mult_f <= 0.0:
             return 0
-        return raw_signal
+        return int(raw_signal)

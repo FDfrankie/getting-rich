@@ -40,7 +40,7 @@ def load_crypto_kb_runtime_rules(root: Path | None = None) -> dict[str, Any]:
         if mt == _CRYPTO_KB_CACHE.get("mtime") and _CRYPTO_KB_CACHE.get("rules"):
             _CRYPTO_KB_CACHE["ts"] = now
             return dict(_CRYPTO_KB_CACHE["rules"])
-        raw = json.loads(rules_path.read_text(encoding="utf-8", errors="ignore"))
+        raw = json.loads(rules_path.read_text(encoding="utf-8-sig", errors="ignore"))
         pillars = raw.get("pillar_counts") or (raw.get("audit") or {}).get("pillars") or {}
         actionable = raw.get("actionable_rules") or []
         cfg = dict(default_cfg)
@@ -194,19 +194,20 @@ class RiskManager:
         dpnl = float(self.daily_pnl or 0.0)
         if (not math.isfinite(dpnl)) or dpnl >= 0.0:
             return 0.0
-        base = current_equity if (current_equity is not None and math.isfinite(float(current_equity)) and float(current_equity) > 0.0) else (
-            self.current_capital if (self.current_capital is not None and math.isfinite(float(self.current_capital)) and float(self.current_capital) > 0.0) else self.initial_capital
+        ce_f = self._safe_finite(current_equity)
+        cc_f = self._safe_finite(self.current_capital)
+        ic_f = self._safe_finite(self.initial_capital)
+        base_f = ce_f if (ce_f is not None and ce_f > 0.0) else (
+            cc_f if (cc_f is not None and cc_f > 0.0) else (ic_f or 0.0)
         )
-        base_f = float(base or 0.0)
         if (not math.isfinite(base_f)) or base_f <= 1e-9:
             return 0.0
         return max(0.0, (-dpnl) / base_f)
 
     def reanchor_capital(self, capital: float, *, defensive: bool = False) -> None:
         """Re-anchor initial, peak, and current capital when syncing balance or recovering after cooldown."""
-        import math
-        if capital is not None and math.isfinite(float(capital)) and float(capital) > 0:
-            c = float(capital)
+        c = self._safe_finite(capital)
+        if c is not None and c > 0.0:
             self.initial_capital = c
             self.peak_capital = c
             self.current_capital = c
@@ -241,10 +242,8 @@ class RiskManager:
         """更新資金並檢查分級回撤與自動冷卻復原（避免永久鎖死，分離本金回撤與浮盈回吐）"""
         import math
         curr_time = self._to_utc(now)
-        try:
-            cap_val = float(new_capital)
-        except (TypeError, ValueError):
-            cap_val = float("nan")
+        _cap_parsed = self._safe_finite(new_capital)
+        cap_val = _cap_parsed if _cap_parsed is not None else float("nan")
         if not math.isfinite(cap_val) or cap_val <= 0.0:
             self.is_halted = True
             if self.halted_at is None:
@@ -616,7 +615,12 @@ class RiskManager:
 
         raw_open_pos = ctx.get("open_positions_count")
         parsed_open_pos = self._safe_finite(0 if raw_open_pos is None else raw_open_pos)
-        open_positions = max(0, int(parsed_open_pos)) if parsed_open_pos is not None else 0
+        if raw_open_pos is not None and (parsed_open_pos is None or parsed_open_pos < 0.0):
+            if not is_reduce_only:
+                reasons.append("INVALID_OPEN_POSITIONS: open_positions_count must be a finite non-negative integer")
+            open_positions = int(self.max_open_positions)
+        else:
+            open_positions = max(0, int(parsed_open_pos)) if parsed_open_pos is not None else 0
         is_existing_pos = bool(ctx.get("is_existing_position", False))
         if not is_reduce_only and (not is_existing_pos) and open_positions >= self.max_open_positions:
             reasons.append(f"Max open positions count reached ({open_positions} >= {self.max_open_positions})")
@@ -629,10 +633,9 @@ class RiskManager:
         else:
             base_exposure = parsed_base_exp
         _pyr_allowed = bool(ctx.get("allow_pyramid_leverage", False))
-        try:
-            _eff_equity = float(ctx.get("effective_equity_usdt", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            _eff_equity = float("nan")
+        _raw_eff_eq = ctx.get("effective_equity_usdt", 0.0)
+        _parsed_eff_eq = self._safe_finite(0.0 if _raw_eff_eq is None else _raw_eff_eq)
+        _eff_equity = _parsed_eff_eq if _parsed_eff_eq is not None else float("nan")
         if _pyr_allowed and not math.isfinite(_eff_equity):
             reasons.append("INVALID_EQUITY: effective_equity_usdt must be finite")
             _eff_equity = 0.0
@@ -656,10 +659,8 @@ class RiskManager:
         if not is_reduce_only and eff_max_leverage > 0:
             req_lev_raw = ctx.get("leverage")
             if req_lev_raw is not None:
-                try:
-                    req_lev = float(req_lev_raw)
-                except (TypeError, ValueError):
-                    req_lev = float("inf")
+                _parsed_lev = self._safe_finite(req_lev_raw)
+                req_lev = _parsed_lev if _parsed_lev is not None else float("inf")
                 if not math.isfinite(req_lev) or req_lev <= 0 or req_lev > eff_max_leverage:
                     reasons.append(f"Requested leverage {req_lev_raw}x exceeds max_leverage {eff_max_leverage}x")
             if _eff_capital > 0:

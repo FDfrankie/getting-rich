@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -108,10 +109,11 @@ def extract_core_fields(expression: str) -> frozenset[str]:
     s = str(expression or "")
     parsed, _ = _ek_try_parse(s)
     if parsed is not None:
-        ek_f = [t for t in _ek_fields(s) if t not in _NON_FIELD_LOWER and not t.isdigit() and len(t) >= 3]
+        ek_norm = [str(t).strip().lower() for t in _ek_fields(s)]
+        ek_f = [t for t in ek_norm if t not in _NON_FIELD_LOWER and not t.isdigit() and len(t) >= 3]
         if ek_f:
             return frozenset(ek_f)
-        ek_pv = [t for t in _ek_fields(s) if t in _BASE_PV_FIELDS]
+        ek_pv = [t for t in ek_norm if t in _BASE_PV_FIELDS]
         if ek_pv:
             return frozenset(ek_pv)
     low = s.lower()
@@ -153,9 +155,12 @@ def _extract_truncation(settings: Mapping[str, Any] | None) -> float:
     if raw is None or isinstance(raw, bool):
         return 0.05
     try:
-        return float(raw)
+        val = float(raw)
     except (TypeError, ValueError):
         return 0.05
+    if math.isnan(val) or val < 0.0:
+        return 0.05
+    return val
 
 
 class PreSimSevenGateGuard:
@@ -222,7 +227,13 @@ class PreSimSevenGateGuard:
                         reg = str(item.get("region") or sett.get("region") or "USA").strip().upper()
                         dly = _extract_delay(sett)
                         codes_raw = item.get("failed_codes") or item.get("failure_codes") or []
-                        codes = {str(c or "").strip().upper() for c in codes_raw}
+                        if isinstance(codes_raw, str):
+                            codes_iter = [codes_raw]
+                        elif isinstance(codes_raw, (list, tuple, set, frozenset)):
+                            codes_iter = list(codes_raw)
+                        else:
+                            codes_iter = []
+                        codes = {str(c or "").strip().upper() for c in codes_iter if str(c or "").strip()}
                         raw_rsn = str(item.get("raw_reason") or "").upper()
                         core = extract_core_fields(expr)
                         non_base_core = frozenset(core - _BASE_PV_FIELDS)
@@ -329,7 +340,8 @@ class PreSimSevenGateGuard:
         if not _has_short_delta:
             for _td_call in _extract_func_calls(expr, "ts_delta"):
                 _td_args = _split_top_args(_td_call)
-                if len(_td_args) >= 2 and _td_args[1].isdigit() and int(_td_args[1]) in (1, 2, 3):
+                _td_arg1 = _td_args[1].strip() if len(_td_args) >= 2 else ""
+                if _td_arg1.isdigit() and int(_td_arg1) in (1, 2, 3):
                     _has_short_delta = True
                     break
         if dly == 1 and decay == 0 and _has_short_delta and not (ops & _SMOOTH_OPS):
@@ -349,8 +361,9 @@ class PreSimSevenGateGuard:
             for _w_call in _extract_func_calls(expr, _w_op):
                 _w_args = _split_top_args(_w_call)
                 _w_idx = 2 if _w_op in ("ts_corr", "ts_covariance", "ts_regression") else 1
-                if len(_w_args) > _w_idx and _w_args[_w_idx].isdigit():
-                    _wv = int(_w_args[_w_idx])
+                _w_tok = _w_args[_w_idx].strip() if len(_w_args) > _w_idx else ""
+                if _w_tok.isdigit():
+                    _wv = int(_w_tok)
                     if _wv > 0 and _wv not in windows:
                         windows.append(_wv)
         if reg == "GBR" and windows and max(windows) < 63:

@@ -24,10 +24,13 @@ def _normalize_epoch_ms_series(s: pd.Series) -> pd.Series:
     if np.any(finite_mask):
         ns_mask = finite_mask & (np.abs(arr) >= 1e17)
         us_mask = finite_mask & (np.abs(arr) >= 1e14) & (np.abs(arr) < 1e17)
+        s_mask = finite_mask & (np.abs(arr) >= 1e9) & (np.abs(arr) < 1e11)
         if np.any(ns_mask):
             arr[ns_mask] = np.floor(arr[ns_mask] / 1_000_000.0)
         if np.any(us_mask):
             arr[us_mask] = np.floor(arr[us_mask] / 1_000.0)
+        if np.any(s_mask):
+            arr[s_mask] = np.floor(arr[s_mask] * 1_000.0)
     return pd.Series(arr, index=s.index)
 
 
@@ -64,6 +67,11 @@ def _prepare_deriv_frame(src_df: pd.DataFrame, value_col: str) -> pd.DataFrame:
     return sub.drop_duplicates("OpenTime", keep="last").sort_values("OpenTime").reset_index(drop=True)
 
 
+def _normalize_rest_symbol(symbol: str) -> str:
+    norm = str(symbol or "BTCUSDT").upper().replace("/", "").replace("-", "").replace("_", "").split(":")[0].strip()
+    return norm or "BTCUSDT"
+
+
 def _http_get_json(url: str, timeout: int = 15) -> list[dict[str, Any]]:
     req = urllib.request.Request(url, headers={"User-Agent": "AntigravityQuant-P54/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -77,15 +85,17 @@ def fetch_funding_rate_history(
     cache_dir: pathlib.Path | None = None,
 ) -> pd.DataFrame:
     """Fetch real Binance USDT-M 8h funding rate history."""
+    raw_sym = _normalize_rest_symbol(symbol)
+    eff_limit = max(1, min(1000, int(limit)))
     if cache_dir is not None:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        cf = cache_dir / f"{symbol}_funding_{limit}.csv"
+        cf = cache_dir / f"{raw_sym}_funding_{eff_limit}.csv"
         if cf.exists() and (time.time() - cf.stat().st_mtime) < 3600:
             from crypto_trading.market_data_store import load_ohlcv_cached as _mds_load_cached
             return _mds_load_cached(cf, ttl_sec=60.0)
     try:
         url = "https://fapi.binance.com/fapi/v1/fundingRate?" + urllib.parse.urlencode(
-            {"symbol": symbol.upper(), "limit": min(1000, int(limit))}
+            {"symbol": raw_sym, "limit": eff_limit}
         )
         rows = _http_get_json(url)
         df = pd.DataFrame(rows)
@@ -100,7 +110,7 @@ def fetch_funding_rate_history(
         df = df[["OpenTime", "FUNDING_RATE_8H"]].drop_duplicates("OpenTime").sort_values("OpenTime").reset_index(drop=True)
         if cache_dir is not None:
             from crypto_trading.market_data_store import save_ohlcv as _mds_save
-            _mds_save(cache_dir / f"{symbol}_funding_{limit}.csv", df, columns=list(df.columns))
+            _mds_save(cache_dir / f"{raw_sym}_funding_{eff_limit}.csv", df, columns=list(df.columns))
         return df
     except Exception:
         return pd.DataFrame(columns=["OpenTime", "FUNDING_RATE_8H"])
@@ -113,16 +123,18 @@ def fetch_open_interest_history(
     cache_dir: pathlib.Path | None = None,
 ) -> pd.DataFrame:
     """Fetch real Binance USDT-M Open Interest history (period in 5m, 15m, 30m, 1h)."""
+    raw_sym = _normalize_rest_symbol(symbol)
+    eff_limit = max(1, min(500, int(limit)))
     valid_period = period if period in {"5m", "15m", "30m", "1h", "2h", "4h"} else "5m"
     if cache_dir is not None:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        cf = cache_dir / f"{symbol}_oi_{valid_period}_{limit}.csv"
+        cf = cache_dir / f"{raw_sym}_oi_{valid_period}_{eff_limit}.csv"
         if cf.exists() and (time.time() - cf.stat().st_mtime) < 1800:
             from crypto_trading.market_data_store import load_ohlcv_cached as _mds_load_cached
             return _mds_load_cached(cf, ttl_sec=60.0)
     try:
         url = "https://fapi.binance.com/futures/data/openInterestHist?" + urllib.parse.urlencode(
-            {"symbol": symbol.upper(), "period": valid_period, "limit": min(500, int(limit))}
+            {"symbol": raw_sym, "period": valid_period, "limit": eff_limit}
         )
         rows = _http_get_json(url)
         df = pd.DataFrame(rows)
@@ -138,7 +150,7 @@ def fetch_open_interest_history(
         df = df[["OpenTime", "OPEN_INTEREST"]].drop_duplicates("OpenTime").sort_values("OpenTime").reset_index(drop=True)
         if cache_dir is not None:
             from crypto_trading.market_data_store import save_ohlcv as _mds_save
-            _mds_save(cache_dir / f"{symbol}_oi_{valid_period}_{limit}.csv", df, columns=list(df.columns))
+            _mds_save(cache_dir / f"{raw_sym}_oi_{valid_period}_{eff_limit}.csv", df, columns=list(df.columns))
         return df
     except Exception:
         return pd.DataFrame(columns=["OpenTime", "OPEN_INTEREST"])
@@ -151,16 +163,18 @@ def fetch_top_trader_ls_ratio(
     cache_dir: pathlib.Path | None = None,
 ) -> pd.DataFrame:
     """Fetch Binance Top Trader Long/Short Position Ratio."""
+    raw_sym = _normalize_rest_symbol(symbol)
+    eff_limit = max(1, min(500, int(limit)))
     valid_period = period if period in {"5m", "15m", "30m", "1h", "2h", "4h"} else "15m"
     if cache_dir is not None:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        cf = cache_dir / f"{symbol}_topls_{valid_period}_{limit}.csv"
+        cf = cache_dir / f"{raw_sym}_topls_{valid_period}_{eff_limit}.csv"
         if cf.exists() and (time.time() - cf.stat().st_mtime) < 1800:
             from crypto_trading.market_data_store import load_ohlcv_cached as _mds_load_cached
             return _mds_load_cached(cf, ttl_sec=60.0)
     try:
         url = "https://fapi.binance.com/futures/data/topLongShortPositionRatio?" + urllib.parse.urlencode(
-            {"symbol": symbol.upper(), "period": valid_period, "limit": min(500, int(limit))}
+            {"symbol": raw_sym, "period": valid_period, "limit": eff_limit}
         )
         rows = _http_get_json(url)
         df = pd.DataFrame(rows)
@@ -175,7 +189,7 @@ def fetch_top_trader_ls_ratio(
         df = df[["OpenTime", "TOP_LS_RATIO"]].drop_duplicates("OpenTime").sort_values("OpenTime").reset_index(drop=True)
         if cache_dir is not None:
             from crypto_trading.market_data_store import save_ohlcv as _mds_save
-            _mds_save(cache_dir / f"{symbol}_topls_{valid_period}_{limit}.csv", df, columns=list(df.columns))
+            _mds_save(cache_dir / f"{raw_sym}_topls_{valid_period}_{eff_limit}.csv", df, columns=list(df.columns))
         return df
     except Exception:
         return pd.DataFrame(columns=["OpenTime", "TOP_LS_RATIO"])
@@ -286,8 +300,13 @@ def enrich_ohlcv_with_derivatives(
     else:
         valid["OI_CHANGE_PCT"] = 0.0
 
-    close_s = pd.to_numeric(valid["Close"], errors="coerce")
-    valid["OI_QUADRANT"] = classify_oi_price_quadrant(close_s.pct_change(5).fillna(0.0), valid["OI_CHANGE_PCT"])
+    close_col = "Close" if "Close" in valid.columns else ("close" if "close" in valid.columns else None)
+    if close_col is not None:
+        close_s = pd.to_numeric(valid[close_col], errors="coerce").replace(0.0, np.nan)
+        close_ret = close_s.pct_change(5, fill_method=None).replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    else:
+        close_ret = pd.Series(0.0, index=valid.index)
+    valid["OI_QUADRANT"] = classify_oi_price_quadrant(close_ret, valid["OI_CHANGE_PCT"])
 
     l_sorted = (
         _prepare_deriv_frame(ls_df, "TOP_LS_RATIO")
@@ -361,7 +380,11 @@ def compute_recent_oi_flush_pct(
     curr_oi = float(win[-1])
     raw_drop = max(0.0, (peak_oi - curr_oi) / max(peak_oi, 1e-12))
 
-    decay = max(0.0, min(0.99, float(hawkes_decay)))
+    try:
+        decay_raw = float(hawkes_decay)
+    except (TypeError, ValueError):
+        decay_raw = 0.70
+    decay = max(0.0, min(0.99, decay_raw)) if math.isfinite(decay_raw) else 0.70
     hawkes = 0.0
     for idx in range(1, len(win)):
         prev_v = float(win[idx - 1])
@@ -391,8 +414,15 @@ def compute_l2_imbalance(
         if isinstance(levels, (int, float)):
             v = float(levels)
             return v if (math.isfinite(v) and v > 0.0) else 0.0
+        if isinstance(levels, dict):
+            seq = [levels]
+        else:
+            try:
+                seq = list(levels)
+            except TypeError:
+                return 0.0
         total = 0.0
-        for lvl in list(levels)[: max(1, int(depth))]:
+        for lvl in seq[: max(1, int(depth))]:
             qty_raw: Any = 0.0
             if isinstance(lvl, dict):
                 qty_raw = lvl.get("qty", lvl.get("size", lvl.get("amount", 0.0)))
@@ -412,7 +442,11 @@ def compute_l2_imbalance(
     ask_vol = _sum_side(asks)
     tot_vol = bid_vol + ask_vol
     imb = ((bid_vol - ask_vol) / tot_vol) if tot_vol > 0.0 else 0.0
-    thr = max(0.0, min(1.0, float(threshold)))
+    try:
+        thr_raw = float(threshold)
+    except (TypeError, ValueError):
+        thr_raw = 0.80
+    thr = max(0.0, min(1.0, thr_raw)) if math.isfinite(thr_raw) else 0.80
     dominant = "BID" if imb > 0.0 else ("ASK" if imb < 0.0 else "NEUTRAL")
     return {
         "imbalance": round(imb, 6),

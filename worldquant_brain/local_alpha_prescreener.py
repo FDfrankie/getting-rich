@@ -694,6 +694,42 @@ def evaluate_fastexpr(
                 return np.maximum(_as_df(args[0], template), _as_df(args[1], template))
             if fn == "min":
                 return np.minimum(_as_df(args[0], template), _as_df(args[1], template))
+            if fn == "greater":
+                return (_as_df(args[0], template) > _as_df(args[1], template)).astype(float)
+            if fn == "less":
+                return (_as_df(args[0], template) < _as_df(args[1], template)).astype(float)
+            if fn == "is_nan":
+                return _as_df(args[0], template).isna().astype(float)
+            if fn == "sigmoid":
+                df0 = _as_df(args[0], template).clip(lower=-40.0, upper=40.0)
+                return 1.0 / (1.0 + np.exp(-df0))
+            if fn == "tanh":
+                return np.tanh(_as_df(args[0], template))
+            if fn == "group_scale":
+                df0 = _as_df(args[0], template)
+                _g_arg = args[1] if len(args) > 1 else "subindustry"
+                _g_key = str(_g_arg).lower() if isinstance(_g_arg, str) else "subindustry"
+                _g_ser = None if _g_key == "market" else (groups.get(_g_key, groups.get("sector")) if isinstance(groups, Mapping) else groups)
+                if _g_ser is None:
+                    lo_s = df0.min(axis=1)
+                    hi_s = df0.max(axis=1)
+                    return df0.sub(lo_s, axis=0).div((hi_s - lo_s).replace(0.0, np.nan), axis=0)
+                out_gs = pd.DataFrame(np.nan, index=df0.index, columns=df0.columns, dtype=float)
+                for _gv in _g_ser.dropna().unique():
+                    _cols = _g_ser[_g_ser == _gv].index.intersection(df0.columns)
+                    if len(_cols) >= 2:
+                        _sub = df0[_cols]
+                        _lo = _sub.min(axis=1)
+                        _hi = _sub.max(axis=1)
+                        out_gs[_cols] = _sub.sub(_lo, axis=0).div((_hi - _lo).replace(0.0, np.nan), axis=0)
+                return out_gs
+            if fn == "group_backfill":
+                df0 = _as_df(args[0], template)
+                _g_arg = args[1] if len(args) > 1 else "subindustry"
+                _g_key = str(_g_arg).lower() if isinstance(_g_arg, str) else "subindustry"
+                _g_ser = None if _g_key == "market" else (groups.get(_g_key, groups.get("sector")) if isinstance(groups, Mapping) else groups)
+                _gm = _op_group_mean(df0, _g_ser)
+                return df0.fillna(_gm)
         raise ValueError(f"Unsupported AST node: {type(node).__name__}")
 
     res = _eval(tree)
@@ -784,6 +820,33 @@ def has_unnegated_chn_momentum_trap(expression: str) -> bool:
 
 def _region_expr_hash(region: str, norm_expr: str) -> str:
     return hashlib.sha256(f"{region}|{norm_expr}".encode("utf-8")).hexdigest()[:16]
+
+
+def _toggle_fastexpr_sign(norm_expr: str) -> str:
+    txt = str(norm_expr or "").strip()
+    if not txt:
+        return txt
+    try:
+        parsed = ast.parse(_normalize_fastexpr_syntax(txt), mode="eval")
+        if isinstance(parsed.body, ast.UnaryOp) and isinstance(parsed.body.op, ast.USub):
+            if txt.startswith("-(") and txt.endswith(")"):
+                depth = 0
+                matched_outer = True
+                for idx_c, ch in enumerate(txt[1:], start=1):
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0 and idx_c != len(txt) - 1:
+                            matched_outer = False
+                            break
+                if matched_outer and depth == 0:
+                    return txt[2:-1].strip()
+            if txt.startswith("-"):
+                return txt[1:].strip()
+    except Exception:
+        pass
+    return f"-({txt})" 
 
 
 def prescreen_candidates(
@@ -1007,7 +1070,7 @@ def prescreen_candidates(
                 and stats["sharpe"] <= (-max(1.85, float(min_sharpe) * 1.40) if float(min_sharpe) >= 1.0 else -max(0.95, float(min_sharpe)))
                 and abs(stats["fitness"]) >= max(0.55, float(min_fitness))
             ):
-                flipped = norm[2:-1].strip() if (norm.startswith("-(") and norm.endswith(")")) else (norm[1:].strip() if norm.startswith("-") else f"-({norm})")
+                flipped = _toggle_fastexpr_sign(norm)
                 eh_flip = _region_expr_hash(reg_u, flipped)
                 if eh_flip not in seen_hashes:
                     net_f, stats_f = _get_eval(flipped)

@@ -49,6 +49,12 @@ def _infer_submission_category(item: Mapping[str, Any]) -> str:
             return "option"
         if ds_l.startswith(("nws", "news", "snt")):
             return "news"
+        if ds_l.startswith(("rsk", "risk")):
+            return "risk"
+        if ds_l.startswith(("mac", "macro", "eco")):
+            return "macro"
+        if ds_l.startswith(("oth", "other", "shortinterest", "imbalance", "ins", "inst", "soc")):
+            return "other"
     expr_l = str(item.get("expression") or "").lower()
     if any(
         tok in expr_l
@@ -100,7 +106,7 @@ def _should_hold_expert_final_slot(
         _cs = cand.get("settings") if isinstance(cand.get("settings"), Mapping) else {}
         _cr = str(cand.get("region") or _cs.get("region") or "").strip().upper()
         _cd = safe_int(cand.get("delay") if cand.get("delay") is not None else _cs.get("delay"), 1)
-        _cc = str(cand.get("category") or cand.get("pyramid_category") or "").strip().lower()
+        _cc = _infer_submission_category(cand)
         if _cr == "USA" and _cd == 0 and (_cc in ("pv", "fundamental") or not _cc):
             return False, {"reason": "usa_d0_candidate_ready"}
     cur_utc = now_utc or datetime.now(timezone.utc)
@@ -324,7 +330,7 @@ class BrainSubmitAPIMixin:
                     """,
                     (int(max_active_fetch),),
                 ).fetchall():
-                    active_targets.append((str(aid), str(reg or "USA"), int(dly or 1), str(stype or "").upper().startswith("POWER_POOL")))
+                    active_targets.append((str(aid), str(reg or "USA"), safe_int(dly, 1), str(stype or "").upper().startswith("POWER_POOL")))
             if "brain_candidate_pool" in tbls and "failed_corr_pnl_cache" in tbls:
                 has_q = "qualified_alpha_archive" in tbls
                 has_a = "alphas" in tbls
@@ -348,7 +354,7 @@ class BrainSubmitAPIMixin:
                     """,
                     (int(max_failed_fetch),),
                 ).fetchall():
-                    failed_targets.append((str(aid), str(reg or "USA"), int(dly or 1), str(expr or "")))
+                    failed_targets.append((str(aid), str(reg or "USA"), safe_int(dly, 1), str(expr or "")))
         finally:
             conn.close()
 
@@ -530,6 +536,7 @@ class BrainSubmitAPIMixin:
         region: str = "USA",
         delay: int = 1,
         pyramid_category: str = "",
+        preserve_existing_type: bool = False,
     ) -> None:
         from datetime import datetime, timezone
         day = day_str or self._today_taipei()
@@ -548,12 +555,31 @@ class BrainSubmitAPIMixin:
                 )
                 ensure_schema_from_ddl(conn, 'CREATE TABLE IF NOT EXISTS brain_daily_submissions (alpha_id TEXT PRIMARY KEY, submitted_date TEXT NOT NULL, created_at TEXT NOT NULL)')
                 self._ensure_daily_submission_pool_columns(conn)
+                if preserve_existing_type:
+                    _existing_type_sql = (
+                        "CASE "
+                        "WHEN UPPER(COALESCE(brain_daily_submissions.submission_type, '')) IN ('REGULAR', 'POWER_POOL_COMBINED', 'SUPERALPHA', 'SUPER') "
+                        "AND UPPER(COALESCE(excluded.submission_type, '')) IN ('POWER_POOL_PURE', 'POWER_POOL', 'PP_PURE') "
+                        "THEN brain_daily_submissions.submission_type "
+                        "WHEN TRIM(COALESCE(brain_daily_submissions.submission_type, '')) <> '' "
+                        "AND UPPER(COALESCE(excluded.submission_type, '')) = 'REGULAR' "
+                        "AND UPPER(COALESCE(brain_daily_submissions.submission_type, '')) IN ('POWER_POOL_COMBINED', 'SUPERALPHA', 'SUPER') "
+                        "THEN brain_daily_submissions.submission_type "
+                        "ELSE excluded.submission_type END"
+                    )
+                    _pyr_cat_sql = (
+                        "CASE WHEN TRIM(COALESCE(excluded.pyramid_category, '')) <> '' "
+                        "THEN excluded.pyramid_category ELSE brain_daily_submissions.pyramid_category END"
+                    )
+                else:
+                    _existing_type_sql = "excluded.submission_type"
+                    _pyr_cat_sql = "excluded.pyramid_category"
                 conn.execute(
                     "INSERT INTO brain_daily_submissions (alpha_id, submitted_date, created_at, submission_type, region, delay, pyramid_category) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(alpha_id) DO UPDATE SET "
-                    "submission_type = excluded.submission_type, region = excluded.region, "
-                    "delay = excluded.delay, pyramid_category = excluded.pyramid_category",
+                    f"submission_type = {_existing_type_sql}, region = excluded.region, "
+                    f"delay = excluded.delay, pyramid_category = {_pyr_cat_sql}",
                     (str(alpha_id), day, now_iso, sub_type, reg_u, dly_i, pyr_cat),
                 )
                 conn.execute(
@@ -660,8 +686,13 @@ class BrainSubmitAPIMixin:
                     return False, f"POWER_POOL_{eff_scope}_MONTHLY_QUOTA_REACHED ({pp_month}/10)"
 
             if cat_l:
-                _yr = int(day[:4])
-                _mo = int(day[5:7])
+                try:
+                    _yr = int(day[:4])
+                    _mo = max(1, min(12, int(day[5:7])))
+                except (TypeError, ValueError):
+                    _fb_day = self._today_taipei()
+                    _yr = int(_fb_day[:4])
+                    _mo = int(_fb_day[5:7])
                 _q_start = f"{_yr:04d}-{(((_mo - 1) // 3) * 3 + 1):02d}-01"
                 total_subs = safe_int(
                     conn.execute(
@@ -1474,13 +1505,23 @@ class BrainSubmitAPIMixin:
                                 _as_day = _as_t.astimezone(_as_tz(_as_td(hours=-5))).strftime("%Y-%m-%d")
                                 _a_type = str(a_it.get("type") or "").strip().upper()
                                 _a_tags = [str(t or "").strip().lower() for t in (a_it.get("tags") or [])]
-                                _a_sub_t = "SUPERALPHA" if _a_type == "SUPER" else ("POWER_POOL_PURE" if any("powerpool" in t or "power_pool" in t for t in _a_tags) else "REGULAR")
+                                _a_is_combined = any("combined" in t for t in _a_tags)
+                                _a_is_pp_tag = any(("powerpool" in t or "power_pool" in t) for t in _a_tags)
+                                if _a_type == "SUPER":
+                                    _a_sub_t = "SUPERALPHA"
+                                elif _a_is_pp_tag and _a_is_combined:
+                                    _a_sub_t = "POWER_POOL_COMBINED"
+                                elif _a_is_pp_tag:
+                                    _a_sub_t = "POWER_POOL_PURE"
+                                else:
+                                    _a_sub_t = "REGULAR"
                                 self._record_daily_submission(
                                     a_id,
                                     day_str=_as_day,
                                     submission_type=_a_sub_t,
                                     region=str(a_sett.get("region") or "USA"),
                                     delay=safe_int(a_sett.get("delay"), 1),
+                                    preserve_existing_type=True,
                                 )
                         except Exception as _as_rds_exc:
                             logger.debug("ACTIVE_SYNC daily submission reconcile skipped for %s: %s", a_id, _as_rds_exc)
