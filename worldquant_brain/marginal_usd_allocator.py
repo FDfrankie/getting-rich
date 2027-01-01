@@ -23,6 +23,7 @@ _DEFAULT_EVAL_OUT = _REPO_ROOT / "data_persistence" / "marginal_usd_allocator_ev
 _DEFAULT_BLENDED_OUT = _REPO_ROOT / "data_persistence" / "marginal_usd_allocator_eval_p586.json"
 _logger = logging.getLogger(__name__)
 _P654_MUA_HARDENING = True
+_P689_MUA_NO_MUTATE_AND_REPLAY_FIX = True
 _BLENDED_CACHE: dict[str, tuple[tuple[int, int], dict[str, float]]] = {}
 
 
@@ -240,7 +241,7 @@ class MarginalUSDContextualBandit:
         corr_failed: bool = False,
         submitted: bool = False,
     ) -> None:
-        key = (str(region or "USA").upper(), int(delay), str(category or "other").lower())
+        key = (str(region or "USA").upper(), _safe_int(delay, 1), str(category or "other").lower())
         st = self.arms[key]
         st["pulls"] += 1.0
         if accepted:
@@ -253,10 +254,11 @@ class MarginalUSDContextualBandit:
             st["submitted"] += 1.0
 
     def expected_marginal_multiplier(self, region: str, delay: int, category: str) -> float:
-        key = (str(region or "USA").upper(), int(delay), str(category or "other").lower())
-        st = self.arms[key]
+        key = (str(region or "USA").upper(), _safe_int(delay, 1), str(category or "other").lower())
+        st = self.arms.get(key)
+        sub_cnt = float(st["submitted"]) if st is not None else 0.0
         pyr_mult = float(LIVE_Q4_2026_PYRAMID_MULTIPLIERS.get(key, 1.0))
-        empty_pyr_boost = 2.5 if st["submitted"] <= 0.0 else (1.4 if st["submitted"] < 3.0 else 1.0)
+        empty_pyr_boost = 2.5 if sub_cnt <= 0.0 else (1.4 if sub_cnt < 3.0 else 1.0)
         distinct_regs = len({k[0] for k, v in self.arms.items() if v["submitted"] > 0.0})
         osmosis_boost = 1.35 if (distinct_regs < 10 and all(v["submitted"] <= 0.0 for k, v in self.arms.items() if k[0] == key[0])) else 1.0
         expert_boost = 4.0 if key in self.expert_gaps else 1.0
@@ -308,15 +310,19 @@ class MarginalUSDContextualBandit:
         return scored
 
     def allocate_slots(self, total_slots: int = 8, *, mode: str = "thompson", max_share_per_arm: int = 3) -> list[dict[str, Any]]:
+        safe_slots = _safe_int(total_slots, 8, min_val=0)
+        safe_share = _safe_int(max_share_per_arm, 3, min_val=1)
+        if safe_slots <= 0:
+            return []
         ranked = self.score_arms(mode=mode)
         if not ranked:
             return []
         alloc: list[dict[str, Any]] = []
         counts: dict[tuple[str, int, str], int] = defaultdict(int)
-        for _ in range(max(1, int(total_slots))):
+        for _ in range(safe_slots):
             for cand in ranked:
                 k = (cand["region"], cand["delay"], cand["category"])
-                if counts[k] < max_share_per_arm:
+                if counts[k] < safe_share:
                     counts[k] += 1
                     alloc.append({"region": k[0], "delay": k[1], "category": k[2], "emv_score": cand["expected_marginal_usd_score"]})
                     break
@@ -393,11 +399,12 @@ def evaluate_marginal_usd_bandit(
     emp_rate = max(0.002, min(0.10, tr_accepts / float(max(1, split))))
     bandit.prior_alpha = round(emp_rate * 50.0, 4)
     bandit.prior_beta = round((1.0 - emp_rate) * 50.0, 4)
+    has_auth_sub = bool(sub_map)
     for reg, dly, cat, acc, c_fail, sub in rows[:split]:
-        bandit.update(reg, dly, cat, accepted=acc, corr_failed=c_fail, submitted=sub)
+        bandit.update(reg, dly, cat, accepted=acc, corr_failed=c_fail, submitted=(sub and not has_auth_sub))
 
     ucb_top = bandit.score_arms(mode="ucb", min_pulls_for_eval=20)
-    n_test = max(1, len(rows) - split)
+    static_obs = 0
     static_emv = 0.0
     bandit_top_k_hits = 0
     bandit_emv_sum = 0.0
@@ -406,6 +413,7 @@ def evaluate_marginal_usd_bandit(
     for reg, dly, cat, acc, c_fail, _sub in rows[split:]:
         if reg in _LOCKED_GOLD_REGIONS:
             continue
+        static_obs += 1
         rew = (1.0 if acc else 0.0) * (0.2 if c_fail else 1.0) * bandit.expected_marginal_multiplier(reg, dly, cat)
         static_emv += rew
         if (reg, dly, cat) in top_k_arms:
@@ -414,12 +422,12 @@ def evaluate_marginal_usd_bandit(
             if acc and not c_fail:
                 bandit_top_k_hits += 1
 
-    static_mean_emv = static_emv / float(n_test)
+    static_mean_emv = static_emv / float(max(1, static_obs))
     bandit_mean_emv = bandit_emv_sum / float(max(1, top_k_obs))
     lift_ratio = bandit_mean_emv / max(1e-9, static_mean_emv) if static_mean_emv > 0 else 0.0
 
     for reg, dly, cat, acc, c_fail, sub in rows[split:]:
-        bandit.update(reg, dly, cat, accepted=acc, corr_failed=c_fail, submitted=sub)
+        bandit.update(reg, dly, cat, accepted=acc, corr_failed=c_fail, submitted=(sub and not has_auth_sub))
 
     final_ranking = bandit.score_arms(mode="ucb", min_pulls_for_eval=20)
     report = {

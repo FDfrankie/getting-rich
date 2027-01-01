@@ -9,6 +9,8 @@ from uuid import uuid4
 
 from crypto_trading.settings import TradingMode
 
+_P689_RUNTIME_CONTEXT_PAPER_ESCALATION_AND_UTC_GUARD = True
+
 
 class ConnectionState(str, Enum):
     UNINITIALIZED = "UNINITIALIZED"
@@ -37,12 +39,20 @@ class RuntimeTradingContext:
         from types import MappingProxyType as _MappingProxyType
         _rt_guard = "P663_RUNTIME_CONTEXT_LIVE_ESCALATION_GUARD"
         _ = _rt_guard
+        if not isinstance(self.requested_mode, TradingMode) or not isinstance(self.effective_mode, TradingMode):
+            raise TypeError("requested_mode and effective_mode must be TradingMode instances")
+        if not isinstance(self.connection_state, ConnectionState):
+            raise TypeError("connection_state must be a ConnectionState instance")
+        if isinstance(self.created_at, datetime) and self.created_at.tzinfo is None:
+            object.__setattr__(self, "created_at", self.created_at.replace(tzinfo=timezone.utc))
         if self.metadata is None:
             object.__setattr__(self, "metadata", _MappingProxyType({}))
         elif not isinstance(self.metadata, _MappingProxyType):
             object.__setattr__(self, "metadata", _MappingProxyType(dict(self.metadata)))
         if self.degraded and not str(self.degrade_reason or "").strip():
             raise ValueError("degrade_reason is required when degraded=True")
+        if self.requested_mode == TradingMode.LOCAL_PAPER and self.effective_mode != TradingMode.LOCAL_PAPER:
+            raise ValueError("Cannot escalate LOCAL_PAPER requested_mode to a remote execution mode")
         if self.effective_mode == TradingMode.BITUNIX_LIVE and self.requested_mode != TradingMode.BITUNIX_LIVE:
             raise ValueError("Cannot escalate non-live requested_mode to BITUNIX_LIVE")
         if self.effective_mode == TradingMode.BITUNIX_LIVE and self.degraded:
@@ -59,6 +69,8 @@ class RuntimeTradingContext:
             not self.degraded
             and self.connection_state == ConnectionState.AUTHENTICATED
             and self.effective_mode in {TradingMode.BINANCE_TESTNET, TradingMode.BITUNIX_LIVE}
+            and bool(str(self.account_id or "").strip())
+            and bool(str(self.venue or "").strip())
         )
 
     @classmethod

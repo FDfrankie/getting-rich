@@ -59,6 +59,52 @@ def build_startup_heartbeat(
     }
 
 
+def sync_sqlite_bot_state(
+    db_path: str,
+    *,
+    strategy_name: str,
+    execution_mode: str,
+    equity_usdt: float,
+    net_exposure: float,
+    open_positions_count: int,
+) -> bool:
+    import sqlite3
+    from pathlib import Path
+
+    target = Path(db_path)
+    if not target.is_file():
+        return False
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    eq_v = round(float(equity_usdt), 4) if math.isfinite(float(equity_usdt)) else 0.0
+    exp_v = round(float(net_exposure), 6) if math.isfinite(float(net_exposure)) else 0.0
+    updates = [
+        ("bot_strategy_name", str(strategy_name or "CORE5_MULTI_SLEEVE_BLEND_CHOP05")),
+        ("execution_mode", str(execution_mode or "BINANCE_TESTNET")),
+        ("position", f"{exp_v:.6f}"),
+        ("balance_usdt", f"{eq_v:.4f}"),
+        ("open_positions_count", str(max(0, int(open_positions_count)))),
+    ]
+    conn = sqlite3.connect(str(target), timeout=5.0)
+    try:
+        tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "bot_state" not in tbls:
+            return False
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(bot_state)").fetchall()]
+        if len(cols) >= 3:
+            kcol, vcol, tcol = cols[0], cols[1], cols[2]
+            for k, v in updates:
+                conn.execute(
+                    f"INSERT INTO bot_state ({kcol}, {vcol}, {tcol}) VALUES (?, ?, ?) "
+                    f"ON CONFLICT({kcol}) DO UPDATE SET {vcol}=excluded.{vcol}, {tcol}=excluded.{tcol}",
+                    (k, v, ts),
+                )
+            conn.commit()
+            return True
+        return False
+    finally:
+        conn.close()
+
+
 def build_cycle_latency_report(
     *,
     total_ms: float,

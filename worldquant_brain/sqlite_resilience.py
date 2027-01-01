@@ -90,13 +90,7 @@ def execute_with_sqlite_retry(
         conn: sqlite3.Connection | None = None
         try:
             conn = sqlite3.connect(db_str, timeout=tout)
-            try:
-                conn.execute(f"PRAGMA busy_timeout = {int(tout * 1000)}")
-                conn.execute("PRAGMA synchronous = NORMAL")
-                conn.execute("PRAGMA cache_size = -65536")
-                conn.execute("PRAGMA mmap_size = 268435456")
-            except sqlite3.OperationalError as _pragma_exc:
-                _logger.debug("SQLite pragma setup skipped: %s", _pragma_exc)
+            _configure_connection(conn, db_str, timeout=tout)
             with conn:
                 return fn(conn)
         except sqlite3.OperationalError as exc:
@@ -207,7 +201,7 @@ def managed_connection(
                     if not is_transient_sqlite_error(exc) or c_attempt >= attempts - 1:
                         raise
                     time.sleep(safe_delay * (2 ** c_attempt) + random.uniform(0.0, 0.03))
-    except Exception:
+    except BaseException:
         if conn.in_transaction:
             try:
                 conn.execute("ROLLBACK")
@@ -278,11 +272,19 @@ def _sanitize_add_column_def(col_def: str) -> str:
         start = m_def.start()
         idx = m_def.end()
         depth = 1
+        in_sq = False
         while idx < len(cleaned) and depth > 0:
-            if cleaned[idx] == "(":
-                depth += 1
-            elif cleaned[idx] == ")":
-                depth -= 1
+            ch = cleaned[idx]
+            if ch == "'":
+                if in_sq and idx + 1 < len(cleaned) and cleaned[idx + 1] == "'":
+                    idx += 2
+                    continue
+                in_sq = not in_sq
+            elif not in_sq:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
             idx += 1
         cleaned = f"{cleaned[:start]} {cleaned[idx:]}"
         m_def = re.search(r"\bDEFAULT\s*\(", cleaned, flags=re.IGNORECASE)
@@ -358,17 +360,17 @@ def ensure_table_columns(
         if not isinstance(col_name, str) or not _SQL_IDENT_RE.match(col_name):
             raise ValueError(f"Invalid SQLite column name: {col_name!r}")
     cur = conn.execute(f"PRAGMA table_info({table_name})")
-    existing = {str(row[1]) for row in cur.fetchall()}
-    if not existing:
+    existing_lower = {str(row[1]).lower() for row in cur.fetchall()}
+    if not existing_lower:
         return []
     added: list[str] = []
     for col_name, col_def in expected_columns.items():
-        if col_name in existing:
+        if col_name.lower() in existing_lower:
             continue
         safe_def = _sanitize_add_column_def(col_def)
         try:
             conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {safe_def}")
-            existing.add(col_name)
+            existing_lower.add(col_name.lower())
             added.append(col_name)
             _logger.warning(
                 "Auto-migrated legacy SQLite table %s: added missing column %s (%s)",

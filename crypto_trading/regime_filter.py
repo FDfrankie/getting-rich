@@ -16,9 +16,38 @@ from typing import Any
 
 _P333_RISK_REGIME_FAIL_CLOSED = True
 _P430_REGIME_FLASH_SHOCK_AND_CHOP_HURDLE = True
+_P687_REGIME_FILTER_HARDENING = True
 
 import numpy as np
 import pandas as pd
+
+
+def _extract_numeric_series(df: pd.DataFrame, col_name: Any) -> pd.Series:
+    col = df[col_name]
+    if isinstance(col, pd.DataFrame):
+        col = col.iloc[:, 0]
+    return pd.to_numeric(col, errors="coerce")
+
+
+def _parse_permission_flag(val: Any, default: bool) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("true", "1", "yes", "on"):
+            return True
+        if s in ("false", "0", "no", "off", ""):
+            return False
+        return False
+    if isinstance(val, (int, float)):
+        try:
+            f = float(val)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return bool(f) if math.isfinite(f) else False
+    return False
 
 
 class HierarchicalRegimeFilter:
@@ -72,9 +101,9 @@ class HierarchicalRegimeFilter:
                 "bar_range_pct": 0.0,
                 "reason": "P313_REGIME_NAN_GUARD: Missing OHLC columns, fail-closed.",
             }
-        close = pd.to_numeric(df_high[col_map["close"]], errors="coerce")
-        high = pd.to_numeric(df_high[col_map["high"]], errors="coerce")
-        low = pd.to_numeric(df_high[col_map["low"]], errors="coerce")
+        close = _extract_numeric_series(df_high, col_map["close"])
+        high = _extract_numeric_series(df_high, col_map["high"])
+        low = _extract_numeric_series(df_high, col_map["low"])
 
         ma10 = close.rolling(10).mean().iloc[-1]
         ma30 = close.rolling(30).mean().iloc[-1]
@@ -90,9 +119,11 @@ class HierarchicalRegimeFilter:
         atr14 = tr.rolling(14).mean().iloc[-1]
         latest_h_chk = high.iloc[-1]
         latest_l_chk = low.iloc[-1]
+        recent_close_positive = bool((close.iloc[-30:] > 0.0).all())
         if not (
             np.isfinite(latest_c)
             and latest_c > 0.0
+            and recent_close_positive
             and np.isfinite(latest_h_chk)
             and np.isfinite(latest_l_chk)
             and latest_l_chk > 0.0
@@ -100,6 +131,7 @@ class HierarchicalRegimeFilter:
             and np.isfinite(ma10)
             and np.isfinite(ma30)
             and np.isfinite(atr14)
+            and atr14 >= 0.0
         ):
             return {
                 "regime": "HIGH_VOL_SHOCK",
@@ -207,11 +239,14 @@ class HierarchicalRegimeFilter:
             return 0
         if not isinstance(regime_info, Mapping) or not regime_info:
             return 0
-        if raw_signal == 1 and not regime_info.get("allow_long", True):
+        regime_name = str(regime_info.get("regime", "")).strip().upper()
+        is_shock = regime_name == "HIGH_VOL_SHOCK"
+        perm_default = not is_shock
+        if raw_signal == 1 and not _parse_permission_flag(regime_info.get("allow_long"), perm_default):
             return 0
-        if raw_signal == -1 and not regime_info.get("allow_short", True):
+        if raw_signal == -1 and not _parse_permission_flag(regime_info.get("allow_short"), perm_default):
             return 0
-        raw_mult = regime_info.get("sizing_multiplier", 1.0)
+        raw_mult = regime_info.get("sizing_multiplier", 0.0 if is_shock else 1.0)
         if raw_mult is None or isinstance(raw_mult, bool):
             return 0
         try:

@@ -14,6 +14,8 @@ import pandas as pd
 import numpy as np
 
 from crypto_trading.bot_runner import CryptoTradingBot
+from crypto_trading.execution_core.heartbeat_reporter import sync_sqlite_bot_state as _ec_sync_sqlite_bot_state
+from crypto_trading.execution_core.portfolio_netting import apply_chop_regime_dampening as _ec_apply_chop_dampening
 from crypto_trading.instruments import get_instrument_spec
 from crypto_trading.strategies.momentum_breakout import BaseStrategy
 from portfolio.risk_allocator import PortfolioAllocationDecision, PortfolioRiskAllocator
@@ -1143,7 +1145,7 @@ class MultiSymbolBotManager:
             try:
                 _panel_df = self._load_cached_daily_close_panel()
                 _net_res = self.compute_multi_sleeve_netted_targets(close_panel_df=_panel_df)
-                if _net_res.get("sleeve_c_enabled"):
+                if _net_res.get("sleeve_c_enabled") or _net_res.get("chop_dampening_applied"):
                     _cooled_syms = {
                         _normalize_usdt_symbol(str(getattr(b, "symbol", sk)))
                         for sk, b in self.bots.items()
@@ -1154,6 +1156,14 @@ class MultiSymbolBotManager:
                         for k, v in (_net_res.get("net_weights") or {}).items()
                         if v is not None
                     }
+                _reg_db = _net_res.get("rebalance_deadband")
+                if _reg_db is not None:
+                    for _db_bot in self.bots.values():
+                        if str(getattr(_db_bot, "strategy_execution_mode", "") or "").upper() == "CONTINUOUS_REBALANCE_MAKER":
+                            _db_bot.continuous_rebalance_deadband = float(_reg_db)
+                            _eng = getattr(_db_bot, "continuous_rebalance_engine", None)
+                            if _eng is not None and hasattr(_eng, "deadband"):
+                                _eng.deadband = float(_reg_db)
             except Exception as _net_exc:
                 _logger.debug("step_all multi-sleeve netting skipped: %s", _net_exc)
         _compute_ms = (time.perf_counter() - _t_c0) * 1000.0
@@ -1386,6 +1396,24 @@ class MultiSymbolBotManager:
         self._last_latency_breakdown_ms = _lat_rep["breakdown"]
         if _lat_rep["breakdown"].get("budget_exceeded"):
             _logger.warning("[CRYPTO_CYCLE_BUDGET_WARN] total_ms=%.2f breakdown=%s", _total_ms, _lat_rep["breakdown"])
+        if not os.getenv("PYTEST_CURRENT_TEST"):
+            try:
+                _sdir_bs = Path(os.getenv("QUANT_LOCAL_STATE_DIR", "").strip() or r"C:\quant_envs\state")
+                _db_bs = _sdir_bs / "system_state.db"
+                if _db_bs.is_file():
+                    _eq_bs = sum(float(getattr(b, "balance_usdt", 0.0) or 0.0) for b in self.bots.values()) / max(1, len(self.bots))
+                    _ra = self._last_regime_allocation if isinstance(getattr(self, "_last_regime_allocation", None), dict) else {}
+                    _open_cnt = sum(1 for b in self.bots.values() if str(getattr(b, "position_side", "FLAT")).upper() != "FLAT")
+                    _ec_sync_sqlite_bot_state(
+                        str(_db_bs),
+                        strategy_name="CORE5_BLEND_CHOP05_DB_04_06_08",
+                        execution_mode=str(getattr(next(iter(self.bots.values()), None), "trading_mode", "BINANCE_TESTNET") or "BINANCE_TESTNET"),
+                        equity_usdt=_eq_bs,
+                        net_exposure=float(_ra.get("net_exposure") or 0.0),
+                        open_positions_count=_open_cnt,
+                    )
+            except Exception as _bs_exc:
+                _logger.debug("bot_state sync skipped: %s", _bs_exc)
         return results
 
     def status_summary(self) -> list[dict[str, Any]]:
@@ -1613,6 +1641,16 @@ class MultiSymbolBotManager:
             returns_df=returns_df,
             max_gross_leverage=max_gross_leverage,
         )
+        _dampened_w, _chop_meta = _ec_apply_chop_dampening(
+            netted.get("net_weights") or {},
+            str(regime_metrics.get("regime") or "TRANSITION"),
+            chop_scale=0.50,
+            max_same_side_gross_in_chop=0.50,
+        )
+        netted["net_weights"] = _dampened_w
+        if _chop_meta.get("chop_dampening_applied"):
+            netted["gross_after_netting"] = round(sum(abs(v) for v in _dampened_w.values()), 6)
+            netted["net_exposure"] = round(sum(_dampened_w.values()), 6)
         out = {
             "regime": regime_metrics,
             "budget_allocation": budget_info,
@@ -1620,6 +1658,9 @@ class MultiSymbolBotManager:
             "sleeve_c_block_reason": sleeve_c_block_reason,
             "sleeve_c_coverage": round(float(sleeve_c_coverage), 4),
             "sleeve_c_dropped_symbols": sleeve_c_dropped_symbols,
+            "chop_dampening_applied": bool(_chop_meta.get("chop_dampening_applied")),
+            "chop_dampening_meta": _chop_meta,
+            "rebalance_deadband": float(_chop_meta.get("rebalance_deadband", 0.06)),
             "live_order_entry_approved": False,
             **netted,
         }

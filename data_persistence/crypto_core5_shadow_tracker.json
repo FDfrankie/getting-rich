@@ -1,5 +1,5 @@
 {
-  "updated_at_utc": "2027-01-01T01:14:51.498078+00:00",
+  "updated_at_utc": "2027-01-01T12:10:23.691810+00:00",
   "fee_bps_per_side_2x": 10.0,
   "live_order_entry_approved": false,
   "mode": "SHADOW_ONLY",
@@ -95,5 +95,111 @@
   },
   "cscv_pbo_4way_s8": 0.0143,
   "cscv_pbo_4way_s10": 0.0,
-  "verdict": "SHADOW_PROMISING_BLEND_CHOP07_TESTNET_ONLY"
+  "verdict": "SHADOW_PROMISING_BLEND_CHOP07_TESTNET_ONLY",
+  "p618_chop_regime_ablation": {
+    "updated_at_utc": "2027-01-01T12:10:23.691810+00:00",
+    "bars_4h": 7555,
+    "range": "2023-07-22..2027-01-01",
+    "live_order_entry_approved": false,
+    "deployed_on_testnet": true,
+    "selected_testnet_config": "BLEND_CHOP05_DB_04_06_08",
+    "fee_10bps_2x": {
+      "BASE_20d": {
+        "sharpe": 0.58,
+        "net_pct": 46.54,
+        "max_dd_pct": -32.42,
+        "d365_s": 1.19,
+        "d180_s": 2.035,
+        "tvr": 349.4,
+        "trades": 1822
+      },
+      "BLEND_CHOP07": {
+        "sharpe": 0.868,
+        "net_pct": 59.11,
+        "max_dd_pct": -18.18,
+        "d365_s": 1.547,
+        "d180_s": 2.172,
+        "tvr": 247.5,
+        "trades": 3260
+      },
+      "BLEND_CHOP07_DB_04_06_08": {
+        "sharpe": 0.943,
+        "net_pct": 66.04,
+        "max_dd_pct": -19.78,
+        "d365_s": 1.512,
+        "d180_s": 2.135,
+        "tvr": 201.6,
+        "trades": 2047
+      },
+      "BLEND_CHOP05_DB_04_06_08": {
+        "sharpe": 1.127,
+        "net_pct": 59.25,
+        "max_dd_pct": -15.19,
+        "d365_s": 1.705,
+        "d180_s": 1.838,
+        "tvr": 114.0,
+        "trades": 1320
+      },
+      "BLEND_CHOP05_DB_04_08": {
+        "sharpe": 1.0,
+        "net_pct": 57.12,
+        "max_dd_pct": -14.99,
+        "d365_s": 1.437,
+        "d180_s": 1.736,
+        "tvr": 81.8,
+        "trades": 792
+      },
+      "cscv_pbo_s8": 0.4571,
+      "cscv_pbo_s10": 0.4444
+    },
+    "fee_15_37bps_2x_plus_live_drag": {
+      "BASE_20d": {
+        "sharpe": 0.354,
+        "net_pct": 21.43,
+        "max_dd_pct": -33.86,
+        "d365_s": 0.981,
+        "d180_s": 1.831,
+        "tvr": 349.4,
+        "trades": 1822
+      },
+      "BLEND_CHOP07": {
+        "sharpe": 0.644,
+        "net_pct": 39.29,
+        "max_dd_pct": -19.08,
+        "d365_s": 1.339,
+        "d180_s": 1.977,
+        "tvr": 247.5,
+        "trades": 3260
+      },
+      "BLEND_CHOP07_DB_04_06_08": {
+        "sharpe": 0.759,
+        "net_pct": 48.99,
+        "max_dd_pct": -20.55,
+        "d365_s": 1.332,
+        "d180_s": 1.965,
+        "tvr": 201.6,
+        "trades": 2047
+      },
+      "BLEND_CHOP05_DB_04_06_08": {
+        "sharpe": 0.986,
+        "net_pct": 49.79,
+        "max_dd_pct": -15.64,
+        "d365_s": 1.576,
+        "d180_s": 1.704,
+        "tvr": 114.0,
+        "trades": 1320
+      },
+      "BLEND_CHOP05_DB_04_08": {
+        "sharpe": 0.909,
+        "net_pct": 50.36,
+        "max_dd_pct": -15.08,
+        "d365_s": 1.353,
+        "d180_s": 1.655,
+        "tvr": 81.8,
+        "trades": 792
+      },
+      "cscv_pbo_s8": 0.3857,
+      "cscv_pbo_s10": 0.3571
+    }
+  }
 }

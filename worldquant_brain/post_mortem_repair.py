@@ -157,13 +157,26 @@ def build_failure_repair_mutations(
     orig_neut = str(base_s.get("neutralization") or "").strip().upper()
     muts: list[tuple[str, str, dict[str, Any]]] = []
 
-    if "LOW_ROBUST_UNIVERSE_SHARPE" in codes_u or "LOW_SUB_UNIVERSE_SHARPE" in codes_u:
+    if "LOW_ROBUST_UNIVERSE_SHARPE" in codes_u or "LOW_SUB_UNIVERSE_SHARPE" in codes_u or "LOW_ASI_JPN_SHARPE" in codes_u:
         s1 = dict(base_s)
         s1["neutralization"] = _pick_supported_neutralization(reg, ("SUBINDUSTRY", "INDUSTRY", "SECTOR", "MARKET"), exclude=orig_neut)
         s1["truncation"] = _clamp_trunc(s1.get("truncation"), 0.04)
         s1["decay"] = _clamp_repair_decay(reg, dly, 6, s1.get("decay"))
         m_expr = expr if (has_semicolon or _has_wrapper(expr, "group_neutralize") or _heavy_cnt >= 5) else f"group_neutralize(winsorize(zscore({expr}), std=3.0), subindustry)"
         muts.append(("FIX_ROBUST_UNIV_GROUP_NEUT", m_expr, s1))
+        if not has_semicolon and _heavy_cnt < 5:
+            s1b = dict(base_s)
+            s1b["neutralization"] = _pick_supported_neutralization(reg, ("MARKET", "SECTOR", "INDUSTRY"), exclude=s1["neutralization"])
+            s1b["truncation"] = 0.05
+            s1b["decay"] = _clamp_repair_decay(reg, dly, 6, s1b.get("decay"))
+            m_rank = expr if _has_wrapper(expr, "ts_decay_linear") else f"ts_decay_linear(winsorize(rank({expr}), std=2.5), 6)"
+            muts.append(("FIX_SUBUNIV_MARKET_RANK_SMOOTH", m_rank, s1b))
+            s1c = dict(base_s)
+            s1c["neutralization"] = _pick_supported_neutralization(reg, ("SECTOR", "MARKET", "STATISTICAL"), exclude=orig_neut)
+            s1c["truncation"] = 0.04
+            s1c["decay"] = _clamp_repair_decay(reg, dly, 8, s1c.get("decay"))
+            m_dec = expr if has_tvr_wrap else f"ts_decay_linear(winsorize(zscore({expr}), std=2.5), 8)"
+            muts.append(("FIX_ROBUST_UNIV_DECAY_TRUNC", m_dec, s1c))
 
     if "PROD_CORRELATION" in codes_u or "SELF_CORRELATION" in codes_u or "CLUSTER_TEST" in codes_u:
         crowd = bank.evaluate_crowding(expr, region=reg)
@@ -175,6 +188,16 @@ def build_failure_repair_mutations(
         s2["decay"] = _clamp_repair_decay(reg, dly, 6, s2.get("decay"))
         if ortho != expr:
             muts.append(("FIX_CORR_ORTHO_CROWDING", ortho, s2))
+        if not has_semicolon and re.search(r"\bclose\b", expr, flags=re.IGNORECASE):
+            _sw_expr = re.sub(r"\bclose\b", "vwap", expr, flags=re.IGNORECASE)
+            s2sw = dict(s2)
+            s2sw["neutralization"] = _pick_supported_neutralization(reg, ("STATISTICAL", "CROWDING", "SECTOR", "MARKET"), exclude=orig_neut)
+            muts.append(("FIX_CORR_CROSS_FIELD_VWAP", f"vector_neut(zscore({_sw_expr}), rank(ts_mean(returns, 20)))", s2sw))
+        if not has_semicolon and re.search(r"\breturns\b", expr, flags=re.IGNORECASE):
+            _sw_r = f"group_neutralize(vector_neut(zscore({expr}), rank(volume / adv20)), sector)"
+            s2sr = dict(s2)
+            s2sr["neutralization"] = _pick_supported_neutralization(reg, ("STATISTICAL", "SLOW_AND_FAST", "SECTOR"), exclude=orig_neut)
+            muts.append(("FIX_CORR_LIQ_ORTHO_SWAP", _sw_r, s2sr))
         if not has_semicolon:
             _vneut_expr = ortho if (_has_wrapper(ortho, "vector_neut") or _heavy_cnt >= 5) else f"vector_neut(winsorize(zscore({expr}), std=3.0), rank(ts_mean(returns, 20)))"
             s2b = dict(s2)
@@ -380,7 +403,7 @@ def run_post_mortem_auto_repair(
         "forward_beta_risk", "event_sentiment_signals", "model267", "news_sentiment_nlp", "news_sentiment_transfer",
     }
     _all_repair_codes = (
-        "LOW_ROBUST_UNIVERSE_SHARPE", "LOW_SUB_UNIVERSE_SHARPE",
+        "LOW_ROBUST_UNIVERSE_SHARPE", "LOW_SUB_UNIVERSE_SHARPE", "LOW_ASI_JPN_SHARPE",
         "PROD_CORRELATION", "SELF_CORRELATION", "CLUSTER_TEST",
         "CONCENTRATED_WEIGHT", "HIGH_TURNOVER", "IS_LADDER_SHARPE", "LOW_2Y_SHARPE",
         "LOW_DURATION", "OLD_SIMULATION", "LOW_RETURNS", "LOW_MARGIN", "LOW_FITNESS",

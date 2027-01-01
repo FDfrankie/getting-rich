@@ -30,6 +30,10 @@ import time
 from quant_core.db import managed_connection
 from quant_core.multiple_testing import stepwise_cauchy_fwer
 from quant_core.settings import get_bool_env, get_float_env, get_int_env, is_auto_submit_enabled
+from worldquant_brain.auth_standby_fsm import (
+    compute_rate_limit_backoff as _asf_compute_backoff,
+    evaluate_auth_standby as _asf_eval_standby,
+)
 from worldquant_brain.dispatch_scheduler import compute_scope_dispatch_weights as _ds_compute_weights, extract_osmosis_gaps as _ds_extract_osmosis_gaps
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -1829,6 +1833,34 @@ def sync_vault_snapshot_to_drive(
         )
     except Exception as _p219_exc:
         _logger.debug("P219 cumulative stats sync skipped: %s", _p219_exc)
+    _platform_pyr_cov: dict[str, Any] = {}
+    _osm_plan_elig = 0
+    _osm_eur_gap_ic = 0
+    try:
+        _acc_p = BASE_DIR / "data_persistence" / "brain_account_telemetry.json"
+        if _acc_p.is_file():
+            _acc_obj = json.loads(_acc_p.read_text(encoding="utf-8"))
+            if isinstance(_acc_obj, dict):
+                _platform_pyr_cov = {
+                    "filled_pyramids": int(_acc_obj.get("pyramid_filled") or 0),
+                    "total_pyramids": int(_acc_obj.get("pyramid_total") or 211),
+                }
+        _osm_p2 = BASE_DIR / "data_persistence" / "osmosis_allocation_plan.json"
+        if _osm_p2.is_file():
+            _osm_obj2 = json.loads(_osm_p2.read_text(encoding="utf-8"))
+            if isinstance(_osm_obj2, dict):
+                _osm_plan_elig = int(_osm_obj2.get("eligible_scope_count") or 0)
+                _eur_b = ((_osm_obj2.get("scopes") or {}).get("EUR_D1") or {})
+                if isinstance(_eur_b, dict):
+                    _osm_eur_gap_ic = int(_eur_b.get("gap_ic_clean") or 0)
+    except Exception as _par_exc:
+        _logger.debug("3-way telemetry parity enrichment skipped: %s", _par_exc)
+    from worldquant_brain.submission_ledger import classify_pending_candidate as _sl_classify_pending
+    _viable_pending_count = sum(
+        1
+        for _pa in pending_alphas
+        if isinstance(_pa, Mapping) and bool(_sl_classify_pending(_pa).get("eligible"))
+    )
     payload = {
         "updated_at_utc": now_utc.isoformat(),
         "updated_at_taipei": now_tpe.strftime("%Y-%m-%d %H:%M:%S+08:00"),
@@ -1837,17 +1869,14 @@ def sync_vault_snapshot_to_drive(
         "submit_order": _effective_order,
         "regions_unlocked": _regions_unlocked,
         "pyramid_coverage": _pyramid_cov,
+        "platform_pyramid_coverage": _platform_pyr_cov,
+        "osmosis_eligible_scopes": _osm_plan_elig,
+        "osmosis_eur_d1_gap_ic_clean": _osm_eur_gap_ic,
         "superalpha_ready_count": _superalpha_ready_count,
         "superalpha_basket_count": _superalpha_basket_count,
         "dynamic_slot_allocation": _dynamic_slot_allocation,
         "pending_count": len(pending_alphas),
-        "viable_pending_count": sum(
-            1
-            for _pa in pending_alphas
-            if isinstance(_pa, Mapping)
-            and not bool(_pa.get("corr_blocked"))
-            and math.isfinite(float(_pa.get("sharpe") or 0.0))
-        ),
+        "viable_pending_count": _viable_pending_count,
         "consultant_reserve_count": consultant_reserve_count,
         "archived_formulas_total": archived_formulas_total,
         "candidate_pool_counts": counts,
@@ -3995,6 +4024,7 @@ def run_headless_miner(
                                 if _is_conc_exc:
                                     _daily_sim_guard["conc_429_streak"] = int(_daily_sim_guard.get("conc_429_streak", 0)) + 1
                                 wait_s = compute_rate_limit_backoff_sec(_consec_429["count"], concurrent_limit=_is_conc_exc)
+                                wait_s = max(float(wait_s), float(_asf_compute_backoff(_consec_429["count"], concurrent_limit=_is_conc_exc)))
                                 cooldown_until = max(cooldown_until, time.monotonic() + wait_s)
                                 print(f"[COOLDOWN] Hit BRAIN 429/{'concurrent' if _is_conc_exc else 'auth'} exception (streak={_consec_429['count']}); pausing new dispatches for {int(wait_s)}s")
                                 _rem_g = _daily_sim_guard.get("remaining")

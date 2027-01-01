@@ -675,6 +675,20 @@ def load_cached_brain_account_telemetry(
     return best_data
 
 
+def enrich_telemetry_with_osmosis_plan(telemetry: dict[str, Any], root: Path | None = None) -> dict[str, Any]:
+    out = dict(telemetry) if isinstance(telemetry, dict) else {}
+    base_root = Path(root) if root is not None else Path(__file__).resolve().parent.parent
+    osm_p = base_root / "data_persistence" / "osmosis_allocation_plan.json"
+    if osm_p.is_file():
+        osm = _load_json_safe(osm_p)
+        if isinstance(osm, dict):
+            out["osmosis_plan_eligible_scopes"] = _safe_int(osm.get("eligible_scope_count"), 0)
+            sc = osm.get("scopes") if isinstance(osm.get("scopes"), dict) else {}
+            eur = sc.get("EUR_D1") if isinstance(sc.get("EUR_D1"), dict) else {}
+            out["osmosis_eur_d1_gap_ic_clean"] = _safe_int(eur.get("gap_ic_clean"), 0)
+    return out
+
+
 def compute_telemetry_submission_bonus(
     *,
     region: str,

@@ -17,6 +17,7 @@ from worldquant_brain.throughput_and_prescreen import PreFlightAlphaScreener
 _SPACE_RE = re.compile(r"\s+")
 _NUM_LIT_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
 _P636_GRAMMAR_SYNTHESIZER_HARDENING = True
+_P687_GRAMMAR_SYNTHESIZER_PP_CHN_AND_FINGERPRINT = True
 
 
 def _safe_variant_int(val: Any, default: int = 0) -> int:
@@ -39,7 +40,7 @@ def _pp_ok(expr: str) -> bool:
 def structural_fingerprint(expr: str) -> str:
     """Collapse numeric constants and field tokens to inspect true AST operator diversity."""
     s = _NUM_LIT_RE.sub("N", str(expr or "").strip())
-    s = re.sub(r"\b(?!rank|group_rank|group_neutralize|group_zscore|group_scale|group_mean|group_cartesian_product|winsorize|quantile|hump|ts_zscore|ts_rank|ts_delta|ts_mean|ts_sum|ts_std_dev|ts_decay_linear|ts_target_tvr_decay|ts_backfill|ts_av_diff|ts_corr|ts_covariance|ts_regression|ts_skewness|ts_quantile|ts_entropy|ts_delay|vector_neut|regression_neut|signed_power|trade_when|if_else|greater|less|and|abs|log|tanh|bucket|densify|vec_avg|vec_stddev|vec_sum|returns|close|vwap|volume|cap|adv20|sector|industry|subindustry|country|market|driver|gaussian|sigma|std|lag|rettype|lambda_min|lambda_max|target_tvr|range|N)[a-z_][a-z0-9_]*\b", "FLD", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?!rank|group_rank|group_neutralize|group_zscore|group_scale|group_mean|group_cartesian_product|winsorize|quantile|hump|ts_zscore|ts_rank|ts_delta|ts_mean|ts_sum|ts_std_dev|ts_decay_linear|ts_target_tvr_decay|ts_backfill|ts_av_diff|ts_corr|ts_covariance|ts_regression|ts_skewness|ts_quantile|ts_entropy|ts_delay|vector_neut|regression_neut|signed_power|sign|trade_when|if_else|greater|less|and|abs|log|tanh|bucket|densify|vec_avg|vec_stddev|vec_sum|returns|close|vwap|volume|cap|adv20|sector|industry|subindustry|country|market|driver|gaussian|sigma|std|lag|rettype|lambda_min|lambda_max|target_tvr|range|N)[a-z_][a-z0-9_]*\b", "FLD", s, flags=re.IGNORECASE)
     return _SPACE_RE.sub(" ", s).strip()
 
 
@@ -132,9 +133,12 @@ def synthesize_power_pool_single(
         else:
             expr, dec = f"ts_decay_linear(vector_neut(group_rank({fx}, {broad_grp}), log(cap + 1.0)), {decay_out})", decay_out
 
-    if not _pp_ok(expr):
-        expr = f"winsorize(group_rank({fx}, {broad_grp}), std=2.5)"
-    return _wrap_chn(expr, reg_u), dec, f"G_PP1_{v:02d}"
+    wrapped = _wrap_chn(expr, reg_u)
+    if not _pp_ok(wrapped):
+        fb1 = _wrap_chn(f"winsorize(group_rank({fx}, {broad_grp}), std=2.5)", reg_u)
+        wrapped = fb1 if _pp_ok(fb1) else _wrap_chn(f"group_rank({fx}, {broad_grp})", reg_u)
+        dec = decay_out
+    return wrapped, dec, f"G_PP1_{v:02d}"
 
 
 def synthesize_power_pool_pairwise(
@@ -153,12 +157,18 @@ def synthesize_power_pool_pairwise(
     w = (40, 63, 126)[var_i % 3]
     decay_out = (4, 6, 8)[var_i % 3]
 
-    rx_clean = str(raw_x or "").strip() or "close"
-    ry_clean = str(raw_y or "").strip() or "returns"
-    vx = _VECTOR_PREFIX_RE.match(rx_clean)
-    vy = _VECTOR_PREFIX_RE.match(ry_clean)
-    fx = f"vec_avg({vx.group(1).strip()})" if vx else f"ts_backfill({rx_clean}, 60)"
-    fy = f"vec_avg({vy.group(1).strip()})" if vy else f"ts_backfill({ry_clean}, 60)"
+    def _wrap_pair(raw_field: str, fallback: str) -> str:
+        cleaned = str(raw_field or "").strip() or fallback
+        mv = _VECTOR_PREFIX_RE.match(cleaned)
+        if mv:
+            bare_f = mv.group(1).strip() or fallback
+            return f"vec_avg({bare_f})"
+        if cleaned.startswith(("ts_backfill(", "vec_avg(", "vec_stddev(", "vec_sum(")):
+            return cleaned
+        return f"ts_backfill({cleaned}, 60)"
+
+    fx = _wrap_pair(raw_x, "close")
+    fy = _wrap_pair(raw_y, "returns")
 
     v = var_i % 12
     if v == 0:
@@ -186,9 +196,11 @@ def synthesize_power_pool_pairwise(
     else:
         expr, dec = f"if_else(greater(rank({fy}), 0.5), group_rank({fx}, {broad_grp}), -group_rank({fx}, {broad_grp}))", decay_out
 
-    if not _pp_ok(expr):
-        expr = f"group_rank(rank({fx}) - rank({fy}), {broad_grp})"
-    return _wrap_chn(expr, reg_u), dec, f"G_PP2_{v:02d}"
+    wrapped = _wrap_chn(expr, reg_u)
+    if not _pp_ok(wrapped):
+        wrapped = _wrap_chn(f"group_rank(rank({fx}) - rank({fy}), {broad_grp})", reg_u)
+        dec = decay_out
+    return wrapped, dec, f"G_PP2_{v:02d}"
 
 
 def synthesize_regular_grammar(
@@ -210,7 +222,7 @@ def synthesize_regular_grammar(
     w_fast = (10, 20, 40)[var_i % 3]
     w_slow = (126, 252)[(var_i // 3) % 2]
     kernel_idx = var_i % 10
-    if raw_y and kernel_idx in (0, 2, 4, 6, 8):
+    if ry_clean and kernel_idx in (0, 2, 4, 6, 8):
         if kernel_idx == 0:
             core = f"(0.5 * ts_zscore({fx}, {w_fast}) + 0.5 * ts_zscore({fx}, {w_slow})) - rank(ts_zscore({fy}, {w_slow}))"
         elif kernel_idx == 2:

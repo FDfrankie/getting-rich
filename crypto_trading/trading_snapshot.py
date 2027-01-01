@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from crypto_trading.runtime_context import RuntimeTradingContext
 
+_P688_TRADING_SNAPSHOT_ZERO_AGE_AND_RECON_GUARD = True
+
 
 class SnapshotStatus(str, Enum):
     HEALTHY = "HEALTHY"
@@ -158,11 +160,14 @@ class TradingSnapshot:
         pos_missing_price = any((not _finite_pos_dec(p.mark_price)) or (not _finite_dec(p.unrealized_pnl)) for p in self.positions)
         if pos_missing_price:
             errors.append("POSITION_VALUATION_MISSING")
+        def _is_stale(age: float | None, max_age: float) -> bool:
+            return age is None or (not _snap_math.isfinite(age)) or age > max_age
+
         acc_age = _age_sec(self.generated_at, self.account.timestamp)
-        account_stale = acc_age is None or acc_age > 15
-        position_stale = any((_age_sec(self.generated_at, p.timestamp) or 999999.0) > 15 for p in self.positions)
+        account_stale = _is_stale(acc_age, 15.0)
+        position_stale = any(_is_stale(_age_sec(self.generated_at, p.timestamp), 15.0) for p in self.positions)
         rec_age = _age_sec(self.generated_at, self.reconciliation.last_completed_at)
-        reconciliation_stale = rec_age is None or rec_age > 30
+        reconciliation_stale = _is_stale(rec_age, 30.0)
         unknown_orders = any(
             str(o.get("status", "")).upper() in {"UNKNOWN", "SUBMITTING_TIMEOUT", "REMOTE_ONLY", "LOCAL_ONLY"}
             for o in self.open_orders
@@ -178,12 +183,17 @@ class TradingSnapshot:
             errors.append("UNKNOWN_ORDERS_PRESENT")
 
         stale_val = self.market.stale_seconds
+        stale_f: float | None = None
+        if stale_val is not None and not isinstance(stale_val, bool):
+            try:
+                stale_f = float(stale_val)
+            except (TypeError, ValueError, OverflowError):
+                stale_f = None
         market_stale_invalid = (
-            stale_val is None
-            or isinstance(stale_val, bool)
-            or not _snap_math.isfinite(float(stale_val))
-            or float(stale_val) < 0.0
-            or float(stale_val) > 5.0
+            stale_f is None
+            or not _snap_math.isfinite(stale_f)
+            or stale_f < 0.0
+            or stale_f > 5.0
         )
 
         status = self.status
@@ -205,9 +215,10 @@ class TradingSnapshot:
         elif market_stale_invalid:
             status = SnapshotStatus.STALE
             errors.append("MARKET_DATA_STALE")
-        elif self.reconciliation.status != "OK":
+        elif str(self.reconciliation.status or "").strip().upper() != "OK" or int(self.reconciliation.discrepancy_count or 0) > 0:
             status = SnapshotStatus.INCONSISTENT
-            errors.append(f"RECONCILIATION_{self.reconciliation.status}")
+            rec_st = str(self.reconciliation.status or "UNKNOWN").strip().upper() or "UNKNOWN"
+            errors.append(f"RECONCILIATION_{rec_st}" if rec_st != "OK" else "RECONCILIATION_DISCREPANCY_NONZERO")
 
         if status != SnapshotStatus.HEALTHY:
             safe_actions = tuple(a for a in self.risk.allowed_actions if a in {"VIEW", "CANCEL_ENTRY_ORDERS", "REDUCE_ONLY", "CLOSE_ALL"})

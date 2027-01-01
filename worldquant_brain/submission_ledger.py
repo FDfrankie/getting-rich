@@ -140,3 +140,78 @@ def summarize_submission_breakdown(today_sub: Mapping[str, Any] | None) -> dict[
         "power_pool": _safe_nonneg_int(pp_raw, 0),
         "super_alpha": _safe_nonneg_int(sa_raw, 0),
     }
+
+
+def classify_pending_candidate(
+    row: Mapping[str, Any],
+    *,
+    max_abs_corr: float = 0.68,
+    min_sharpe_default: float = 1.58,
+    min_fitness_default: float = 1.0,
+) -> dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {"eligible": False, "status": "BELOW_CUTOFF", "reason": "INVALID_ROW", "track": "NONE"}
+    if bool(row.get("corr_blocked", False)):
+        return {"eligible": False, "status": "FAILED_CORR", "reason": "CORR_BLOCKED", "track": "NONE"}
+    for ck in ("prod_corr", "prod_correlation", "self_corr", "self_correlation", "local_self_corr", "local_self_correlation"):
+        cv = row.get(ck)
+        if cv is None or isinstance(cv, bool):
+            continue
+        try:
+            cvf = float(cv)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(cvf) and abs(cvf) >= float(max_abs_corr):
+            return {"eligible": False, "status": "FAILED_CORR", "reason": f"{ck}={cvf:.4f}", "track": "NONE"}
+    try:
+        sh = float(row.get("sharpe") if row.get("sharpe") is not None else 0.0)
+        ft = float(row.get("fitness") if row.get("fitness") is not None else 0.0)
+    except (TypeError, ValueError, OverflowError):
+        return {"eligible": False, "status": "BELOW_CUTOFF", "reason": "NON_NUMERIC_METRIC", "track": "NONE"}
+    if not (math.isfinite(sh) and math.isfinite(ft)):
+        return {"eligible": False, "status": "BELOW_CUTOFF", "reason": "NON_FINITE_METRIC", "track": "NONE"}
+    sett = row.get("settings") if isinstance(row.get("settings"), Mapping) else {}
+    reg = str(row.get("region") or sett.get("region") or "USA").strip().upper() or "USA"
+    raw_dly = row.get("delay") if row.get("delay") is not None else sett.get("delay")
+    try:
+        dly = int(raw_dly) if raw_dly is not None and not isinstance(raw_dly, bool) else 1
+    except (TypeError, ValueError):
+        dly = 1
+    min_sh = max(float(min_sharpe_default), 2.08) if reg == "CHN" else float(min_sharpe_default)
+    min_ft = float(min_fitness_default)
+    try:
+        from worldquant_brain.consultant_rules import get_delay_submission_thresholds
+
+        thr_sh, thr_ft = get_delay_submission_thresholds(reg, dly)
+        min_sh = max(min_sh, float(thr_sh))
+        min_ft = max(min_ft, float(thr_ft))
+    except Exception:
+        min_sh = 2.69 if dly == 0 else min_sh
+        min_ft = 1.50 if dly == 0 else min_ft
+    if sh >= min_sh and ft >= min_ft:
+        return {"eligible": True, "status": "PENDING", "reason": "REGULAR_ELIGIBLE", "track": "REGULAR"}
+
+    expr = str(row.get("expression") or "").strip()
+    is_pp_flag = bool(row.get("power_pool_eligible") or row.get("is_power_pool_pure"))
+    if sh >= 1.25 and ft >= 0.50 and (is_pp_flag or expr):
+        op_cnt = row.get("operator_count")
+        fld_cnt = row.get("field_count")
+        if expr and (op_cnt is None or fld_cnt is None):
+            try:
+                from worldquant_brain.expr_kernel import count_fields_and_ops
+
+                fc, oc = count_fields_and_ops(expr)
+                if op_cnt is None:
+                    op_cnt = oc
+                if fld_cnt is None:
+                    fld_cnt = fc
+            except Exception:
+                op_cnt = op_cnt if op_cnt is not None else 99
+                fld_cnt = fld_cnt if fld_cnt is not None else 99
+        if is_pp_flag and (op_cnt is None or fld_cnt is None):
+            return {"eligible": True, "status": "PENDING", "reason": "POWER_POOL_PURE_ELIGIBLE", "track": "POWER_POOL_PURE"}
+        if op_cnt is not None and fld_cnt is not None and int(op_cnt) <= 8 and int(fld_cnt) <= 3:
+            return {"eligible": True, "status": "PENDING", "reason": "POWER_POOL_PURE_ELIGIBLE", "track": "POWER_POOL_PURE"}
+    if sh < min_sh:
+        return {"eligible": False, "status": "BELOW_CUTOFF", "reason": f"LOW_SHARPE({sh:.2f}<{min_sh:.2f})", "track": "NONE"}
+    return {"eligible": False, "status": "BELOW_CUTOFF", "reason": f"LOW_FITNESS({ft:.2f}<{min_ft:.2f})", "track": "NONE"}

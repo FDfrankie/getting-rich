@@ -56,24 +56,22 @@ _PERSONA_POLL_LOCK = threading.Lock()
 _PERSONA_POLL_ACTIVE = False
 _PERSONA_POLL_GEN = 0
 _P400_LINE_BOT_HANDLER_GUARD = True
+_P618_LINE_BOT_HANDLER_V2_FACADE = True
+
+from notifications.line_v2.state_store import LineStateStore as _V2LineStateStore
+from notifications.line_v2.transport import (
+    LineTransportClient as _V2LineTransportClient,
+    verify_line_signature as _v2_verify_line_signature,
+)
 
 
 def verify_line_signature(body_bytes: bytes, signature_b64: str, channel_secret: str | None = None) -> bool:
-    """Verify X-Line-Signature using HMAC-SHA256."""
-    if not isinstance(body_bytes, (bytes, bytearray)) or not isinstance(signature_b64, str):
-        return False
     raw_secret = (
         channel_secret
         if channel_secret is not None
         else os.getenv("LINE_CHANNEL_SECRET", "")
     )
-    secret = raw_secret.strip() if isinstance(raw_secret, str) else ""
-    sig = signature_b64.strip()
-    if not secret or not sig:
-        return False
-    digest = hmac.new(secret.encode("utf-8"), bytes(body_bytes), hashlib.sha256).digest()
-    expected = base64.b64encode(digest).decode("ascii")
-    return hmac.compare_digest(expected, sig)
+    return _v2_verify_line_signature(body_bytes, signature_b64, raw_secret)
 
 
 def send_line_reply_message(
@@ -83,18 +81,8 @@ def send_line_reply_message(
     channel_access_token: str | None = None,
     timeout: float = 10.0,
 ) -> dict[str, Any]:
-    """Reply to a LINE webhook event using replyToken (free, does not count against monthly push quota)."""
-    raw_token = (
-        channel_access_token
-        if channel_access_token is not None
-        else os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
-    )
     _reply_guard = "P659_LINE_REPLY_HEADER_GUARD"
     _ = _reply_guard
-    token = raw_token.strip() if isinstance(raw_token, str) else ""
-    clean_reply_token = reply_token.strip() if isinstance(reply_token, str) else ""
-    if not token or not clean_reply_token or any(c in token for c in ("\r", "\n")) or any(c in clean_reply_token for c in ("\r", "\n")):
-        return {"ok": False, "skipped": True, "reason": "LINE_REPLY_NOT_CONFIGURED"}
     if messages is None:
         msg_seq: list[Any] = []
     elif isinstance(messages, str):
@@ -104,41 +92,19 @@ def send_line_reply_message(
             msg_seq = list(messages)
         except TypeError:
             msg_seq = []
-    msg_objs = [{"type": "text", "text": str(m).strip()[:4900]} for m in msg_seq[:5] if m is not None and str(m).strip()]
-    if not msg_objs:
+    clean_msgs = [str(m) for m in msg_seq if m is not None and str(m).strip()]
+    if not clean_msgs:
         return {"ok": False, "skipped": True, "reason": "EMPTY_MESSAGES"}
-
-    body = json.dumps({"replyToken": clean_reply_token, "messages": msg_objs}, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    req = urllib.request.Request(
-        LINE_REPLY_ENDPOINT,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {token}",
-        },
-        method="POST",
+    client = _V2LineTransportClient(urlopen_fn=urllib.request.urlopen)
+    res = client.send_reply(
+        reply_token,
+        clean_msgs,
+        channel_access_token=channel_access_token,
+        timeout=timeout,
     )
-    if isinstance(timeout, bool):
-        safe_timeout = 10.0
-    else:
-        try:
-            t_val = float(timeout)
-            safe_timeout = min(max(1.0, t_val), 30.0) if math.isfinite(t_val) else 10.0
-        except (TypeError, ValueError, OverflowError):
-            safe_timeout = 10.0
-    try:
-        with urllib.request.urlopen(req, timeout=safe_timeout) as resp:
-            status = int(getattr(resp, "status", 200))
-            return {"ok": 200 <= status < 300, "status_code": status}
-    except urllib.error.HTTPError as exc:
-        err_body = ""
-        try:
-            err_body = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception as _srm_exc:
-            _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 129, _srm_exc)
-        return {"ok": False, "status_code": int(getattr(exc, "code", 0)), "error": err_body}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+    if not res.get("ok") and res.get("reason") == "INVALID_LINE_CREDENTIALS":
+        return {"ok": False, "skipped": True, "reason": "LINE_REPLY_NOT_CONFIGURED"}
+    return res
 
 
 def _cookie_file_path(state_dir: Path) -> Path:

@@ -30,6 +30,20 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from notifications.line_v2.biometrics_fsm import run_biometrics_fsm_check as _v2_run_bio_fsm
+from notifications.line_v2.state_store import (
+    LineStateStore as _V2LineStateStore,
+    load_json_safe as _v2_load_json_safe,
+    resolve_local_state_dir as _v2_resolve_local_state_dir,
+    sanitize_json_value as _v2_sanitize_json_value,
+    write_json_atomic as _v2_write_json_atomic,
+)
+from notifications.line_v2.transport import (
+    LineTransportClient as _V2LineTransportClient,
+    pop_pending_notices as _v2_pop_pending_notices,
+    record_pending_notice as _v2_record_pending_notice,
+)
+
 LINE_PUSH_ENDPOINT = "https://api.line.me/v2/bot/message/push"
 TAIPEI_TZ = timezone(timedelta(hours=8))
 DEFAULT_BRAIN_LOGIN_URL = "https://platform.worldquantbrain.com/"
@@ -37,6 +51,7 @@ _P399_LINE_NOTIFIER_GUARD = True
 _P425_LINE_NOTICE_DEDUP_AND_BOOL_GUARD = True
 _P664_LINE_NOTIFIER_HARDENING = True
 _P679_LINE_NOTIFIER_MONTH_AND_CLEANUP_GUARD = True
+_P618_LINE_NOTIFIER_V2_FACADE = True
 _LEADING_TS_RE = re.compile(r"^\s*\[?\d{2,4}[-/:\s\d+T]+\]?\s*")
 
 
@@ -74,15 +89,7 @@ def _parse_bool_flag(raw: Any, default: bool = False) -> bool:
 
 
 def _sanitize_json_value(obj: Any) -> Any:
-    if isinstance(obj, float):
-        return obj if math.isfinite(obj) else None
-    if isinstance(obj, dict):
-        return {str(k): _sanitize_json_value(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_sanitize_json_value(v) for v in obj]
-    if isinstance(obj, tuple):
-        return [_sanitize_json_value(v) for v in obj]
-    return obj
+    return _v2_sanitize_json_value(obj)
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:
@@ -313,73 +320,15 @@ def record_pending_line_notice(
     *,
     category: str = "async",
 ) -> None:
-    """Store undelivered async LINE completion notice so the next free replyToken command delivers it."""
-    clean = str(text or "").strip()
-    if not clean:
-        return
     try:
-        sdir = state_dir or resolve_local_state_dir()
-        np = sdir / "line_pending_notices.json"
-        cur = _load_json_safe(np)
-        items = cur.get("notices") if isinstance(cur.get("notices"), list) else []
-        now_tpe = datetime.now(TAIPEI_TZ).strftime("%H:%M")
-        low_clean = clean.lower()
-        is_bio_notice = (
-            "[brain 生物辨識到期]" in low_clean
-            or "[brain 4h 續期提醒]" in low_clean
-            or "biometrics_required" in low_clean
-            or "proactive_4h_ttl_pre_expiry" in low_clean
-        )
-        if is_bio_notice:
-            items = [
-                x
-                for x in items
-                if isinstance(x, dict)
-                and "[brain 生物辨識到期]" not in str(x.get("text") or "").lower()
-                and "[brain 4h 續期提醒]" not in str(x.get("text") or "").lower()
-                and "biometrics_required" not in str(x.get("text") or "").lower()
-                and "proactive_4h_ttl_pre_expiry" not in str(x.get("text") or "").lower()
-            ]
-        elif str(category or "") == "persona_ok" or "persona 驗證成功" in low_clean:
-            items = [
-                x
-                for x in items
-                if isinstance(x, dict)
-                and str(x.get("category") or "") not in ("persona_fail", "persona_timeout")
-                and "[brain 生物辨識到期]" not in str(x.get("text") or "").lower()
-                and "[brain 4h 續期提醒]" not in str(x.get("text") or "").lower()
-                and "biometrics_required" not in str(x.get("text") or "").lower()
-                and "proactive_4h_ttl_pre_expiry" not in str(x.get("text") or "").lower()
-            ]
-        trimmed = clean[:1200]
-        _norm_new = _LEADING_TS_RE.sub("", trimmed).strip()
-        for _prev in items[-10:]:
-            if not isinstance(_prev, dict):
-                continue
-            _prev_txt = str(_prev.get("text") or "")
-            if _prev_txt == trimmed:
-                return
-            _norm_prev = _LEADING_TS_RE.sub("", _prev_txt).strip()
-            if _norm_new and _norm_prev == _norm_new:
-                return
-        eff_cat = "biometrics_required" if is_bio_notice else str(category or "async")
-        items.append({"at": now_tpe, "category": eff_cat, "text": trimmed})
-        _write_json_atomic(np, {"notices": items[-50:], "updated_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")})
+        _v2_record_pending_notice(state_dir or resolve_local_state_dir(), text, category=category)
     except Exception as _rec_exc:
         _logger.debug("record_pending_line_notice skipped: %s", _rec_exc)
 
 
 def pop_pending_line_notices(state_dir: Path | None) -> list[dict[str, Any]]:
-    """Read and clear undelivered async LINE notices for delivery via free replyToken."""
     try:
-        sdir = state_dir or resolve_local_state_dir()
-        np = sdir / "line_pending_notices.json"
-        cur = _load_json_safe(np)
-        items = cur.get("notices") if isinstance(cur.get("notices"), list) else []
-        valid = [x for x in items if isinstance(x, dict) and str(x.get("text") or "").strip()]
-        if valid:
-            _write_json_atomic(np, {"notices": [], "cleared_at_taipei": datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00")})
-        return valid
+        return _v2_pop_pending_notices(state_dir or resolve_local_state_dir(), limit=50)
     except Exception as _pop_exc:
         _logger.debug("pop_pending_line_notices skipped: %s", _pop_exc)
         return []
@@ -407,49 +356,19 @@ def get_line_push_health_banner(state_dir: Path | None) -> str:
 
 
 def _load_json_safe(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    try:
-        raw = path.read_bytes()
-        if raw.startswith(b"\xef\xbb\xbf"):
-            raw = raw[3:]
-        data = json.loads(raw.decode("utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    data = _v2_load_json_safe(path, {})
+    return data if isinstance(data, dict) else {}
 
 
 def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        with open(tmp, "wb") as fh:
-            fh.write((json.dumps(_sanitize_json_value(data), indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
-            fh.flush()
-            os.fsync(fh.fileno())
-        for attempt in range(5):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if attempt >= 4:
-                    raise
-                time.sleep(0.05 * (2 ** attempt))
-    finally:
-        try:
-            if tmp.exists():
-                tmp.unlink()
-        except OSError as _exc_l388:
-            _logger.debug("Suppressed %s at line_notifier.py:388: %s", type(_exc_l388).__name__, _exc_l388)
+    _v2_write_json_atomic(path, data)
 
 
 def resolve_local_state_dir() -> Path:
-    raw = (os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip()
-    if raw:
-        return Path(raw)
-    if os.name == "nt":
-        return Path(r"C:\quant_envs\state")
-    return Path.home() / ".quant_envs" / "state"
+    return _v2_resolve_local_state_dir()
+
+
+_P685_LINE_BIOMETRICS_REMIND_ONCE_FIX = True
 
 
 def check_and_remind_brain_biometrics(
@@ -541,10 +460,16 @@ def check_and_remind_brain_biometrics(
         already_reminded = True
 
     if already_reminded:
-        relogged_in = bool(signin_anchor is not None and last_sent is not None and signin_anchor > last_sent)
+        relogged_in = bool(
+            (not bio_req)
+            and signin_anchor is not None
+            and last_sent is not None
+            and signin_anchor > last_sent
+        )
         cleared_to_healthy = (
             (not bio_req)
-            and rem_state.get("last_trigger_reason") in ("BIOMETRICS_REQUIRED", "USER_REQUESTED_PERSONA")
+            and rem_state.get("last_trigger_reason")
+            in ("BIOMETRICS_REQUIRED", "BIOMETRICS_REQUIRED_429_FALLBACK", "USER_REQUESTED_PERSONA")
             and (signin_anchor is None or (now - signin_anchor) < timedelta(minutes=interval_min))
         )
         if relogged_in or cleared_to_healthy:

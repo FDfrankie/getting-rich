@@ -24,6 +24,18 @@ from typing import Any, Callable
 
 from quant_core.io_utils import atomic_write_json, atomic_write_text
 
+from notifications.line_v2.staging_patch_engine import (
+    default_staging_dirs as _v2_default_staging_dirs,
+    delete_patch_everywhere as _v2_delete_patch_everywhere,
+    patch_sort_key as _v2_patch_sort_key,
+    run_chunked_git_stage as _v2_run_chunked_git_stage,
+    scan_dual_staging as _v2_scan_dual_staging,
+)
+from notifications.line_v2.state_store import (
+    load_json_safe as _v2_load_json_safe,
+    write_json_atomic as _v2_write_json_atomic,
+)
+
 TAIPEI_TZ = timezone(timedelta(hours=8))
 _VALID_PATCH_NAME_RE = re.compile(r"^install_[A-Za-z0-9_]+\.py$")
 _PATCH_RUN_LOCK = threading.Lock()
@@ -31,6 +43,7 @@ _PATCH_RUN_ACTIVE = False
 _OWNER_INBOX_LOCK = threading.Lock()
 _P400_LINE_REMOTE_OPS_GUARD = True
 _P680_LINE_REMOTE_OPS_BOM_RACE_AND_STAGE_GUARD = True
+_P618_LINE_REMOTE_OPS_V2_FACADE = True
 
 
 def _now_tpe_str() -> str:
@@ -108,18 +121,9 @@ def resolve_whitelisted_installer(proj_root: Path, filename: str | None = None) 
 
 def _patch_apply_order_key(item: dict[str, Any]) -> tuple[int, float, str]:
     name = str(item.get("name") or "") if isinstance(item, dict) else ""
-    m = re.search(r"install_p(\d+)_", name, flags=re.IGNORECASE)
-    pnum = int(m.group(1)) if m else 999999
     raw_mtime = item.get("mtime") if isinstance(item, dict) else None
-    if isinstance(raw_mtime, bool) or raw_mtime is None:
-        safe_mtime = 0.0
-    else:
-        try:
-            mf = float(raw_mtime)
-            safe_mtime = mf if math.isfinite(mf) else 0.0
-        except (TypeError, ValueError, OverflowError):
-            safe_mtime = 0.0
-    return (pnum, safe_mtime, name)
+    safe_mtime = float(raw_mtime) if (isinstance(raw_mtime, (int, float)) and not isinstance(raw_mtime, bool) and math.isfinite(float(raw_mtime))) else 0.0
+    return _v2_patch_sort_key(name, safe_mtime)
 
 
 def resolve_all_whitelisted_installers(proj_root: Path) -> list[Path]:
@@ -536,9 +540,9 @@ def run_whitelisted_installer(
     deleted_after_apply = False
     if ok:
         try:
-            if target_path.exists():
-                target_path.unlink()
-                deleted_after_apply = True
+            _v2_dirs = [target_path.parent, *_v2_default_staging_dirs(proj_root)]
+            _removed = _v2_delete_patch_everywhere(target_path.name, _v2_dirs)
+            deleted_after_apply = bool(_removed)
         except Exception:
             deleted_after_apply = False
 

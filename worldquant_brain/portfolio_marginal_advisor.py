@@ -27,6 +27,7 @@ from worldquant_brain.superalpha_optimizer import (
 
 _logger = logging.getLogger(__name__)
 _P654_PMA_HARDENING = True
+_P688_PMA_NAN_AND_POOL_FALLBACK = True
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_TELEMETRY = _REPO_ROOT / "data_persistence" / "brain_account_telemetry.json"
 _DEFAULT_REPORT_OUT = _REPO_ROOT / "data_persistence" / "portfolio_marginal_advisor_p586.json"
@@ -174,7 +175,8 @@ def build_superalpha_baskets(
         rho_proxy = min(0.85, max(0.05, avg_j * 1.6))
         port_sh_proxy = mean_sh * math.sqrt(float(safe_bsize) / (1.0 + (float(safe_bsize) - 1.0) * rho_proxy))
         div_bonus = 1.0 + 0.08 * (len(regs) - 1) + 0.06 * (len(cats) - 1)
-        score = port_sh_proxy * div_bonus * (1.0 - 0.35 * avg_j)
+        adj_factor = max(0.25, div_bonus * (1.0 - 0.35 * avg_j))
+        score = port_sh_proxy * adj_factor if port_sh_proxy >= 0.0 else port_sh_proxy / adj_factor
         baskets.append({
             "alpha_ids": [x["alpha_id"] for x in combo],
             "regions": [x["region"] for x in combo],
@@ -224,8 +226,8 @@ def analyze_portfolio_marginal_gaps(
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             if r and r[0]
         }
-        sub_rows = (
-            conn.execute(
+        if "brain_candidate_pool" in tables and "qualified_alpha_archive" in tables:
+            sub_rows = conn.execute(
                 """
                 SELECT p.alpha_id, p.expression, p.sharpe, p.fitness, p.turnover,
                        COALESCE(q.settings_json, ''), COALESCE(q.source, '')
@@ -234,9 +236,16 @@ def analyze_portfolio_marginal_gaps(
                 WHERE UPPER(COALESCE(p.status, '')) = 'SUBMITTED'
                 """
             ).fetchall()
-            if ("brain_candidate_pool" in tables and "qualified_alpha_archive" in tables)
-            else []
-        )
+        elif "brain_candidate_pool" in tables:
+            sub_rows = conn.execute(
+                """
+                SELECT alpha_id, expression, sharpe, fitness, turnover, '', ''
+                FROM brain_candidate_pool
+                WHERE UPPER(COALESCE(status, '')) = 'SUBMITTED'
+                """
+            ).fetchall()
+        else:
+            sub_rows = []
         for aid, expr, sh, fit, to_v, sett_raw, src in sub_rows:
             reg, dly = _parse_region_delay(str(sett_raw or ""), str(expr or ""))
             cat = _infer_category(str(src or ""), str(expr or ""))
@@ -365,14 +374,14 @@ def analyze_portfolio_marginal_gaps(
             sa_opt_summary = {
                 "ok": True,
                 "account_correlation_summary": {
-                    "alpha_count": corr_info.get("alpha_count", 0),
-                    "pnl_backed_count": corr_info.get("pnl_backed_count", 0),
-                    "mean_offdiag_corr": corr_info.get("mean_offdiag_corr", 0.0),
-                    "max_offdiag_corr": corr_info.get("max_offdiag_corr", 0.0),
-                    "effective_independent_alphas": corr_info.get("effective_independent_alphas", 0.0),
+                    "alpha_count": _safe_int(corr_info.get("alpha_count"), 0, min_val=0),
+                    "pnl_backed_count": _safe_int(corr_info.get("pnl_backed_count"), 0, min_val=0),
+                    "mean_offdiag_corr": round(_safe_float(corr_info.get("mean_offdiag_corr"), 0.0), 6),
+                    "max_offdiag_corr": round(_safe_float(corr_info.get("max_offdiag_corr"), 0.0), 6),
+                    "effective_independent_alphas": round(_safe_float(corr_info.get("effective_independent_alphas"), 0.0), 4),
                 },
                 "simulated_baskets_count": len(sim_info.get("baskets") or []),
-                "recommended_low_corr_families": (sim_info.get("recommended_low_corr_families") or [])[:8],
+                "recommended_low_corr_families": list(sim_info.get("recommended_low_corr_families") or [])[:8],
             }
     except Exception as exc:
         sa_opt_summary = {"ok": False, "error": str(exc)}
@@ -423,11 +432,15 @@ def get_superalpha_marginal_family_weights(
         cached = get_superalpha_family_weights(sim_path=sim_path)
         if cached:
             return cached
-    sa_opt = run_superalpha_optimization(
-        vault_db_path=vault_db_path,
-        telemetry_path=telemetry_path,
-        output_path=None,
-    )
+    try:
+        sa_opt = run_superalpha_optimization(
+            vault_db_path=vault_db_path,
+            telemetry_path=telemetry_path,
+            output_path=None,
+        )
+    except Exception as _sa_exc:
+        _logger.debug("superalpha optimization skipped: %s", _sa_exc)
+        return {}
     if isinstance(sa_opt, Mapping) and sa_opt.get("ok"):
         return {
             str(k): fv
