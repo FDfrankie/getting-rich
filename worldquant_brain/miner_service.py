@@ -2967,11 +2967,8 @@ def run_headless_miner(
                 elif _is_qf_b_res(fwer_results):
                     _qf_added = int(batch_completed) + int(batch_failed)
                     stats["quota_free_sims"] = int(stats.get("quota_free_sims", 0)) + _qf_added
-            _ai_added = sum(
-                1
-                for _ar in results
-                if isinstance(_ar, Mapping) and str(_ar.get("stage") or "").upper() in ("AI_TUNED_QUICK", "AI_TUNED_RESCUE")
-            )
+            from worldquant_brain.pipeline_v2.ai_pool_scheduler import count_ai_tuned_completions as _p619_count_ai
+            _ai_added = _p619_count_ai(results)
             stats["ai_tuned_sims_today"] = int(stats.get("ai_tuned_sims_today", 0)) + int(_ai_added)
             _tot_sess_eff = max(0, int(stats["completed"]) + int(stats["failed"]) - int(stats.get("rate_limited_failed", 0)) - int(stats.get("auth_failed_items", 0)))
             _qf_sess = max(0, int(stats.get("quota_free_sims", 0)))
@@ -4563,9 +4560,20 @@ def run_headless_miner(
                         )
                         _uf_turn_active = bool(_p599_dual["full_free_turn"])
                         _p599_prefer_ai = bool(_p599_dual["prefer_ai_pool"])
+                        from worldquant_brain.pipeline_v2.ai_pool_scheduler import AIPoolSlotScheduler as _P619AIScheduler
+                        _p619_ai_sched = _P619AIScheduler()
+                        _p619_ai_dec = _p619_ai_sched.resolve_ai_pool_turn(
+                            _dispatched_turn,
+                            ai_sims_today=int(stats.get("ai_tuned_sims_today", 0)),
+                            total_sims_today=max(0, int(stats.get("completed", 0)) + int(stats.get("failed", 0))),
+                            tier_a_available=True,
+                            has_gap_themes=True,
+                            conserve_mode=bool(_daily_sim_guard["conserve_mode"]),
+                            datasets_override=(datasets is not None),
+                        )
                         _allow_ai_tuned_turn = (
                             (datasets is None)
-                            if (_p443_ai_priority_only or _p599_prefer_ai)
+                            if (_p443_ai_priority_only or _p599_prefer_ai or _p619_ai_dec.allocate_ai)
                             else (
                                 (datasets is None) and (not _has_pending_full_promo)
                                 if _p570_local_free_only
@@ -4715,12 +4723,13 @@ def run_headless_miner(
                                     _p443_ai_priority_only
                                     or _p599_prefer_ai
                                     or _p570_local_free_only
+                                    or _p619_ai_dec.bypass_global_cold
                                     or (not _ai_glob_cold)
                                     or (_p434_fast_drain and (_dispatched_turn % 3 == 0))
                                     or (_dispatched_turn % 12 == 10)
                                 )
                                 if _ai_probe_turn:
-                                    if _p443_ai_priority_only or _p599_prefer_ai:
+                                    if _p443_ai_priority_only or _p599_prefer_ai or _p619_ai_dec.bypass_global_cold:
                                         _eff_ai_excl: list[str] = []
                                         _eff_rd_arg: list[str] = []
                                     elif _dispatched_turn % 12 == 10:
@@ -4744,7 +4753,13 @@ def run_headless_miner(
                                 else:
                                     _ai_tuned_b = []
                                 if _ai_tuned_b:
-                                    batch = _ai_tuned_b
+                                    _p619_packed = _p619_ai_sched.pack_ai_batches(
+                                        _ai_tuned_b,
+                                        (),
+                                        target_batch_size=_ai_batch_cap,
+                                        max_batches=1,
+                                    )
+                                    batch = _p619_packed[0] if _p619_packed else _ai_tuned_b
                                     _producer_rr["ai_streak"] += 1
                                     _ai_pad_cap = min(eff_batch, 10)
                                     _ai_pad_cap = max(_ai_pad_cap, _ai_batch_cap)

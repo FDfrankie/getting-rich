@@ -1398,8 +1398,8 @@ class MultiSymbolBotManager:
             _logger.warning("[CRYPTO_CYCLE_BUDGET_WARN] total_ms=%.2f breakdown=%s", _total_ms, _lat_rep["breakdown"])
         if not os.getenv("PYTEST_CURRENT_TEST"):
             try:
-                _sdir_bs = Path(os.getenv("QUANT_LOCAL_STATE_DIR", "").strip() or r"C:\quant_envs\state")
-                _db_bs = _sdir_bs / "system_state.db"
+                from data_persistence.state_paths import resolve_canonical_system_state_db as _ms_canon_db
+                _db_bs = _ms_canon_db()
                 if _db_bs.is_file():
                     _eq_bs = sum(float(getattr(b, "balance_usdt", 0.0) or 0.0) for b in self.bots.values()) / max(1, len(self.bots))
                     _ra = self._last_regime_allocation if isinstance(getattr(self, "_last_regime_allocation", None), dict) else {}

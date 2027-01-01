@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Sequence
 from urllib.parse import quote as _url_quote
 
+from data_persistence.state_paths import resolve_canonical_system_state_db
 from quant_core.io_utils import atomic_write_json
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -63,7 +64,7 @@ def analyze_crypto_tca(
     rapid_churn_window_sec: float = 600.0,
     lookback_orders: int = 500,
 ) -> dict[str, Any]:
-    target_db = Path(db_path) if db_path else _DEFAULT_DB
+    target_db = Path(db_path) if db_path else resolve_canonical_system_state_db(_REPO_ROOT / "data_persistence" / "system_state.db")
     if not target_db.is_file():
         return {"ok": False, "error": "system_state_db_missing"}
 

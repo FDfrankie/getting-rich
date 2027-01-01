@@ -102,7 +102,7 @@ from worldquant_brain.score_tracker import ScoreTracker, parse_score_payload
 from worldquant_brain.research_memory import AlphaResearchFactoryService
 from worldquant_brain.score_attribution import estimate_days_to_10k, score_refresh_at_for_taipei_date
 from observability.audit_log import AuditLog
-from data_persistence.state_paths import is_cloud_synced_path, resolve_sqlite_path
+from data_persistence.state_paths import is_cloud_synced_path, resolve_canonical_system_state_db, resolve_sqlite_path
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -112,11 +112,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 if _ENV_DATA_DIR and not is_cloud_synced_path(_ENV_DATA_DIR):
     STATE_DB_PATH = os.getenv("STATE_DB_PATH", "").strip() or os.path.join(DATA_DIR, "system_state.db")
 else:
-    STATE_DB_PATH = resolve_sqlite_path(
-        "STATE_DB_PATH",
-        "system_state.db",
-        os.path.join(DATA_DIR, "system_state.db"),
-    )
+    STATE_DB_PATH = str(resolve_canonical_system_state_db(os.path.join(DATA_DIR, "system_state.db")))
 
 class QuantAppContext(TelemetryReaderMixin):
     def __init__(self):

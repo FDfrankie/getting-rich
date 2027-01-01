@@ -157,28 +157,30 @@ def extract_core_fields(expression: str) -> frozenset[str]:
     return frozenset(core)
 
 
-def _extract_delay(settings: Mapping[str, Any] | None) -> int:
-    if not isinstance(settings, Mapping):
-        return 1
-    raw = settings.get("delay")
-    if raw is None or isinstance(raw, bool):
-        return 1
-    try:
-        return int(raw)
-    except (TypeError, ValueError, OverflowError):
-        return 1
+def _safe_int(value: Any, default: int, *, minimum: int | None = None) -> int:
+    if value is None or isinstance(value, bool):
+        out = default
+    else:
+        try:
+            num = float(value)
+            out = int(num) if math.isfinite(num) else default
+        except (TypeError, ValueError, OverflowError):
+            out = default
+    if minimum is not None:
+        out = max(minimum, out)
+    return out
+
+
+def _extract_delay(settings: Mapping[str, Any] | None, fallback: Mapping[str, Any] | None = None) -> int:
+    raw = settings.get("delay") if isinstance(settings, Mapping) else None
+    if (raw is None or isinstance(raw, bool)) and isinstance(fallback, Mapping):
+        raw = fallback.get("delay")
+    return _safe_int(raw, 1, minimum=0)
 
 
 def _extract_decay(settings: Mapping[str, Any] | None) -> int:
-    if not isinstance(settings, Mapping):
-        return 0
-    raw = settings.get("decay")
-    if raw is None or isinstance(raw, bool):
-        return 0
-    try:
-        return int(raw)
-    except (TypeError, ValueError, OverflowError):
-        return 0
+    raw = settings.get("decay") if isinstance(settings, Mapping) else None
+    return _safe_int(raw, 0, minimum=0)
 
 
 def _extract_truncation(settings: Mapping[str, Any] | None) -> float:
@@ -206,7 +208,7 @@ class PreSimSevenGateGuard:
     ) -> None:
         self.vault_path = Path(vault_path) if vault_path is not None else None
         self.feedback_path = Path(feedback_path) if feedback_path is not None else None
-        self.prod_corr_crowd_min_count = max(1, int(prod_corr_crowd_min_count))
+        self.prod_corr_crowd_min_count = _safe_int(prod_corr_crowd_min_count, 2, minimum=1)
         self._lock = threading.RLock()
         self._vault_sig: tuple[int, int] = (-1, -1)
         self._feedback_sig: tuple[int, int] = (-1, -1)
@@ -254,7 +256,7 @@ class PreSimSevenGateGuard:
                                 expr = str(item.get("expression") or "").strip()
                                 sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
                                 reg = str(sett.get("region") or item.get("region") or "USA").strip().upper() or "USA"
-                                dly = _extract_delay(sett)
+                                dly = _extract_delay(sett, fallback=item)
                                 core = extract_core_fields(expr)
                                 if core:
                                     parsed_vault.setdefault((reg, dly), set()).update(core)
@@ -285,7 +287,7 @@ class PreSimSevenGateGuard:
                                 expr = str(item.get("expression") or "").strip()
                                 sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
                                 reg = str(item.get("region") or sett.get("region") or "USA").strip().upper() or "USA"
-                                dly = _extract_delay(sett)
+                                dly = _extract_delay(sett, fallback=item)
                                 codes_raw = item.get("failed_codes") or item.get("failure_codes") or []
                                 if isinstance(codes_raw, str):
                                     codes_iter = [codes_raw]

@@ -152,7 +152,8 @@ def _extract_mean_offdiag_corr(corr_matrix: Any) -> float | None:
 
 
 def _read_crypto_live_stats_with_hygiene(state_dir: Path) -> tuple[str, dict[str, dict[str, Any]], int, int]:
-    db_candidates = (state_dir / "system_state.db", state_dir / "crypto_testnet.db")
+    from data_persistence.state_paths import resolve_canonical_system_state_db
+    db_candidates = (resolve_canonical_system_state_db(local_state_dir=state_dir), state_dir / "crypto_testnet.db")
     chosen_db = ""
     raw_pnls: dict[str, list[float]] = {}
     filtered_test_rows_count = 0
@@ -1024,8 +1025,9 @@ def run_continuous_feedback_cycle(
         payload["crypto"] = run_crypto_feedback_cycle(root, st_dir)
         try:
             from crypto_trading.execution_drift_monitor import atomic_write_drift_report, compute_implementation_shortfall
+            from data_persistence.state_paths import resolve_canonical_system_state_db
 
-            sys_db = st_dir / "system_state.db"
+            sys_db = resolve_canonical_system_state_db(root / "data_persistence" / "system_state.db", local_state_dir=st_dir)
             if sys_db.is_file():
                 _ap_syms = list((payload.get("crypto") or {}).get("symbol_live_stats", {}).keys())
                 _ap_p = root / "data_persistence" / "approved_crypto_profiles.json"
@@ -1063,9 +1065,10 @@ def run_continuous_feedback_cycle(
         except Exception as _drift_exc:
             _logger.debug("execution_drift_monitor feedback skipped: %s", _drift_exc)
         try:
+            from data_persistence.state_paths import resolve_canonical_system_state_db
             from observability.crypto_tca_engine import analyze_crypto_tca
 
-            _sys_db_tca = st_dir / "system_state.db"
+            _sys_db_tca = resolve_canonical_system_state_db(root / "data_persistence" / "system_state.db", local_state_dir=st_dir)
             if _sys_db_tca.is_file():
                 _tca_res = analyze_crypto_tca(
                     db_path=_sys_db_tca,

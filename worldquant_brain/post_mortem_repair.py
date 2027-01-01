@@ -247,6 +247,26 @@ def build_failure_repair_mutations(
                 s2f["neutralization"] = _pick_supported_neutralization(reg, ("STATISTICAL", "CROWDING", "SUBINDUSTRY", "INDUSTRY", "MARKET"), exclude=orig_neut)
                 s2f["decay"] = _clamp_repair_decay(reg, dly, 6, s2f.get("decay"))
                 muts.append(("FIX_CORR_RANK_SIGNED_POW", _sp_expr, s2f))
+        try:
+            from worldquant_brain.pipeline_v2.cross_dataset_orthogonizer import CrossDatasetOrthogonizer
+
+            _xds_ortho = CrossDatasetOrthogonizer()
+            _xds_muts = _xds_ortho.generate_orthogonal_variants(
+                expr,
+                base_s,
+                max_variants=6,
+            )
+            for _x_tag, _x_expr, _x_sett in _xds_muts:
+                _x_sett["neutralization"] = _pick_supported_neutralization(
+                    reg,
+                    ("STATISTICAL", "CROWDING", "SLOW_AND_FAST", "SECTOR", "MARKET"),
+                    exclude=orig_neut,
+                )
+                muts.append((_x_tag, _x_expr, _x_sett))
+        except Exception as _xds_exc:
+            import logging as _pm_xds_lg
+
+            _pm_xds_lg.getLogger(__name__).debug("CrossDatasetOrthogonizer skipped: %s", _xds_exc)
 
     if "CONCENTRATED_WEIGHT" in codes_u:
         s3 = dict(base_s)

@@ -522,6 +522,44 @@ class MakerFirstExecutionStateMachine:
             "ioc_escalations": int(self.ioc_escalations),
         }
 
+    def evaluate_adaptive_stage(
+        self,
+        state: MakerOrderState,
+        *,
+        bid: float,
+        ask: float,
+        signal_strength: float = 0.0,
+        elapsed_sec: float = 0.0,
+        is_stop_loss: bool = False,
+        live_order_entry_approved: bool = False,
+        venue: str = "BINANCE_TESTNET",
+    ) -> dict[str, Any]:
+        from crypto_trading.alpha_engine_v2.adaptive_maker_executor import AdaptiveMakerExecutor
+
+        exe = AdaptiveMakerExecutor()
+        dec = exe.evaluate_order_stage(
+            state.to_dict(),
+            bid=bid,
+            ask=ask,
+            signal_strength=signal_strength,
+            elapsed_sec=elapsed_sec,
+            reduce_only=bool(state.reduce_only),
+            is_stop_loss=is_stop_loss,
+            live_order_entry_approved=live_order_entry_approved,
+            venue=venue,
+        )
+        return {
+            "stage": dec.stage,
+            "action": dec.action,
+            "limit_price": dec.limit_price,
+            "post_only": dec.post_only,
+            "time_in_force": dec.time_in_force,
+            "drift_bps": dec.drift_bps,
+            "repeg_threshold_bps": dec.repeg_threshold_bps,
+            "slippage_bps_vs_arrival": dec.slippage_bps_vs_arrival,
+            "reason": dec.reason,
+        }
+
     @classmethod
     def simulate_execution_scenarios(
         cls,

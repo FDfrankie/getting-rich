@@ -77,11 +77,8 @@ def _resolve_state_db_path() -> str:
     data_dir = env_data_dir or os.path.join(base_dir, "data_persistence")
     if env_data_dir and not is_cloud_synced_path(env_data_dir):
         return os.path.join(data_dir, "system_state.db")
-    return resolve_sqlite_path(
-        "STATE_DB_PATH",
-        "system_state.db",
-        os.path.join(data_dir, "system_state.db"),
-    )
+    from data_persistence.state_paths import resolve_canonical_system_state_db
+    return str(resolve_canonical_system_state_db(os.path.join(data_dir, "system_state.db")))
 
 
 class TelemetryReaderMixin:

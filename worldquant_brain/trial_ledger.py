@@ -33,6 +33,24 @@ def _sanitize_json_value(val: Any) -> Any:
     return str(val)
 
 
+def _parse_bool_flag(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return False
+    if isinstance(val, (int, float)):
+        num = float(val)
+        return math.isfinite(num) and num != 0.0
+    if isinstance(val, str):
+        tok = val.strip().lower()
+        if tok in {"1", "true", "yes", "on", "y", "t"}:
+            return True
+        if tok in {"", "0", "false", "no", "off", "n", "f", "none", "null"}:
+            return False
+        return False
+    return bool(val)
+
+
 class UnifiedTrialLedger:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
@@ -163,6 +181,7 @@ class UnifiedTrialLedger:
         purpose = str(purpose or "").strip()
         if not trial_id or not consumer_name:
             raise ValueError("trial_id and consumer_name must be non-empty")
+        consumed_flag = 1 if _parse_bool_flag(consumed_by_generator) else 0
         now = datetime.now(timezone.utc).isoformat()
         with contextlib.closing(self._connect()) as conn, conn:
             conn.execute(
@@ -172,7 +191,7 @@ class UnifiedTrialLedger:
                     consumer_name, purpose, accessed_at
                 ) VALUES (?, ?, 1, ?, ?, ?, ?)
                 """,
-                (str(uuid.uuid4()), trial_id, 1 if consumed_by_generator else 0, consumer_name, purpose, now),
+                (str(uuid.uuid4()), trial_id, consumed_flag, consumer_name, purpose, now),
             )
             conn.execute(
                 """
@@ -181,16 +200,21 @@ class UnifiedTrialLedger:
                     modified_after_test = CASE WHEN ? = 1 THEN 1 ELSE modified_after_test END
                 WHERE trial_id = ?
                 """,
-                (now, 1 if consumed_by_generator else 0, trial_id),
+                (now, consumed_flag, trial_id),
             )
 
     def is_promotion_blocked_by_contamination(self, trial_id: str) -> bool:
         clean_tid = str(trial_id or "").strip()
         if not clean_tid:
             return False
-        with contextlib.closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT modified_after_test FROM unified_trials WHERE trial_id = ?",
-                (clean_tid,),
-            ).fetchone()
-            return bool(row and row["modified_after_test"])
+        if self.db_path != ":memory:" and not Path(self.db_path).is_file():
+            return False
+        try:
+            with contextlib.closing(self._connect()) as conn:
+                row = conn.execute(
+                    "SELECT modified_after_test FROM unified_trials WHERE trial_id = ?",
+                    (clean_tid,),
+                ).fetchone()
+                return bool(row and row["modified_after_test"])
+        except sqlite3.OperationalError:
+            return False

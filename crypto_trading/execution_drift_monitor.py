@@ -47,6 +47,13 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _normalize_symbols(symbols: Sequence[str] | str | None) -> List[str]:
+    if not symbols:
+        return []
+    items = [symbols] if isinstance(symbols, str) else list(symbols)
+    return sorted({str(s).strip().upper().replace("/", "") for s in items if str(s).strip()})
+
+
 def simulate_maker_fill_sensitivity(
     turnover_events: int,
     notional_per_event: float = 1000.0,
@@ -68,8 +75,15 @@ def simulate_maker_fill_sensitivity(
     tk_slip_bps = max(0.0, _safe_finite_float(slippage_taker_bps, 2.0))
     adv_bps = max(0.0, _safe_finite_float(adverse_selection_bps, 1.0))
     missed_frac = min(1.0, max(0.0, _safe_finite_float(missed_edge_fraction, 0.15)))
+    if fill_probs is None or isinstance(fill_probs, (str, bytes)):
+        probs_iter: Sequence[Any] = (0.20, 0.40, 0.60, 0.80, 1.00)
+    else:
+        try:
+            probs_iter = list(fill_probs)
+        except TypeError:
+            probs_iter = (0.20, 0.40, 0.60, 0.80, 1.00)
     rows: List[Dict[str, Any]] = []
-    for raw_p in fill_probs:
+    for raw_p in probs_iter:
         p = min(1.0, max(0.0, _safe_finite_float(raw_p, 0.0)))
         maker_legs = n_events * p
         taker_legs = n_events * (1.0 - p)
@@ -95,15 +109,9 @@ def simulate_maker_fill_sensitivity(
             "net_return_pct": round(net_ret_pct, 4),
         })
     best = max(rows, key=lambda r: r["net_pnl_usdt"]) if rows else None
-    all_taker = next((r for r in rows if r["maker_fill_prob"] == 0.0), None)
-    if all_taker is None:
-        all_taker_cost = n_events * notional * ((tk_fee_bps + tk_slip_bps) / 10000.0)
-        all_taker_bps = (tk_fee_bps + tk_slip_bps) if (n_events > 0 and notional > 0.0) else 0.0
-        all_taker_net = gross_pnl - all_taker_cost
-    else:
-        all_taker_cost = all_taker["total_exec_cost_usdt"]
-        all_taker_bps = all_taker["effective_cost_bps"]
-        all_taker_net = all_taker["net_pnl_usdt"]
+    all_taker_cost = n_events * notional * ((tk_fee_bps + tk_slip_bps) / 10000.0)
+    all_taker_bps = (tk_fee_bps + tk_slip_bps) if (n_events > 0 and notional > 0.0) else 0.0
+    all_taker_net = gross_pnl - all_taker_cost
     return {
         "turnover_events": n_events,
         "notional_per_event": round(notional, 2),
@@ -139,11 +147,18 @@ def compute_implementation_shortfall(
         conn = sqlite3.connect(str(dp), timeout=5.0)
     conn.row_factory = sqlite3.Row
     try:
+        conn.execute("PRAGMA busy_timeout=5000")
         tables = {
             r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
         if "idempotent_orders" not in tables or "orders" not in tables:
             return {"ok": False, "error": "missing_required_tables", "matched_orders": 0}
+        o_cols = {
+            str(c[1]).lower()
+            for c in conn.execute("PRAGMA table_info(orders)").fetchall()
+            if c and len(c) > 1 and c[1]
+        }
+        _norm_syms = _normalize_symbols(symbols)
         _ord_wheres = [
             "exchange_order_id IS NOT NULL",
             "TRIM(exchange_order_id) != ''",
@@ -151,17 +166,19 @@ def compute_implementation_shortfall(
             "UPPER(COALESCE(status, '')) IN ('FILLED', 'CLOSED', 'PARTIALLY_FILLED')",
         ]
         _sql_params: list[Any] = []
-        if since_utc:
+        if since_utc and "timestamp" in o_cols:
             _ord_wheres.append("timestamp >= ?")
             _sql_params.append(str(since_utc).strip())
-        if symbols:
-            _norm_syms = sorted({str(s).strip().upper().replace("/", "") for s in symbols if str(s).strip()})
-            if _norm_syms:
-                _ph_s = ",".join("?" for _ in _norm_syms)
-                _ord_wheres.append(f"UPPER(REPLACE(COALESCE(symbol, ''), '/', '')) IN ({_ph_s})")
-                _sql_params.extend(_norm_syms)
+        if _norm_syms and "symbol" in o_cols:
+            _ph_s = ",".join("?" for _ in _norm_syms)
+            _ord_wheres.append(f"UPPER(REPLACE(COALESCE(symbol, ''), '/', '')) IN ({_ph_s})")
+            _sql_params.extend(_norm_syms)
         _idem_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(idempotent_orders)").fetchall() if len(r) > 1}
-        _req_px_expr = "COALESCE(NULLIF(i.arrival_mid, 0), i.price)" if "arrival_mid" in _idem_cols else "i.price"
+        _req_px_expr = (
+            "CASE WHEN i.arrival_mid IS NOT NULL AND i.arrival_mid > 0 THEN i.arrival_mid ELSE i.price END"
+            if "arrival_mid" in _idem_cols
+            else "i.price"
+        )
         rows = conn.execute(
             f"""
             SELECT i.exchange_order_id, i.symbol, i.side, i.order_type,
@@ -279,12 +296,10 @@ def compute_implementation_shortfall(
             if since_utc and "timestamp" in t_cols:
                 clauses.append("timestamp >= ?")
                 t_params.append(str(since_utc).strip())
-            if symbols and "symbol" in t_cols:
-                _t_syms = sorted({str(s).strip().upper().replace("/", "") for s in symbols if str(s).strip()})
-                if _t_syms:
-                    _t_ph = ",".join("?" for _ in _t_syms)
-                    clauses.append(f"UPPER(REPLACE(COALESCE(symbol, ''), '/', '')) IN ({_t_ph})")
-                    t_params.extend(_t_syms)
+            if _norm_syms and "symbol" in t_cols:
+                _t_ph = ",".join("?" for _ in _norm_syms)
+                clauses.append(f"UPPER(REPLACE(COALESCE(symbol, ''), '/', '')) IN ({_t_ph})")
+                t_params.extend(_norm_syms)
             t_rows = conn.execute(
                 f"SELECT pnl FROM trade_logs WHERE {' AND '.join(clauses)}",
                 t_params,
@@ -340,15 +355,13 @@ def compute_implementation_shortfall(
             "UPPER(COALESCE(status, '')) IN ('CANCELED', 'CANCELLED', 'EXPIRED', 'PART_FILLED_CANCELED', 'PARTIALLY_CANCELED')"
         ]
         _cancel_params: list[Any] = []
-        if since_utc:
+        if since_utc and "timestamp" in o_cols:
             _cancel_wheres.append("timestamp >= ?")
             _cancel_params.append(str(since_utc).strip())
-        if symbols:
-            _c_syms = sorted({str(s).strip().upper().replace('/', '') for s in symbols if str(s).strip()})
-            if _c_syms:
-                _c_ph = ",".join("?" for _ in _c_syms)
-                _cancel_wheres.append(f"UPPER(REPLACE(COALESCE(symbol, ''), '/', '')) IN ({_c_ph})")
-                _cancel_params.extend(_c_syms)
+        if _norm_syms and "symbol" in o_cols:
+            _c_ph = ",".join("?" for _ in _norm_syms)
+            _cancel_wheres.append(f"UPPER(REPLACE(COALESCE(symbol, ''), '/', '')) IN ({_c_ph})")
+            _cancel_params.extend(_norm_syms)
         _cancel_cnt = int(
             conn.execute(
                 f"SELECT COUNT(*) FROM orders WHERE {' AND '.join(_cancel_wheres)}",
@@ -416,11 +429,11 @@ def refresh_execution_drift_report(
     *,
     runtime_telemetry: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
-    from data_persistence.state_paths import resolve_sqlite_path
+    from data_persistence.state_paths import resolve_canonical_system_state_db
 
     base_dir = Path(__file__).resolve().parent.parent
-    dp = Path(db_path) if db_path is not None else Path(
-        resolve_sqlite_path("STATE_DB_PATH", "system_state.db", base_dir / "data_persistence" / "system_state.db")
+    dp = Path(db_path) if db_path is not None else resolve_canonical_system_state_db(
+        base_dir / "data_persistence" / "system_state.db"
     )
     op = Path(out_path) if out_path is not None else (base_dir / "data_persistence" / "execution_drift_report.json")
     is_rep = compute_implementation_shortfall(dp)

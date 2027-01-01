@@ -744,7 +744,7 @@ def compute_adaptive_region_dataset_weights(
         d0_pass = int(rd0["passed"])
         d0_nm = int(rd0["near_miss"])
         d0_deficit = int(deficit_by_region_delay.get((ru, 0), 0))
-        d0_exempt = (ru == "USA") and (d0_deficit > 0) and (d0_pass == 0 or (d0_tot < 150) or (d0_nm > 0 and d0_tot < 1000))
+        d0_exempt = (ru == "USA") and (d0_deficit > 0)
         saturated_usa_d1 = (ru == "USA") and (d1_tot >= 150) and ((d1_pass / float(max(1, d1_tot))) < 0.01)
         saturated_usa = saturated_usa_d1 and (not d0_exempt)
         if saturated_usa_d1 and not d0_exempt:

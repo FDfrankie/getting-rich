@@ -3,6 +3,7 @@ import math
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 
 from crypto_trading.order_execution_service import is_exchange_risk_event_order
@@ -39,6 +40,24 @@ def _norm_order_state_str(raw_state: Any) -> str:
         return ""
     val = getattr(raw_state, "value", raw_state)
     return str(val or "").strip().upper()
+
+
+def _parse_bool_flag(raw_val: Any, default: bool = False) -> bool:
+    if isinstance(raw_val, bool):
+        return raw_val
+    if raw_val is None:
+        return default
+    if isinstance(raw_val, (int, float)):
+        num = float(raw_val)
+        return math.isfinite(num) and num != 0.0
+    if isinstance(raw_val, str):
+        tok = raw_val.strip().lower()
+        if tok in {"1", "true", "yes", "on", "y", "t"}:
+            return True
+        if tok in {"", "0", "false", "no", "off", "n", "f", "none", "null"}:
+            return False
+        return default
+    return default
 
 
 def _normalize_recon_symbol(symbol: str) -> str:
@@ -102,7 +121,12 @@ class ReconciliationService:
         discrepancies = []
 
         norm_local_positions: dict[str, float] = {}
-        for k, v in (local_positions or {}).items():
+        if local_positions is not None and not isinstance(local_positions, Mapping):
+            discrepancies.append(f"Malformed local_positions container: {type(local_positions).__name__}")
+            _loc_items = ()
+        else:
+            _loc_items = (local_positions or {}).items()
+        for k, v in _loc_items:
             nk = _normalize_recon_symbol(str(k))
             if not nk:
                 continue
@@ -130,6 +154,10 @@ class ReconciliationService:
                 raw_amt = rp.get("qty")
             if raw_amt is None:
                 raw_amt = rp.get("positionAmt")
+            if raw_amt is None:
+                raw_amt = rp.get("amount")
+            if raw_amt is None:
+                raw_amt = rp.get("size")
             if isinstance(raw_amt, bool):
                 discrepancies.append(f"Non-numeric remote position on {sym or 'UNKNOWN'}: {raw_amt!r}")
                 continue
@@ -416,6 +444,7 @@ def reconcile_sqlite_ledger(
         conn = sqlite3.connect(str(target), timeout=10.0)
     conn.row_factory = sqlite3.Row
     try:
+        conn.execute("PRAGMA busy_timeout=10000")
         tables = {
             str(r[0])
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
@@ -479,13 +508,23 @@ def reconcile_sqlite_ledger(
         sqlite_realized_pnl = 0.0
         sqlite_closes = 0
         if has_trades:
+            t_cols = {
+                str(c[1]).lower()
+                for c in conn.execute("PRAGMA table_info(trade_logs)").fetchall()
+                if c and len(c) > 1 and c[1]
+            }
+            t_wheres = ["UPPER(COALESCE(action, '')) LIKE 'CLOSE%'", "timestamp >= '2026-12-11 15:42:00'"]
+            if "reason" in t_cols:
+                t_wheres.append("LOWER(COALESCE(reason, '')) != 'unit_test'")
+            if "exchange_order_id" in t_cols:
+                t_wheres.append("UPPER(COALESCE(exchange_order_id, '')) NOT LIKE 'PAPER_%'")
             t_row = conn.execute(
-                """
+                f"""
                 SELECT COUNT(*),
                        COALESCE(SUM(COALESCE(pnl, 0.0)), 0.0),
                        SUM(CASE WHEN exchange_order_id IS NULL OR exchange_order_id='' THEN 1 ELSE 0 END)
                 FROM trade_logs
-                WHERE action LIKE 'CLOSE%' AND timestamp >= '2026-12-11 15:42:00'
+                WHERE {' AND '.join(t_wheres)}
                 """
             ).fetchone()
             if t_row:
@@ -513,14 +552,17 @@ def reconcile_sqlite_ledger(
 
         ex_realized = _safe_finite_float(inc.get("realized_pnl_usdt"), 0.0)
         ex_comm = _safe_finite_float(inc.get("commission_usdt"), 0.0)
-        ex_funding = _safe_finite_float(inc.get("funding_fee_usdt"), 0.0)
+        _raw_funding = inc.get("funding_fee_usdt") if "funding_fee_usdt" in inc else None
+        _parsed_funding = _safe_finite_float(_raw_funding, float("nan")) if _raw_funding is not None else float("nan")
+        has_ex_funding = math.isfinite(_parsed_funding)
+        ex_funding = _parsed_funding if has_ex_funding else 0.0
         _raw_net = inc.get("net_income_usdt")
         ex_net = (
             _safe_finite_float(_raw_net, ex_realized + ex_comm + ex_funding)
             if _raw_net is not None
             else (ex_realized + ex_comm + ex_funding)
         )
-        funding_delta = round(ex_funding - booked_funding, 4)
+        funding_delta = round(ex_funding - booked_funding, 4) if has_ex_funding else 0.0
 
         applied_actions: list[dict[str, Any]] = []
         already_applied_count = 0
@@ -571,7 +613,7 @@ def reconcile_sqlite_ledger(
                 existing_keys.add(rk)
                 applied_actions.append({"reconcile_key": rk, "action": "MARK_PARTIALLY_FILLED", "exchange_order_id": eoid})
 
-            if abs(funding_delta) >= 0.0001 and inc:
+            if has_ex_funding and abs(funding_delta) >= 0.0001 and inc:
                 win_tag = str(inc.get("window_start_utc") or "rolling1000")
                 fk = f"funding_delta:{win_tag}:{round(ex_funding, 4):.4f}"
                 if fk in existing_keys:
@@ -587,7 +629,10 @@ def reconcile_sqlite_ledger(
                         "INSERT INTO ledger_reconciliation_log (reconcile_key, action, exchange_order_id, details_json, applied_at_utc) VALUES (?, ?, ?, ?, ?)",
                         (fk, "BACKFILL_FUNDING", "", json.dumps(payload, ensure_ascii=False), now_utc),
                     )
+                    existing_keys.add(fk)
                     applied_actions.append({"reconcile_key": fk, "action": "BACKFILL_FUNDING", "funding_delta_usdt": funding_delta})
+                    booked_funding = round(booked_funding + funding_delta, 4)
+                    funding_delta = 0.0
             conn.commit()
 
         return {
@@ -604,7 +649,7 @@ def reconcile_sqlite_ledger(
             "exchange_commission_usdt": round(ex_comm, 4),
             "exchange_funding_fee_usdt": round(ex_funding, 4),
             "exchange_net_income_usdt": round(ex_net, 4),
-            "exchange_window_truncated": bool(inc.get("truncated", False)),
+            "exchange_window_truncated": _parse_bool_flag(inc.get("truncated"), False),
             "booked_funding_usdt": booked_funding,
             "funding_delta_usdt": funding_delta,
             "applied_count": len(applied_actions),

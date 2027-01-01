@@ -2436,6 +2436,13 @@ class BrainSubmitAPIMixin:
                 if is_consultant_mode_enabled():
                     from worldquant_brain.consultant_rules import ACTIVE_POWER_POOL_THEMES as _P210_PP_THEMES
                     from worldquant_brain.consultant_rules import classify_alpha_submission_track as _p210_classify_track
+                    from worldquant_brain.pipeline_v2.submission_gate import (
+                        classify_and_gate_submission as _p619_gate_sub,
+                        load_failed_corr_fingerprints as _p619_load_corr_fps,
+                        load_failed_expr_hashes as _p619_load_fail_hashes,
+                    )
+                    _p619_corr_fps = _p619_load_corr_fps(db_p, limit=900)
+                    _p619_fail_hashes = _p619_load_fail_hashes(db_p, limit=2000)
                     _p210_themes = set(_P210_PP_THEMES)
                     for _tok in (os.getenv("BRAIN_EXTRA_POWER_POOL_THEMES", "") or "").split(","):
                         _tok = _tok.strip()
@@ -2466,6 +2473,31 @@ class BrainSubmitAPIMixin:
                         _sett_d = _d.get("settings") if isinstance(_d.get("settings"), dict) else {}
                         _reg_d = str(_d.get("region") or _sett_d.get("region") or "USA").strip().upper()
                         _dly_d = safe_int(_d.get("delay") if _d.get("delay") is not None else _sett_d.get("delay"), 1)
+                        _p619_dec = _p619_gate_sub(
+                            _d,
+                            failed_corr_fingerprints=_p619_corr_fps,
+                            failed_expr_hashes=_p619_fail_hashes,
+                        )
+                        if (not _p619_dec.allowed) and _p619_dec.reroute_to_pmr and _p619_dec.reason in (
+                            "OLD_SIMULATION_BLOCKED",
+                            "PRE_SUBMIT_CORR_AST_CROWDED",
+                            "PRE_SUBMIT_CORR_PROXY_HIGH",
+                        ):
+                            _p320_drop_counts["corr_ge_70"] += 1
+                            if _aid_p:
+                                try:
+                                    _c_pmr = open_managed_connection(db_p, timeout=5.0)
+                                    try:
+                                        _c_pmr.execute(
+                                            "UPDATE brain_candidate_pool SET status = 'NEEDS_REPAIR' WHERE alpha_id = ? AND status = 'PENDING'",
+                                            (_aid_p,),
+                                        )
+                                        _c_pmr.commit()
+                                    finally:
+                                        _c_pmr.close()
+                                except Exception as _pmr_exc:
+                                    logger.debug("P619 PMR reroute skipped for %s: %s", _aid_p, _pmr_exc)
+                            continue
                         _sh_d = safe_float(_d.get("sharpe"), 0.0)
                         _fit_d = safe_float(_d.get("fitness"), 0.0)
                         _to_d = safe_float(_d.get("turnover"), 0.0)

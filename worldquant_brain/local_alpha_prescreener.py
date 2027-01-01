@@ -2558,6 +2558,10 @@ def train_brain_surrogate_models(
             if _ck == "temperature":
                 _temp = max(0.25, float(cal_obj.get("temperature") or 1.0))
                 return 1.0 / (1.0 + np.exp(-l_arr / _temp))
+            if _ck == "monotonic_temperature":
+                _mt = max(0.15, float(cal_obj.get("temperature") or 1.0))
+                _mb = float(cal_obj.get("bias") or 0.0)
+                return 1.0 / (1.0 + np.exp(-np.clip(l_arr / _mt + _mb, -35.0, 35.0)))
             return p_arr
 
         def _fit_and_select_calibrator(raw_p_arr: np.ndarray, y_arr: np.ndarray) -> tuple[dict[str, Any], float]:

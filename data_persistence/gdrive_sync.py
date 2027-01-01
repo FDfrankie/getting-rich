@@ -74,8 +74,8 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.getenv("DATA_DIR", "").strip() or os.path.join(BASE_DIR, "data_persistence")
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
 try:
-    from data_persistence.state_paths import resolve_sqlite_path as _resolve_sqlite_path
-    STATE_DB_PATH = _resolve_sqlite_path("STATE_DB_PATH", "system_state.db", os.path.join(DATA_DIR, "system_state.db"))
+    from data_persistence.state_paths import resolve_canonical_system_state_db as _resolve_canonical_system_state_db
+    STATE_DB_PATH = str(_resolve_canonical_system_state_db(os.path.join(DATA_DIR, "system_state.db")))
 except Exception:
     STATE_DB_PATH = os.path.join(DATA_DIR, "system_state.db")
 SNAPSHOT_JSON_PATH = os.path.join(DATA_DIR, "cloud_state_snapshot.json")
@@ -97,12 +97,8 @@ class LocalPersistenceService:
     def __init__(self, db_path: str | None = None):
         if db_path is None:
             try:
-                from data_persistence.state_paths import resolve_sqlite_path
-                db_path = resolve_sqlite_path(
-                    "STATE_DB_PATH",
-                    "system_state.db",
-                    os.path.join(DATA_DIR, "system_state.db"),
-                )
+                from data_persistence.state_paths import resolve_canonical_system_state_db
+                db_path = str(resolve_canonical_system_state_db(os.path.join(DATA_DIR, "system_state.db")))
             except Exception:
                 db_path = os.environ.get("STATE_DB_PATH", "").strip() or STATE_DB_PATH
         self.db_path = db_path

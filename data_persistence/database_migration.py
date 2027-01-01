@@ -61,11 +61,8 @@ class DatabaseMigrationManager:
 
     def __init__(self, db_path: str | None = None, backup_dir: str | None = None):
         if db_path is None:
-            resolved = resolve_sqlite_path(
-                "STATE_DB_PATH",
-                "system_state.db",
-                os.path.join(_gdrive_sync.DATA_DIR, "system_state.db"),
-            )
+            from data_persistence.state_paths import resolve_canonical_system_state_db
+            resolved = str(resolve_canonical_system_state_db(os.path.join(_gdrive_sync.DATA_DIR, "system_state.db")))
             self.db_path = resolved or _gdrive_sync.STATE_DB_PATH
         else:
             cleaned_db = str(db_path).strip()

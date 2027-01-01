@@ -96,16 +96,8 @@ def load_live_telemetry(
     if db_path is not None:
         eff_db = Path(db_path)
     else:
-        env_db = os.getenv("STATE_DB_PATH", "").strip()
-        local_db = local_dir / "system_state.db"
-        if env_db and Path(env_db).is_file():
-            eff_db = Path(env_db)
-        elif local_db.is_file():
-            eff_db = local_db
-        else:
-            eff_db = Path(
-                resolve_sqlite_path("STATE_DB_PATH", "system_state.db", root_dir / "data_persistence" / "system_state.db")
-            )
+        from data_persistence.state_paths import resolve_canonical_system_state_db
+        eff_db = resolve_canonical_system_state_db(root_dir / "data_persistence" / "system_state.db", local_state_dir=local_dir)
     eff_hb = Path(heartbeat_path) if heartbeat_path is not None else (local_dir / "crypto_bot_heartbeat.json")
     if not eff_hb.is_file():
         fb_hb = root_dir / "data_persistence" / "crypto_bot_heartbeat.json"

@@ -444,8 +444,9 @@ def run_reconcile_ledger(argv: list[str] | None = None) -> int:
     parser.add_argument("--pnl-status", default="", help="Path to crypto_pnl_status.json")
     args = parser.parse_args(argv)
 
+    from data_persistence.state_paths import resolve_canonical_system_state_db
     state_dir = Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state")
-    db_path = Path(args.db) if args.db else (state_dir / "system_state.db")
+    db_path = Path(args.db) if args.db else resolve_canonical_system_state_db(BASE_DIR / "data_persistence" / "system_state.db", local_state_dir=state_dir)
     pnl_path = Path(args.pnl_status) if args.pnl_status else (BASE_DIR / "data_persistence" / "crypto_pnl_status.json")
     res = reconcile_sqlite_ledger(
         db_path,
