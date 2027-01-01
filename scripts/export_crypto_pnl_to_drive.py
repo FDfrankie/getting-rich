@@ -47,7 +47,7 @@ except ImportError as _env_exc:
     _logger.debug("env_loader unavailable: %s", _env_exc)
 
 from crypto_trading.settings import get_settings
-from data_persistence.state_paths import resolve_local_state_dir, resolve_sqlite_path
+from data_persistence.state_paths import resolve_canonical_system_state_db, resolve_local_state_dir, resolve_sqlite_path
 
 TAIPEI_TZ = timezone(timedelta(hours=8))
 DEFAULT_P170_CUTOFF_UTC = "2026-12-11T15:42:00Z"
@@ -158,14 +158,7 @@ def reconcile_sqlite_from_exchange_income_events(
     *,
     cutoff_dt: datetime | None = None,
 ) -> dict[str, Any]:
-    resolved = Path(
-        db_path
-        or resolve_sqlite_path(
-            "STATE_DB_PATH",
-            "system_state.db",
-            _resolve_data_dir() / "system_state.db",
-        )
-    )
+    resolved = Path(db_path) if db_path is not None else resolve_canonical_system_state_db(_resolve_data_dir() / "system_state.db")
     if not resolved.exists():
         return {"ok": False, "reason": "db_missing", "reconciled": False}
     eff_cutoff = cutoff_dt or _resolve_cohort_cutoff_utc()
@@ -343,13 +336,7 @@ def reconcile_sqlite_from_exchange_income_events(
 
 
 def read_sqlite_pnl_summary(db_path: Path | None = None) -> dict[str, Any]:
-    resolved = db_path or Path(
-        resolve_sqlite_path(
-            "STATE_DB_PATH",
-            "system_state.db",
-            _resolve_data_dir() / "system_state.db",
-        )
-    )
+    resolved = Path(db_path) if db_path is not None else resolve_canonical_system_state_db(_resolve_data_dir() / "system_state.db")
     if not Path(resolved).exists():
         return {
             "db_path": str(resolved),
@@ -1273,14 +1260,7 @@ def export_crypto_pnl_to_drive(
     pnl_attribution: dict[str, Any] = {}
     try:
         from observability.pnl_attribution import compute_five_factor_pnl_attribution
-        _attr_db = Path(
-            db_path
-            or resolve_sqlite_path(
-                "STATE_DB_PATH",
-                "system_state.db",
-                _resolve_data_dir() / "system_state.db",
-            )
-        )
+        _attr_db = Path(db_path) if db_path is not None else resolve_canonical_system_state_db(_resolve_data_dir() / "system_state.db")
         pnl_attribution = compute_five_factor_pnl_attribution(
             _attr_db,
             market_cache_dir=BASE_DIR / "data_persistence" / "market_cache",
@@ -1292,14 +1272,7 @@ def export_crypto_pnl_to_drive(
     tca_summary: dict[str, Any] = {}
     try:
         from observability.crypto_tca_engine import analyze_crypto_tca
-        _tca_db = Path(
-            db_path
-            or resolve_sqlite_path(
-                "STATE_DB_PATH",
-                "system_state.db",
-                _resolve_data_dir() / "system_state.db",
-            )
-        )
+        _tca_db = Path(db_path) if db_path is not None else resolve_canonical_system_state_db(_resolve_data_dir() / "system_state.db")
         if _tca_db.is_file():
             _tca_full = analyze_crypto_tca(
                 db_path=_tca_db,
