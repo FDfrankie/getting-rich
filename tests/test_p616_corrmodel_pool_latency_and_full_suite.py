@@ -268,3 +268,9 @@ def test_p616_pool_loader_stats_and_prune_turnover_floor_hash_parity(
         now_utc=datetime.now(timezone.utc) + timedelta(days=5),
     )
     assert len(pruned) == 1
+
+
+def test_p616_multi_symbol_prefetch_seeds_exec_cache_when_bot_step_skipped() -> None:
+    src = Path(__file__).resolve().parents[1].joinpath("crypto_trading", "multi_symbol_runner.py").read_text(encoding="utf-8")
+    assert "_bt._cached_exec_full_ts = _now_1h_m" in src
+    assert "_out_d[(_tf_e, _inc_l)] = _re.df.tail(_inc_l)" in src

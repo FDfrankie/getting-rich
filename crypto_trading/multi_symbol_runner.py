@@ -901,6 +901,11 @@ class MultiSymbolBotManager:
                                 _bt._cached_exec_ts = _now_1h_m
                                 if _tf_bar_sec > 0:
                                     _bt._cached_exec_bar_bucket = _cur_bar_bucket
+                                if (not _use_inc) and _re.df is not None and not getattr(_re.df, "empty", False):
+                                    _bt._cached_exec_df = _re.df.copy()
+                                    _bt._cached_exec_full_ts = _now_1h_m
+                                    _inc_l = 5 if _tf_e in ("4h", "1d") else 100
+                                    _out_d[(_tf_e, _inc_l)] = _re.df.tail(_inc_l)
                             else:
                                 return (_bt, None)
                             if _need_1h:
@@ -919,10 +924,16 @@ class MultiSymbolBotManager:
                             elif (not _byp) and _cached_1h is not None:
                                 _out_d[("1h", 100)] = _cached_1h
                         elif hasattr(_ldr, "fetch_ohlcv"):
-                            _out_d[(_tf_e, _f_lim)] = _ldr.fetch_ohlcv(limit=_f_lim, timeframe=_tf_e, allow_synthetic=_allow_syn_pf)
+                            _pf_raw_df = _ldr.fetch_ohlcv(limit=_f_lim, timeframe=_tf_e, allow_synthetic=_allow_syn_pf)
+                            _out_d[(_tf_e, _f_lim)] = _pf_raw_df
                             _bt._cached_exec_ts = _now_1h_m
                             if _tf_bar_sec > 0:
                                 _bt._cached_exec_bar_bucket = _cur_bar_bucket
+                            if (not _use_inc) and _pf_raw_df is not None and not getattr(_pf_raw_df, "empty", False):
+                                _bt._cached_exec_df = _pf_raw_df.copy()
+                                _bt._cached_exec_full_ts = _now_1h_m
+                                _inc_l2 = 5 if _tf_e in ("4h", "1d") else 100
+                                _out_d[(_tf_e, _inc_l2)] = _pf_raw_df.tail(_inc_l2)
                             if _need_1h:
                                 _h_df = _ldr.fetch_ohlcv(limit=_h_lim, timeframe="1h", allow_synthetic=_allow_syn_pf)
                                 if _h_lim == 5 and _cached_1h is not None and _h_df is not None and not getattr(_h_df, "empty", False):
