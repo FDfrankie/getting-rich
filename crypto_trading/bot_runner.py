@@ -3001,12 +3001,17 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
         _tf_exec = getattr(self, "exec_timeframe", "5m")
         _req_limit = max(1000, int(getattr(self.strategy, "min_history_bars", 1000) or 1000))
         _bypass_regime = bool(getattr(self.strategy, "bypass_external_regime_filter", False))
-        _full_ref_age = time.monotonic() - float(getattr(self, "_cached_exec_full_ts", 0.0) or 0.0)
+        _full_ts_self = float(getattr(self, "_cached_exec_full_ts", 0.0) or 0.0)
+        _full_ref_age = time.monotonic() - _full_ts_self
         _full_ref_due = _full_ref_age >= (14400.0 if _tf_exec in ("4h", "1d") else 3600.0)
+        _cached_exec_ref = getattr(self, "_cached_exec_df", None)
+        _has_warm_exec = _cached_exec_ref is not None and (
+            len(_cached_exec_ref) >= (_req_limit - 50)
+            or (_full_ts_self > 0.0 and len(_cached_exec_ref) >= 100)
+        )
         _use_inc_cache = (
             (not _full_ref_due)
-            and getattr(self, "_cached_exec_df", None) is not None
-            and len(self._cached_exec_df) >= (_req_limit - 50)
+            and _has_warm_exec
             and (_req_limit > 1000 or _tf_exec in ("4h", "1d"))
         )
         _fetch_limit = (5 if _tf_exec in ("4h", "1d") else 100) if _use_inc_cache else _req_limit
@@ -3179,23 +3184,51 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
             except Exception:
                 dvol_z = None
 
-        import inspect
-        _gen_params = inspect.signature(self.strategy.generate_signals).parameters
-        _gen_kwargs: dict[str, Any] = {}
-        if btc_df is not None and "btc_df" in _gen_params:
-            _gen_kwargs["btc_df"] = btc_df
-        if dvol_z is not None and "dvol_zscore" in _gen_params:
-            _gen_kwargs["dvol_zscore"] = dvol_z
-        if _gen_kwargs:
-            try:
-                df_strat = self.strategy.generate_signals(df_exec, **_gen_kwargs)
-            except TypeError:
-                df_strat = self.strategy.generate_signals(df_exec)
-        else:
-            df_strat = self.strategy.generate_signals(df_exec)
         _tf_sec_sig_map = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600, "12h": 43200, "1d": 86400}
         _tf_sec_sig = int(_tf_sec_sig_map.get(str(_tf_exec).strip().lower(), 0))
-        _live_bar_raw = df_strat.iloc[-1]
+        _strat_cache_key: tuple[Any, ...] | None = None
+        if _tf_sec_sig >= 3600 and df_exec is not None and len(df_exec) >= 3 and "Close" in df_exec.columns:
+            try:
+                _btc_k = str(btc_df.index[-2]) if (btc_df is not None and len(btc_df) >= 2) else ""
+                _dvol_k = round(float(dvol_z), 3) if dvol_z is not None else None
+                _strat_cache_key = (
+                    str(_tf_exec),
+                    id(self.strategy),
+                    int(len(df_exec)),
+                    str(df_exec.index[-2]),
+                    round(float(df_exec["Close"].iloc[-2]), 6),
+                    _btc_k,
+                    _dvol_k,
+                )
+            except Exception:
+                _strat_cache_key = None
+        _cached_strat_df = getattr(self, "_cached_strat_df", None)
+        if (
+            _strat_cache_key is not None
+            and getattr(self, "_cached_strat_key", None) == _strat_cache_key
+            and _cached_strat_df is not None
+            and len(_cached_strat_df) == len(df_exec)
+        ):
+            df_strat = _cached_strat_df
+        else:
+            import inspect
+            _gen_params = inspect.signature(self.strategy.generate_signals).parameters
+            _gen_kwargs: dict[str, Any] = {}
+            if btc_df is not None and "btc_df" in _gen_params:
+                _gen_kwargs["btc_df"] = btc_df
+            if dvol_z is not None and "dvol_zscore" in _gen_params:
+                _gen_kwargs["dvol_zscore"] = dvol_z
+            if _gen_kwargs:
+                try:
+                    df_strat = self.strategy.generate_signals(df_exec, **_gen_kwargs)
+                except TypeError:
+                    df_strat = self.strategy.generate_signals(df_exec)
+            else:
+                df_strat = self.strategy.generate_signals(df_exec)
+            if _strat_cache_key is not None and df_strat is not None and len(df_strat) == len(df_exec):
+                self._cached_strat_key = _strat_cache_key
+                self._cached_strat_df = df_strat
+        _live_bar_raw = df_exec.iloc[-1] if (df_exec is not None and len(df_exec) > 0) else df_strat.iloc[-1]
         _sig_idx_pos = -1
         if _tf_sec_sig >= 3600 and len(df_strat) >= 2:
             try:

@@ -201,11 +201,14 @@ def test_p82_multi_symbol_runner_btc_benchmark_ttl_cache():
         }
     )
 
+    clock = [1000.0]
     with patch("crypto_trading.data_loader.CryptoDataLoader") as mock_loader_cls:
         mock_loader_cls.return_value.fetch_ohlcv.return_value = btc_df
-        with patch("crypto_trading.multi_symbol_runner.time.monotonic", side_effect=[1000.0, 1010.0, 1300.0]):
+        with patch("crypto_trading.multi_symbol_runner.time.monotonic", side_effect=lambda: clock[0]):
             mgr.step_all()
+            clock[0] = 1010.0
             mgr.step_all()
             assert mock_loader_cls.return_value.fetch_ohlcv.call_count == 1
+            clock[0] = 1300.0
             mgr.step_all()
             assert mock_loader_cls.return_value.fetch_ohlcv.call_count == 2

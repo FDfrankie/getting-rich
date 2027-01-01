@@ -39,7 +39,7 @@ def test_p592_usa_d0_pv_power_pool_pure_batch() -> None:
 def test_p592_corrmodel_reliability_shrinkage_and_within_region_metrics() -> None:
     p_asi, w_asi = apply_region_delay_reliability_shrinkage(0.85, {"n": 30, "auc": 0.3214, "pos_rate": 0.0667})
     assert w_asi == 0.0
-    assert abs(p_asi - 0.0667) < 1e-4
+    assert abs(p_asi - ((30.0 * 0.0667 + 20.0 * 0.25) / 50.0)) < 1e-4
 
     p_chn, w_chn = apply_region_delay_reliability_shrinkage(0.85, {"n": 34, "auc": 0.4688, "pos_rate": 0.0588})
     assert w_chn == 0.0

@@ -389,7 +389,7 @@ _TEMPLATE_FAMILIES: dict[str, list[Callable[..., tuple[str, str]]]] = {
     "INTRADAY_OVERNIGHT_DECOMP": [
         lambda grp=None, transform=None: (
             "V154_IntradayVsOvernight_Decomp",
-            f"group_rank(ts_mean(close / (open + 0.0001) - 1, 20) - ts_mean(open / (ts_delay(close, 1) + 0.0001) - 1, 20), {_normalize_group(grp, 'country')})",
+            f"group_rank(ts_mean(close / (open + 0.0001), 20) - ts_mean(open / (ts_delay(close, 1) + 0.0001), 20), {_normalize_group(grp, 'country')})",
         ),
         lambda grp=None, transform=None: (
             "V154_OvernightGapReversal",

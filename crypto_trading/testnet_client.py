@@ -113,6 +113,13 @@ class BinanceTestnetClient:
         self._mock_positions = []
         self._mock_orders = []
 
+    def _get_exchange_lock(self) -> threading.RLock:
+        lock = getattr(self, "_exchange_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._exchange_lock = lock
+        return lock
+
     def _init_exchange(self):
         try:
             if not ccxt:
@@ -254,7 +261,7 @@ class BinanceTestnetClient:
             }
 
         try:
-            with self._exchange_lock:
+            with self._get_exchange_lock():
                 acc = self.exchange.fapiPrivateV2GetAccount()
             assets = acc.get("assets", []) if isinstance(acc, dict) else []
             total_usdt = 0.0
@@ -327,7 +334,7 @@ class BinanceTestnetClient:
             return self._mock_positions
 
         try:
-            with self._exchange_lock:
+            with self._get_exchange_lock():
                 pos_data = self.exchange.fapiPrivateV2GetPositionRisk()
             positions = []
             for p in (pos_data if isinstance(pos_data, list) else []):
@@ -377,7 +384,7 @@ class BinanceTestnetClient:
 
         if self.exchange and self.is_connected:
             try:
-                with self._exchange_lock:
+                with self._get_exchange_lock():
                     ob = self.exchange.fapiPublicGetDepth({"symbol": raw_symbol, "limit": 5})
                 bids = ob.get("bids", []) if isinstance(ob, dict) else []
                 asks = ob.get("asks", []) if isinstance(ob, dict) else []
@@ -637,7 +644,7 @@ class BinanceTestnetClient:
                 closing_position_side=closing_position_side,
                 post_only=post_only,
             )
-            with self._exchange_lock:
+            with self._get_exchange_lock():
                 if endpoint == "/fapi/v1/algoOrder":
                     if hasattr(self.exchange, "fapiPrivatePostAlgoOrder"):
                         order = self.exchange.fapiPrivatePostAlgoOrder(params)
@@ -745,7 +752,7 @@ class BinanceTestnetClient:
             params["orderId"] = int(oid_str)
         else:
             params["origClientOrderId"] = oid_str
-        with self._exchange_lock:
+        with self._get_exchange_lock():
             raw = self.exchange.fapiPrivateGetOrder(params)
         return self._normalize_binance_order(raw if isinstance(raw, dict) else {}, target_symbol)
 
@@ -759,7 +766,7 @@ class BinanceTestnetClient:
             target_symbol = self.format_symbol(symbol)
             params["symbol"] = self._to_raw_symbol(target_symbol)
             default_sym = target_symbol
-        with self._exchange_lock:
+        with self._get_exchange_lock():
             raw_list = self.exchange.fapiPrivateGetOpenOrders(params)
         if not isinstance(raw_list, list):
             return []
@@ -785,7 +792,7 @@ class BinanceTestnetClient:
         elif order_id is not None:
             params["origClientOrderId"] = str(order_id)
         try:
-            with self._exchange_lock:
+            with self._get_exchange_lock():
                 raw = self.exchange.fapiPrivateDeleteOrder(params)
             norm = self._normalize_binance_order(raw if isinstance(raw, dict) else {}, target_symbol)
             norm["success"] = True
@@ -837,7 +844,7 @@ class BinanceTestnetClient:
                         hedge_mode=is_hedge,
                         closing_position_side=pos_side if is_hedge else None,
                     )
-                    with self._exchange_lock:
+                    with self._get_exchange_lock():
                         self.exchange.fapiPrivatePostOrder(close_params)
                     count += 1
                 except Exception as e:

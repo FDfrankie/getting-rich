@@ -71,7 +71,7 @@ def test_submit_api_pp_backfill_row_factory_promotes_eur_and_bypasses_slot2_buff
         "INSERT INTO qualified_alpha_archive VALUES ('EUR_PP1', 'winsorize(rank(ts_delta(close, 5)), std=3.0)', '{\"region\":\"EUR\",\"delay\":1,\"universe\":\"TOP2500\",\"simulationMode\":\"FULL\"}', 1.84, 0.52, 0.43, 0.001, 0.1, 0.05, 1.0, 'BRONZE', 'ARCHIVED', 'MINER', '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z')"
     )
     con.execute(
-        "INSERT INTO brain_alpha_corr_cache VALUES ('EUR_PP1', 0.69, 0.29, 0.25, '2026-12-24T00:00:00Z')"
+        "INSERT INTO brain_alpha_corr_cache VALUES ('EUR_PP1', 0.67, 0.29, 0.25, '2026-12-24T00:00:00Z')"
     )
     con.commit()
     con.close()

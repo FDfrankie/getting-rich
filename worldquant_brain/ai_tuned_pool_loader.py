@@ -100,6 +100,26 @@ _SEEN_HASHES_CACHE: dict[str, set[str]] = {}
 _SEEN_HASHES_COUNT: dict[str, int] = {}
 _VAULT_CANON_NORMS_CACHE: dict[str, tuple[float, set[str]]] = {}
 _QUARANTINED_FIELDS_CACHE: dict[str, tuple[float, set[tuple[str, str]]]] = {}
+_REGION_NEUT_POLICY_CACHE: dict[str, tuple[frozenset[str], str]] = {}
+
+
+def _get_region_neut_policy(region: str) -> tuple[frozenset[str], str]:
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    cached = _REGION_NEUT_POLICY_CACHE.get(reg_u)
+    if cached is not None:
+        return cached
+    try:
+        from worldquant_brain.consultant_rules import get_region_profile
+        _rp = get_region_profile(reg_u)
+        _unsup = frozenset(str(u).strip().upper() for u in (getattr(_rp, "unsupported_neutralizations", None) or ()))
+        _pref_list = getattr(_rp, "preferred_neutralizations", None)
+        _pref = str(_pref_list[0]).strip().upper() if _pref_list else ""
+        res = (_unsup, _pref)
+        _REGION_NEUT_POLICY_CACHE[reg_u] = res
+        return res
+    except Exception as _rp_exc:
+        _logger.debug("ai_tuned_pool region neutralization sanitize skipped: %s", _rp_exc)
+        return (frozenset(), "")
 
 
 def _safe_int(val: Any, default: int, *, lo: int | None = None, hi: int | None = None) -> int:
@@ -272,14 +292,11 @@ def _sanitize_settings(
         s["decay"] = 4
     s["truncation"] = _safe_float(s.get("truncation"), 0.08, lo=0.001, hi=0.5)
     s["neutralization"] = str(s.get("neutralization") or "SUBINDUSTRY").strip().upper()
-    try:
-        from worldquant_brain.consultant_rules import get_region_profile
-        _rp = get_region_profile(region)
-        _unsup = {str(u).strip().upper() for u in (getattr(_rp, "unsupported_neutralizations", None) or ())}
-        if s["neutralization"] in _unsup and getattr(_rp, "preferred_neutralizations", None):
-            s["neutralization"] = str(_rp.preferred_neutralizations[0]).strip().upper()
-    except Exception as _rp_exc:
-        _logger.debug("ai_tuned_pool region neutralization sanitize skipped: %s", _rp_exc)
+    _pol = _REGION_NEUT_POLICY_CACHE.get(region)
+    if _pol is None:
+        _pol = _get_region_neut_policy(region)
+    if s["neutralization"] in _pol[0] and _pol[1]:
+        s["neutralization"] = _pol[1]
     if region in _MAX_TRADE_REQUIRED_REGIONS:
         s["maxTrade"] = "ON"
     else:
@@ -1144,6 +1161,10 @@ def load_ai_tuned_pool_batch(
                             "triage_tier": _t_tier,
                         }
                         local_seen.add(chash)
+                        _expr_norm_k_lg = (_j_reg, _j_dly, re.sub(r"\s+", "", str(expr or "").lower()))
+                        if _expr_norm_k_lg in seen_expr_canon:
+                            continue
+                        seen_expr_canon.add(_expr_norm_k_lg)
                         _gkey = (sett["region"], sett["universe"], sett["delay"], sett["simulationMode"])
                         group_counts[_gkey] = group_counts.get(_gkey, 0) + 1
                         pending.append((fresh_tier, prio, orth_score, batch_id, parent_id, chash, _job_copy))
@@ -1381,6 +1402,17 @@ def load_ai_tuned_pool_batch(
                 return 1
             return 0
 
+        try:
+            from worldquant_brain.catalog_value_prior import (
+                compute_catalog_value_multiplier as _cvm_pl,
+                get_osmosis_scope_boost as _gosb_pl,
+            )
+        except Exception as _cvm_imp_exc:
+            _logger.debug("catalog_value_prior import skipped in pool loader: %s", _cvm_imp_exc)
+            _cvm_pl = None
+            _gosb_pl = None
+        _osm_boost_cache: dict[tuple[str, int], float] = {}
+
         def _joint_emv_score(job_d: Mapping[str, Any], fresh_val: tuple[Any, ...]) -> float:
             ev_v = float(job_d.get("ev_score") or 0.0)
             _js_e = job_d.get("settings") if isinstance(job_d.get("settings"), Mapping) else {}
@@ -1401,25 +1433,26 @@ def load_ai_tuned_pool_batch(
             else:
                 _sc_mult = 1.0
             _ds_val_mult = 1.0
-            try:
-                from worldquant_brain.catalog_value_prior import (
-                    compute_catalog_value_multiplier as _cvm_pl,
-                    get_osmosis_scope_boost as _gosb_pl,
-                )
-                _dly_pl = int(_js_e.get("delay") if _js_e.get("delay") is not None else 1)
-                _ds_val_mult = _cvm_pl(
-                    _r_e,
-                    _dly_pl,
-                    str(job_d.get("dataset_id") or ""),
-                    str(job_d.get("expression") or ""),
-                    min_mult=0.85,
-                    max_mult=1.25,
-                    exempt_usa_d0_penalty=True,
-                ) * _gosb_pl(_r_e, _dly_pl)
-            except Exception as _cvm_exc:
-                import logging as _lg_cvm
-                _lg_cvm.getLogger(__name__).debug("catalog_value_prior pool loader skipped: %s", _cvm_exc)
-                _ds_val_mult = 1.0
+            if _cvm_pl is not None and _gosb_pl is not None:
+                try:
+                    _dly_pl = int(_js_e.get("delay") if _js_e.get("delay") is not None else 1)
+                    _ob_k = (_r_e, _dly_pl)
+                    _ob_v = _osm_boost_cache.get(_ob_k)
+                    if _ob_v is None:
+                        _ob_v = _gosb_pl(_r_e, _dly_pl)
+                        _osm_boost_cache[_ob_k] = _ob_v
+                    _ds_val_mult = _cvm_pl(
+                        _r_e,
+                        _dly_pl,
+                        str(job_d.get("dataset_id") or ""),
+                        str(job_d.get("expression") or ""),
+                        min_mult=0.85,
+                        max_mult=1.25,
+                        exempt_usa_d0_penalty=True,
+                    ) * _ob_v
+                except Exception as _cvm_exc:
+                    _logger.debug("catalog_value_prior pool loader skipped: %s", _cvm_exc)
+                    _ds_val_mult = 1.0
             return round(ev_v * _pp_mult * _sc_mult * _ds_val_mult, 4)
 
         def _unified_priority_score(job_d: Mapping[str, Any], fresh_val: tuple[Any, ...]) -> float:
@@ -1591,6 +1624,8 @@ def get_ai_tuned_pool_stats(
             sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
             if _is_region_locked(sett["region"]):
                 continue
+            _toks_st = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
+            _apply_turnover_floor_if_raw_pv(expr, sett, _toks_st)
             chash = _candidate_hash(sett["region"], expr, sett["decay"], sett["neutralization"], sett["truncation"])
             if chash in local_seen:
                 continue
@@ -1656,6 +1691,8 @@ def prune_dispatched_ai_tuned_batches(
             if not _is_gold_safe_expression(expr):
                 continue
             sett = _sanitize_settings(item.get("settings") if isinstance(item.get("settings"), Mapping) else {})
+            _toks_pr = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
+            _apply_turnover_floor_if_raw_pv(expr, sett, _toks_pr)
             valid_hashes.append(
                 _candidate_hash(sett["region"], expr, sett["decay"], sett["neutralization"], sett["truncation"])
             )

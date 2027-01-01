@@ -77,7 +77,7 @@ def test_ai_tuned_triage_index_deficit_regions_updated() -> None:
     assert "DEU" in ati._DEFICIT_REGIONS
     assert "IND" not in ati._DEFICIT_REGIONS
     src = Path("worldquant_brain/ai_tuned_triage_index.py").read_text(encoding="utf-8")
-    assert "p_pass >= 0.08 or ev_score >= 0.12" in src
+    assert "safe_p_pass >= 0.08 or safe_ev >= 0.12" in src
 
 
 def test_corrmodel_v52_smooth_eb_adaptive_mr_and_refresh_buffer(tmp_path: Path) -> None:

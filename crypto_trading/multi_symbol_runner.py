@@ -858,19 +858,23 @@ class MultiSymbolBotManager:
                     _tf_e = str(getattr(_bt, "exec_timeframe", "4h") or "4h")
                     _req_l = max(1000, int(getattr(getattr(_bt, "strategy", None), "min_history_bars", 1000) or 1000))
                     _cached_e = getattr(_bt, "_cached_exec_df", None)
-                    _full_ref_age = _now_1h_m - float(getattr(_bt, "_cached_exec_full_ts", 0.0) or 0.0)
+                    _full_ts_e = float(getattr(_bt, "_cached_exec_full_ts", 0.0) or 0.0)
+                    _full_ref_age = _now_1h_m - _full_ts_e
                     _full_ref_due = _full_ref_age >= (14400.0 if _tf_e in ("4h", "1d") else 3600.0)
+                    _has_warm_e = _cached_e is not None and (
+                        len(_cached_e) >= (_req_l - 50)
+                        or (_full_ts_e > 0.0 and len(_cached_e) >= 100)
+                    )
                     _use_inc = (
                         (not _full_ref_due)
-                        and _cached_e is not None
-                        and len(_cached_e) >= (_req_l - 50)
+                        and _has_warm_e
                         and (_req_l > 1000 or _tf_e in ("4h", "1d"))
                     )
                     _f_lim = (5 if _tf_e in ("4h", "1d") else 100) if _use_inc else _req_l
                     _byp = bool(getattr(getattr(_bt, "strategy", None), "bypass_external_regime_filter", False))
                     _cached_1h = getattr(_bt, "_cached_1h_df", None)
                     _cached_1h_ts = float(getattr(_bt, "_cached_1h_ts", 0.0) or 0.0)
-                    _need_1h = (not _byp) and (_cached_1h is None or len(_cached_1h) < 95 or (_now_1h_m - _cached_1h_ts) >= 300.0)
+                    _need_1h = (not _byp) and (_cached_1h is None or len(_cached_1h) < 95 or (_now_1h_m - _cached_1h_ts) >= 600.0)
                     _h_lim = 5 if (_cached_1h is not None and len(_cached_1h) >= 95) else 100
                     _is_flat_passive = (
                         type(getattr(_bt, "strategy", None)).__name__ == "PassiveNeutralSleeveStrategy"
@@ -878,7 +882,10 @@ class MultiSymbolBotManager:
                         and abs(float(getattr(_bt, "position_qty", 0.0) or 0.0)) == 0.0
                     )
                     _cached_e_ts = float(getattr(_bt, "_cached_exec_ts", 0.0) or 0.0)
-                    _closed_ttl = 120.0 if _tf_e in ("4h", "1d") else 30.0
+                    _tf_bar_sec = 14400 if _tf_e == "4h" else (86400 if _tf_e == "1d" else 0)
+                    _cur_bar_bucket = int(time.time()) // _tf_bar_sec if _tf_bar_sec > 0 else -1
+                    _same_bar_bucket = _tf_bar_sec > 0 and getattr(_bt, "_cached_exec_bar_bucket", None) == _cur_bar_bucket
+                    _closed_ttl = (900.0 if _same_bar_bucket else 0.0) if _tf_bar_sec > 0 else 30.0
                     if _use_inc and (_now_1h_m - _cached_e_ts) < _closed_ttl and _cached_e is not None:
                         _out_d = {(_tf_e, _f_lim): _cached_e.tail(_f_lim)}
                         if (not _byp) and _cached_1h is not None:
@@ -892,6 +899,8 @@ class MultiSymbolBotManager:
                             if _allow_syn_pf or ((not getattr(_re, "is_synthetic", False)) and _se in ("LIVE", "EXCHANGE")):
                                 _out_d[(_tf_e, _f_lim)] = _re.df
                                 _bt._cached_exec_ts = _now_1h_m
+                                if _tf_bar_sec > 0:
+                                    _bt._cached_exec_bar_bucket = _cur_bar_bucket
                             else:
                                 return (_bt, None)
                             if _need_1h:
@@ -912,6 +921,8 @@ class MultiSymbolBotManager:
                         elif hasattr(_ldr, "fetch_ohlcv"):
                             _out_d[(_tf_e, _f_lim)] = _ldr.fetch_ohlcv(limit=_f_lim, timeframe=_tf_e, allow_synthetic=_allow_syn_pf)
                             _bt._cached_exec_ts = _now_1h_m
+                            if _tf_bar_sec > 0:
+                                _bt._cached_exec_bar_bucket = _cur_bar_bucket
                             if _need_1h:
                                 _h_df = _ldr.fetch_ohlcv(limit=_h_lim, timeframe="1h", allow_synthetic=_allow_syn_pf)
                                 if _h_lim == 5 and _cached_1h is not None and _h_df is not None and not getattr(_h_df, "empty", False):

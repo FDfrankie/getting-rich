@@ -141,7 +141,7 @@ def compute_risk_parity_portfolio(
         eff_max_w = float(max_single_weight)
     except (TypeError, ValueError):
         eff_max_w = 0.65
-    if not math.isfinite(eff_max_w) or eff_max_w <= 0.0 or eff_max_w >= 1.0:
+    if not math.isfinite(eff_max_w) or eff_max_w <= 0.0 or eff_max_w > 1.0:
         eff_max_w = 0.65
     for c in cols:
         col_s = df_r[c]

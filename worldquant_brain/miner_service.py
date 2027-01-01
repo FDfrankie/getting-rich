@@ -1020,6 +1020,40 @@ def _can_clear_auth_block(
     return True
 
 
+def _try_auth_standby_hot_wakeup(
+    client: Any,
+    *,
+    require_live_probe: bool = False,
+) -> bool:
+    if client is None or getattr(client, "offline_mode", True) or getattr(client, "_fixed_session", None) is not None:
+        if require_live_probe:
+            return False
+        _reset_msc_auth_fail_ts(client)
+        return True
+    try:
+        if hasattr(client, "_load_persisted_cookies"):
+            client._load_persisted_cookies()
+        _base = str(getattr(client, "BASE_URL", "https://api.worldquantbrain.com") or "https://api.worldquantbrain.com").rstrip("/")
+        _tout = min(float(getattr(client, "timeout", 15.0) or 15.0), 15.0)
+        _sess = getattr(client, "session", None)
+        if _sess is None or not hasattr(_sess, "get"):
+            if require_live_probe:
+                return False
+            _reset_msc_auth_fail_ts(client)
+            return True
+        _pr = _sess.get(f"{_base}/users/self", timeout=_tout)
+        if int(getattr(_pr, "status_code", 0) or 0) == 200:
+            if hasattr(client, "_clear_auth_429_block"):
+                client._clear_auth_429_block()
+            client.authenticated = True
+            _reset_msc_auth_fail_ts(client)
+            return True
+        return False
+    except Exception as _hw_exc:
+        _logger.debug("auth standby hot wakeup probe skipped: %s", _hw_exc)
+        return False
+
+
 def wait_in_auth_standby(
     blocked_until_utc: str | None,
     *,
@@ -1052,13 +1086,20 @@ def wait_in_auth_standby(
     _last_sync_cur: datetime | None = None
     _last_probe_mono = 0.0
     _last_probe_cur: datetime | None = None
+
+    def _check_cookie_wakeup_now(msg: str) -> bool:
+        nonlocal _ck_mtime
+        _woke, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
+        if not _woke:
+            return False
+        if _try_auth_standby_hot_wakeup(client, require_live_probe=False):
+            print(msg, flush=True)
+            _logger.info(msg)
+            return True
+        return False
+
     if _ck_path.exists() and target_dt is not None:
-        _woke_entry, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
-        if _woke_entry:
-            _reset_msc_auth_fail_ts(client)
-            _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected before standby; resuming immediately!"
-            print(_hot_msg, flush=True)
-            _logger.info(_hot_msg)
+        if _check_cookie_wakeup_now("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected before standby; resuming immediately!"):
             return True
 
     def _run_standby_sync_and_probe(cur_dt: datetime) -> bool:
@@ -1087,23 +1128,11 @@ def wait_in_auth_standby(
             if _p_cur_due or _p_mono_due:
                 _last_probe_cur = cur_dt
                 _last_probe_mono = time.monotonic()
-                try:
-                    if hasattr(client, "_load_persisted_cookies"):
-                        client._load_persisted_cookies()
-                    _base = str(getattr(client, "BASE_URL", "https://api.worldquantbrain.com") or "https://api.worldquantbrain.com").rstrip("/")
-                    _tout = min(float(getattr(client, "timeout", 15.0) or 15.0), 15.0)
-                    _pr = client.session.get(f"{_base}/users/self", timeout=_tout)
-                    if int(getattr(_pr, "status_code", 0) or 0) == 200:
-                        if hasattr(client, "_clear_auth_429_block"):
-                            client._clear_auth_429_block()
-                        client.authenticated = True
-                        _reset_msc_auth_fail_ts(client)
-                        _pr_msg = "[AUTH_STANDBY_SESSION_PROBE_OK] Persisted session validated via GET /users/self == 200; resuming immediately!"
-                        print(_pr_msg, flush=True)
-                        _logger.info(_pr_msg)
-                        return True
-                except Exception as _pr_exc:
-                    _logger.debug("standby session probe skipped: %s", _pr_exc)
+                if _try_auth_standby_hot_wakeup(client, require_live_probe=True):
+                    _pr_msg = "[AUTH_STANDBY_SESSION_PROBE_OK] Persisted session validated via GET /users/self == 200; resuming immediately!"
+                    print(_pr_msg, flush=True)
+                    _logger.info(_pr_msg)
+                    return True
         return False
 
     while True:
@@ -1133,23 +1162,13 @@ def wait_in_auth_standby(
         if _run_standby_sync_and_probe(cur):
             return True
         if callable(standby_prescreen_fn):
-            _woke_pre, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
-            if _woke_pre:
-                _reset_msc_auth_fail_ts(client)
-                _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"
-                print(_hot_msg, flush=True)
-                _logger.info(_hot_msg)
+            if _check_cookie_wakeup_now("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"):
                 return True
             try:
                 standby_prescreen_fn()
             except Exception as _ps_exc:
                 _logger.debug("standby_prescreen_fn skipped: %s", _ps_exc)
-            _woke_post, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
-            if _woke_post:
-                _reset_msc_auth_fail_ts(client)
-                _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"
-                print(_hot_msg, flush=True)
-                _logger.info(_hot_msg)
+            if _check_cookie_wakeup_now("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"):
                 return True
         step = min(max(1.0, float(heartbeat_sec)), remaining)
         _sb_msg = (
@@ -1165,21 +1184,11 @@ def wait_in_auth_standby(
                 _chunk = min(2.0, step - _slept)
                 sleep_fn(_chunk)
                 _slept += _chunk
-                _woke, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
-                if _woke:
-                    _reset_msc_auth_fail_ts(client)
-                    _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"
-                    print(_hot_msg, flush=True)
-                    _logger.info(_hot_msg)
+                if _check_cookie_wakeup_now("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"):
                     return True
         else:
             sleep_fn(step)
-            _woke, _ck_mtime = check_cookie_hot_wakeup(_ck_path, _ck_mtime)
-            if _woke:
-                _reset_msc_auth_fail_ts(client)
-                _hot_msg = "[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"
-                print(_hot_msg, flush=True)
-                _logger.info(_hot_msg)
+            if _check_cookie_wakeup_now("[AUTH_STANDBY_HOT_WAKEUP] Fresh brain_session_cookies.json detected; resuming simulation immediately!"):
                 return True
         cycles += 1
 
@@ -2169,7 +2178,10 @@ def run_headless_miner(
         "submit_failed_deleted": 0,
         "refined": 0,
         "failed": 0,
+        "genuine_sim_failed": 0,
         "auth_failed": 0,
+        "auth_failed_items": 0,
+        "parent_failed_batches": 0,
         "rate_limited_failed": 0,
         "quota_free_sims": 0,
         "tail_padded_sims": 0,
@@ -2506,6 +2518,7 @@ def run_headless_miner(
         batch_completed = 0
         batch_failed = 0
         _batch_hit_rl = False
+        _batch_parent_failed = False
         sample_error = ""
         for r in fwer_results:
             if reserve_retest_engine is not None and r.get("job_id"):
@@ -2568,17 +2581,24 @@ def run_headless_miner(
                 if err_s and not sample_error:
                     sample_error = err_s[:140]
                 _st_u = str(r.get("status") or "").strip().upper()
+                _err_u = err_s.upper()
                 if _st_u == "AUTH_STANDBY":
                     stats["auth_standby"] = int(stats.get("auth_standby", 0)) + 1
+                    stats["auth_failed_items"] = int(stats.get("auth_failed_items", 0)) + 1
                     hit_cooldown = True
-                elif _st_u in ("AUTH_FAILED", "AUTH_REQUIRED", "UNAUTHENTICATED") or "BIOMETRICS_PERSONA_REQUIRED" in err_s.upper() or "PERSONA_BIOMETRICS_REQUIRED" in err_s.upper():
+                elif _st_u in ("AUTH_FAILED", "AUTH_REQUIRED", "UNAUTHENTICATED") or "BIOMETRICS_PERSONA_REQUIRED" in _err_u or "PERSONA_BIOMETRICS_REQUIRED" in _err_u:
                     stats["auth_failed"] = int(stats.get("auth_failed", 0)) + 1
+                    stats["auth_failed_items"] = int(stats.get("auth_failed_items", 0)) + 1
                     hit_cooldown = True
                 elif _is_rate_or_auth_cooldown(err_s) or _st_u in ("RATE_LIMITED", "OFFLINE"):
                     stats["rate_limited_failed"] = int(stats.get("rate_limited_failed", 0)) + 1
                     stats["rate_limited_items"] = int(stats.get("rate_limited_items", 0)) + 1
                     _batch_hit_rl = True
                     hit_cooldown = True
+                elif _st_u == "PARENT_FAILED" or "PARENT_FAILED" in _err_u or "MULTI_SIM_PARENT" in _err_u or "MULTI_SIM_TIMEOUT" in _err_u:
+                    _batch_parent_failed = True
+                else:
+                    stats["genuine_sim_failed"] = int(stats.get("genuine_sim_failed", 0)) + 1
                 continue
             stats["completed"] += 1
             batch_completed += 1
@@ -2924,7 +2944,7 @@ def run_headless_miner(
                 if isinstance(_ar, Mapping) and str(_ar.get("stage") or "").upper() in ("AI_TUNED_QUICK", "AI_TUNED_RESCUE")
             )
             stats["ai_tuned_sims_today"] = int(stats.get("ai_tuned_sims_today", 0)) + int(_ai_added)
-            _tot_sess_eff = max(0, int(stats["completed"]) + int(stats["failed"]) - int(stats.get("rate_limited_failed", 0)))
+            _tot_sess_eff = max(0, int(stats["completed"]) + int(stats["failed"]) - int(stats.get("rate_limited_failed", 0)) - int(stats.get("auth_failed_items", 0)))
             _qf_sess = max(0, int(stats.get("quota_free_sims", 0)))
             _base_sess = max(0, _tot_sess_eff - _qf_sess)
             stats["extra_sims_today"] = int(_cum_seed_extra) + _qf_sess
@@ -2936,10 +2956,13 @@ def run_headless_miner(
             stats["projected_24h_total"] = int(round((_tot_sess_eff / _elapsed_h) * 24.0))
         except Exception as _qf_cnt_exc:
             _logger.debug("quota_free_sims counter update skipped: %s", _qf_cnt_exc)
+        if _batch_parent_failed:
+            stats["parent_failed_batches"] = int(stats.get("parent_failed_batches", 0)) + 1
         _batch_msg = (
             f"[BATCH_RESULT] batch_size={len(results)} (ok={batch_completed}, fail={batch_failed}) | totals: mined={stats['mined']} "
-            f"completed={stats['completed']} failed={stats['failed']} qf={int(stats.get('quota_free_sims', 0))} "
-            f"accepted={stats['accepted']} submitted={stats['submitted']}{err_suffix}"
+            f"completed={stats['completed']} failed={stats['failed']} genuine_fail={int(stats.get('genuine_sim_failed', 0))} "
+            f"auth_fail_items={int(stats.get('auth_failed_items', 0))} parent_fail_b={int(stats.get('parent_failed_batches', 0))} "
+            f"qf={int(stats.get('quota_free_sims', 0))} accepted={stats['accepted']} submitted={stats['submitted']}{err_suffix}"
         )
         if _batch_hit_rl:
             stats["rate_limited_batches"] = int(stats.get("rate_limited_batches", 0)) + 1

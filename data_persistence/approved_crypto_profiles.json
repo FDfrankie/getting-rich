@@ -304,7 +304,13 @@
       },
       "causal_exp_inv_vol": {
         "CORE5": {
-          "weights": {"BTCUSDT": 0.1968, "ETHUSDT": 0.1938, "BNBUSDT": 0.2091, "LINKUSDT": 0.1889, "SUIUSDT": 0.2113},
+          "weights": {
+            "BTCUSDT": 0.1968,
+            "ETHUSDT": 0.1938,
+            "BNBUSDT": 0.2091,
+            "LINKUSDT": 0.1889,
+            "SUIUSDT": 0.2113
+          },
           "full_net_pct": 149.708,
           "full_sharpe": 1.645,
           "full_sortino": 2.612,
@@ -324,7 +330,12 @@
           "pbo_180d": 0.5571
         },
         "CORE4": {
-          "weights": {"BTCUSDT": 0.2489, "ETHUSDT": 0.2451, "LINKUSDT": 0.2387, "SUIUSDT": 0.2673},
+          "weights": {
+            "BTCUSDT": 0.2489,
+            "ETHUSDT": 0.2451,
+            "LINKUSDT": 0.2387,
+            "SUIUSDT": 0.2673
+          },
           "full_net_pct": 151.406,
           "full_sharpe": 1.595,
           "full_sortino": 2.512,
@@ -344,7 +355,13 @@
           "pbo_180d": 0.5429
         },
         "CORE5_BNB_HALF": {
-          "weights": {"BTCUSDT": 0.2198, "ETHUSDT": 0.2164, "BNBUSDT": 0.1168, "LINKUSDT": 0.2109, "SUIUSDT": 0.236},
+          "weights": {
+            "BTCUSDT": 0.2198,
+            "ETHUSDT": 0.2164,
+            "BNBUSDT": 0.1168,
+            "LINKUSDT": 0.2109,
+            "SUIUSDT": 0.236
+          },
           "full_net_pct": 150.673,
           "full_sharpe": 1.635,
           "full_sortino": 2.582,
@@ -375,6 +392,53 @@
         "BNBUSDT": 0.7429,
         "LINKUSDT": 0.4571,
         "SUIUSDT": 0.2714
+      }
+    },
+    "p616_12coin_blend_and_chop_mr_ablation": {
+      "updated_at_utc": "2027-01-01T01:02:00Z",
+      "live_order_entry_approved": false,
+      "aligned_bars_4h": 7553,
+      "date_range_utc": "2023-07-22 to 2026-12-31",
+      "fee_stress": "2x (7 bps per side)",
+      "cscv_blocks": 8,
+      "decision": "KEEP_CORE5_TESTNET_SHADOW_BLEND_REVERT_CHOP_MR",
+      "reason": "BLEND_MS15_DONCH_50_50 lowers MaxDD (18.60%->10.34%) and nudges Calmar (2.009->2.069) but trails CORE5 Sharpe (1.580 vs 1.677) with CSCV PBO 0.3143 > 0.25 -> keep SHADOW only. Low-DOF CHOP_RANGE XS-MR sleeve has negative standalone 2x-fee Sharpe (-2.352, DD 56.09%) and degrades CORE5 blend (Sharpe 1.474, PBO 0.4857) -> REVERT.",
+      "results": {
+        "CORE5_VT_TSMOM": {
+          "net_pct": 188.15,
+          "sharpe": 1.677,
+          "max_dd_pct": 18.6,
+          "worst_win_dd_pct": 18.6,
+          "calmar": 2.009,
+          "cscv_pbo": 0.3143,
+          "status": "KEEP_TESTNET_DEFAULT"
+        },
+        "BLEND_MS15_DONCH_50_50": {
+          "net_pct": 90.86,
+          "sharpe": 1.58,
+          "max_dd_pct": 10.34,
+          "worst_win_dd_pct": 10.34,
+          "calmar": 2.069,
+          "cscv_pbo": 0.3143,
+          "status": "KEEP_SHADOW_ONLY"
+        },
+        "CORE5_85_CHOP_MR_15": {
+          "net_pct": 120.12,
+          "sharpe": 1.474,
+          "max_dd_pct": 18.03,
+          "worst_win_dd_pct": 18.03,
+          "calmar": 1.48,
+          "cscv_pbo": 0.4857,
+          "status": "REVERT"
+        },
+        "CHOP_MR_STANDALONE": {
+          "net_pct": -55.73,
+          "sharpe": -2.352,
+          "max_dd_pct": 56.09,
+          "worst_win_dd_pct": 56.09,
+          "calmar": -0.386,
+          "status": "REVERT"
+        }
       }
     }
   },
@@ -860,5 +924,16 @@
     },
     "decision": "PROMOTE_CORE5_RETIRE_XRP_VSF_TO_SHADOW_RETIRED",
     "reason": "Eliminates negative-Sharpe XRP VolSqueezeFunding (-0.10/-0.14/-2.78), cuts 60d blended drawdown from -4.2% to -0.2%, lifts 180d blended Sharpe 1.76->2.25 and Net 11.9%->18.1%"
+  },
+  "shadow_research_p616": {
+    "updated_at_utc": "2027-01-01T01:14:51.498078+00:00",
+    "best_shadow_candidate": "BLEND_CHOP07",
+    "full_sharpe_2x_fee": 0.979,
+    "full_max_dd_pct": -17.81,
+    "base_full_sharpe_2x_fee": 0.513,
+    "base_full_max_dd_pct": -34.53,
+    "cscv_pbo_s8": 0.0143,
+    "cscv_pbo_s10": 0.0,
+    "status": "SHADOW_ONLY_NOT_LIVE"
   }
 }

@@ -75,8 +75,8 @@ def _parse_retry_after(raw: Any, default: float, *, max_seconds: float = 240.0) 
                 delta = (dt - datetime.now(timezone.utc)).total_seconds()
                 if math.isfinite(delta):
                     return max(0.0, min(max_seconds, delta))
-        except Exception:
-            pass
+        except (TypeError, ValueError, OverflowError):
+            return max(0.0, min(max_seconds, default))
     return max(0.0, min(max_seconds, default))
 
 logger = logging.getLogger(__name__)

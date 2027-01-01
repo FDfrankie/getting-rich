@@ -844,8 +844,8 @@ def _toggle_fastexpr_sign(norm_expr: str) -> str:
                     return txt[2:-1].strip()
             if txt.startswith("-"):
                 return txt[1:].strip()
-    except Exception:
-        pass
+    except (SyntaxError, TypeError, ValueError):
+        return f"-({txt})"
     return f"-({txt})" 
 
 
@@ -1857,6 +1857,9 @@ def apply_region_delay_reliability_shrinkage(
     n_w = min(1.0, max(0.0, float(n_val) / 40.0))
     auc_w = 0.0 if auc_v <= 0.50 else min(1.0, (auc_v - 0.50) / 0.08)
     rel_w = round(n_w * auc_w, 4)
+    if auc_v < 0.40 and n_val >= 10:
+        eb_prior = max(0.01, min(0.99, (float(n_val) * base_rate + 20.0 * prior_f) / (float(n_val) + 20.0)))
+        return (eb_prior, 0.0)
     shrunk = (rel_w * rp) + ((1.0 - rel_w) * base_rate)
     return (max(0.0, min(1.0, shrunk)), rel_w)
 
@@ -1951,9 +1954,10 @@ def _calibrate_corr_threshold(
     min_thr: float = 0.15,
     max_thr: float = 0.85,
 ) -> dict[str, float]:
+    fallback_thr = min(0.65, float(max_thr))
     if corr_probs_val is None or len(corr_probs_val) == 0:
         return {
-            "recommended_corr_threshold": round(float(max_thr), 4),
+            "recommended_corr_threshold": round(fallback_thr, 4),
             "val_corr_recall": 0.0,
             "val_pass_fp_rate": 0.0,
         }
@@ -1963,7 +1967,7 @@ def _calibrate_corr_threshold(
     finite_mask = np.isfinite(probs_all)
     if not np.any(finite_mask):
         return {
-            "recommended_corr_threshold": round(float(max_thr), 4),
+            "recommended_corr_threshold": round(fallback_thr, 4),
             "val_corr_recall": 0.0,
             "val_pass_fp_rate": 0.0,
         }
@@ -1981,7 +1985,7 @@ def _calibrate_corr_threshold(
     corr_mask = y_c == 1
     n_pass = int(np.sum(pass_mask))
     n_corr = int(np.sum(corr_mask))
-    chosen = float(max_thr)
+    chosen = fallback_thr
     chosen_fp = float(np.mean(probs[pass_mask] >= chosen)) if n_pass > 0 else 0.0
     chosen_rec = float(np.mean(probs[corr_mask] >= chosen)) if n_corr > 0 else 0.0
     best_rec = -1.0
@@ -2745,7 +2749,7 @@ def train_brain_surrogate_models(
                     "brier": round(float(xgb_raw_brier), 4),
                     "ece": round(float(xgb_raw_ece), 4),
                 }
-                lr_blend_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.02, random_state=42))
+                lr_blend_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
                 lr_blend_clf.fit(Xc_tr, yc_tr, logisticregression__sample_weight=sw_c)
                 blend_obj = {"xgb": xgb_va_clf, "lr": lr_blend_clf, "w_xgb": 0.5}
                 blend_raw_va = _predict_corr_estimator_proba(blend_obj, Xc_va)
@@ -2878,7 +2882,7 @@ def train_brain_surrogate_models(
                 if corr_estimator_kind == "xgb_lgb_lr_blend_raw":
                     _full_xgb = _make_corr_xgb_estimator()
                     _full_lgb = _make_corr_lgb_estimator()
-                    _full_lr_b = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.02, random_state=42))
+                    _full_lr_b = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
                     if _full_xgb is not None and _full_lgb is not None:
                         _full_xgb.fit(_Xc_full, yc_chk, sample_weight=_sw_full)
                         _full_lgb.fit(_Xc_full, yc_chk, sample_weight=_sw_full)
@@ -2890,7 +2894,7 @@ def train_brain_surrogate_models(
                         corr_cal["full_data_refit"] = True
                 elif corr_estimator_kind in ("xgb_lr_smooth_eb", "xgb_lr_blend_raw"):
                     _full_xgb = _make_corr_xgb_estimator()
-                    _full_lr_b = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.02, random_state=42))
+                    _full_lr_b = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
                     if _full_xgb is not None:
                         _full_xgb.fit(_Xc_full, yc_chk, sample_weight=_sw_full)
                         _full_lr_b.fit(_Xc_full, yc_chk, logisticregression__sample_weight=_sw_full)
@@ -2985,7 +2989,7 @@ def train_brain_surrogate_models(
                     break
                 _f_xgb.fit(_fx_tr, yc_chk[:_f_tr_end], sample_weight=_f_sw)
                 if corr_estimator_kind == "xgb_lr_smooth_eb":
-                    _f_lr = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=0.02, random_state=42))
+                    _f_lr = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
                     _f_lr.fit(_fx_tr, yc_chk[:_f_tr_end], logisticregression__sample_weight=_f_sw)
                     _f_raw_va = _predict_corr_estimator_proba({"xgb": _f_xgb, "lr": _f_lr, "w_xgb": 0.5}, _fx_va)
                 else:
@@ -3058,6 +3062,79 @@ def train_brain_surrogate_models(
                     oof_corr_auc = round(float(roc_auc_score(_ops_y, _ops_p)), 4)
                     dummy_prior_shift_oof_auc = round(float(roc_auc_score(_ops_y, _ops_d)), 4)
                 oof_corr_brier, oof_corr_ece = _compute_brier_and_ece(_ops_y, _ops_p)
+                if _fold_auc_den > 0.0:
+                    oof_corr_fold_auc = round(_fold_auc_num / _fold_auc_den, 4)
+                if _fold_ece_den > 0.0:
+                    oof_corr_fold_ece = round(_fold_ece_num / _fold_ece_den, 4)
+        elif corr_estimator_kind in ("xgb_raw", "xgb_lr_blend_raw", "xgb_lgb_lr_blend_raw"):
+            _oof_raw_parts: list[np.ndarray] = []
+            _oof_raw_y: list[np.ndarray] = []
+            oof_fold_metrics = []
+            _fold_auc_num = 0.0
+            _fold_auc_den = 0.0
+            _fold_ece_num = 0.0
+            _fold_ece_den = 0.0
+            for _f_idx, (_f0, _f1) in enumerate(_oof_folds):
+                _i0 = int(c_tr_end * _f0)
+                _i1 = int(c_tr_end * _f1)
+                _f_tr_end = max(30, _i0 - purge_gap)
+                if (_i1 - _i0) < 15 or len(np.unique(yc_chk[:_f_tr_end])) < 2:
+                    continue
+                _fx_tr, _fx_va, _ = _build_corr_split_matrices(_f_tr_end, _i0, _i1)
+                _f_sw = _compute_corr_sample_weights(
+                    reg_chk[:_f_tr_end],
+                    chk_core_sigs[:_f_tr_end],
+                    sw_hl=sw_hl,
+                    reg_alpha=corr_reg_alpha,
+                    core_pow=corr_core_pow,
+                )
+                _f_xgb = _make_corr_xgb_estimator()
+                if _f_xgb is None:
+                    break
+                _f_xgb.fit(_fx_tr, yc_chk[:_f_tr_end], sample_weight=_f_sw)
+                if corr_estimator_kind == "xgb_raw":
+                    _f_p_va = np.asarray(_f_xgb.predict_proba(_fx_va)[:, 1], dtype=np.float64)
+                elif corr_estimator_kind == "xgb_lr_blend_raw":
+                    _f_lr = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
+                    _f_lr.fit(_fx_tr, yc_chk[:_f_tr_end], logisticregression__sample_weight=_f_sw)
+                    _f_p_va = _predict_corr_estimator_proba({"xgb": _f_xgb, "lr": _f_lr, "w_xgb": 0.5}, _fx_va)
+                else:
+                    _f_lgb = _make_corr_lgb_estimator()
+                    _f_lr = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=corr_lr_c, random_state=42))
+                    _f_lr.fit(_fx_tr, yc_chk[:_f_tr_end], logisticregression__sample_weight=_f_sw)
+                    if _f_lgb is not None:
+                        _f_lgb.fit(_fx_tr, yc_chk[:_f_tr_end], sample_weight=_f_sw)
+                        _f_p_va = _predict_corr_estimator_proba({"xgb": _f_xgb, "lgb": _f_lgb, "lr": _f_lr, "w_xgb": 0.35, "w_lgb": 0.35}, _fx_va)
+                    else:
+                        _f_p_va = _predict_corr_estimator_proba({"xgb": _f_xgb, "lr": _f_lr, "w_xgb": 0.5}, _fx_va)
+                _f_y_va = yc_chk[_i0:_i1]
+                _f_brier, _f_ece = _compute_brier_and_ece(_f_y_va, _f_p_va)
+                _f_auc = None
+                if len(np.unique(_f_y_va)) >= 2:
+                    _f_auc = round(float(roc_auc_score(_f_y_va, _f_p_va)), 4)
+                    _fold_auc_num += _f_auc * float(len(_f_y_va))
+                    _fold_auc_den += float(len(_f_y_va))
+                _fold_ece_num += float(_f_ece) * float(len(_f_y_va))
+                _fold_ece_den += float(len(_f_y_va))
+                oof_fold_metrics.append({
+                    "fold": _f_idx,
+                    "train_end": int(_f_tr_end),
+                    "val_start": int(_i0),
+                    "val_end": int(_i1),
+                    "n_val": int(len(_f_y_va)),
+                    "pos_rate": round(float(np.mean(_f_y_va)), 4),
+                    "auc": _f_auc,
+                    "brier": round(float(_f_brier), 4),
+                    "ece": round(float(_f_ece), 4),
+                })
+                _oof_raw_parts.append(_f_p_va)
+                _oof_raw_y.append(_f_y_va)
+            if _oof_raw_parts:
+                _or_p = np.concatenate(_oof_raw_parts)
+                _or_y = np.concatenate(_oof_raw_y)
+                if len(np.unique(_or_y)) >= 2:
+                    oof_corr_auc = round(float(roc_auc_score(_or_y, _or_p)), 4)
+                oof_corr_brier, oof_corr_ece = _compute_brier_and_ece(_or_y, _or_p)
                 if _fold_auc_den > 0.0:
                     oof_corr_fold_auc = round(_fold_auc_num / _fold_auc_den, 4)
                 if _fold_ece_den > 0.0:

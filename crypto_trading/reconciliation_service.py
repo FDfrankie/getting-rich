@@ -316,9 +316,6 @@ class ReconciliationService:
         for ro in (remote_orders or []):
             if not isinstance(ro, dict):
                 continue
-            r_status_ev = str(ro.get("status") or "").strip().lower()
-            if r_status_ev in terminal_remote_statuses:
-                continue
             cid = str(ro.get("clientOrderId") or ro.get("client_order_id") or "")
             if is_exchange_risk_event_order(cid):
                 sym_ev = _normalize_recon_symbol(str(ro.get("symbol") or ""))
@@ -522,9 +519,6 @@ def reconcile_sqlite_ledger(
                 rk = m["reconcile_key"]
                 if m["recommended_action"] != "MARK_PARTIALLY_FILLED":
                     continue
-                if rk in existing_keys:
-                    already_applied_count += 1
-                    continue
                 eoid = m["exchange_order_id"]
                 conn.execute(
                     "UPDATE orders SET status = 'PARTIALLY_FILLED' WHERE exchange_order_id = ? AND UPPER(COALESCE(status, '')) IN ('FILLED', 'CLOSED') AND amount + 1e-6 < ?",
@@ -534,10 +528,14 @@ def reconcile_sqlite_ledger(
                     "UPDATE idempotent_orders SET state = 'PARTIALLY_FILLED', updated_at = ? WHERE exchange_order_id = ? AND UPPER(COALESCE(state, '')) IN ('FILLED', 'CLOSED')",
                     (now_utc, eoid),
                 )
+                if rk in existing_keys:
+                    already_applied_count += 1
+                    continue
                 conn.execute(
                     "INSERT INTO ledger_reconciliation_log (reconcile_key, action, exchange_order_id, details_json, applied_at_utc) VALUES (?, ?, ?, ?, ?)",
                     (rk, "MARK_PARTIALLY_FILLED", eoid, json.dumps(m, ensure_ascii=False), now_utc),
                 )
+                existing_keys.add(rk)
                 applied_actions.append({"reconcile_key": rk, "action": "MARK_PARTIALLY_FILLED", "exchange_order_id": eoid})
 
             if abs(funding_delta) >= 0.0001 and inc:
