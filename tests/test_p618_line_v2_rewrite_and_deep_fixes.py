@@ -69,7 +69,13 @@ def test_p618_line_v2_transport_hmac_crlf_429_and_persona_ok(tmp_path: Path) -> 
     client = LineTransportClient(state_store=store)
     res_crlf = client.send_push("hello", channel_access_token="tok\nInjected", user_id="U1")
     assert res_crlf["reason"] == "INVALID_LINE_CREDENTIALS"
-    res_429 = client.send_push("Test notice", channel_access_token="tok", user_id="U1", no_token_reply_only=False)
+    res_429 = client.send_push(
+        "Test notice",
+        channel_access_token="tok",
+        user_id="U1",
+        no_token_reply_only=False,
+        purpose="biometrics_4h_reminder",
+    )
     assert res_429["status_code"] == 429
     assert res_429["reason"] == "LINE_MONTHLY_QUOTA_EXHAUSTED_CACHED"
 

@@ -33,6 +33,7 @@ MTF_OUTPUT_COLUMNS: tuple[str, ...] = (
     "htf_ready",
 )
 
+_P691_MTF_NAN_BOOL_AND_PRICE_GUARD = True
 _RULE_RE = re.compile(r"^\s*(\d*)\s*([a-zA-Z]+)\s*$")
 _UNIT_MAP: dict[str, str] = {
     "m": "min",
@@ -192,13 +193,18 @@ def build_htf_table(
         {"Open": open_, "High": high, "Low": low, "Close": close, "Volume": vol},
         index=pd.DatetimeIndex(ts),
     )
-    raw = raw[raw.index.notna() & np.isfinite(raw["Close"].to_numpy(dtype=np.float64))]
+    c_arr = raw["Close"].to_numpy(dtype=np.float64)
+    raw = raw[raw.index.notna() & np.isfinite(c_arr) & (c_arr > 0.0)]
     if raw.empty:
         return None
     raw = raw.sort_index(kind="mergesort")
-    raw["High"] = raw["High"].where(np.isfinite(raw["High"]), raw["Close"])
-    raw["Low"] = raw["Low"].where(np.isfinite(raw["Low"]), raw["Close"])
-    raw["Open"] = raw["Open"].where(np.isfinite(raw["Open"]), raw["Close"])
+    raw["High"] = raw["High"].where(np.isfinite(raw["High"]) & (raw["High"] > 0.0), raw["Close"])
+    raw["Low"] = raw["Low"].where(np.isfinite(raw["Low"]) & (raw["Low"] > 0.0), raw["Close"])
+    raw["Open"] = raw["Open"].where(np.isfinite(raw["Open"]) & (raw["Open"] > 0.0), raw["Close"])
+    hi_arr = raw["High"].to_numpy(dtype=np.float64)
+    lo_arr = raw["Low"].to_numpy(dtype=np.float64)
+    raw["High"] = np.maximum(hi_arr, lo_arr)
+    raw["Low"] = np.minimum(hi_arr, lo_arr)
 
     htf = raw.resample(rule, closed="left", label="left").agg(
         {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
@@ -379,6 +385,20 @@ def _mtf_float(x: Any, default: float) -> float:
         return float(default)
 
 
+def _mtf_bool(x: Any) -> bool:
+    if x is None:
+        return False
+    if isinstance(x, (bool, np.bool_)):
+        return bool(x)
+    if isinstance(x, str):
+        return x.strip().lower() in ("true", "1", "yes", "on")
+    try:
+        v = float(x)
+        return bool(v) if math.isfinite(v) else False
+    except (TypeError, ValueError):
+        return False
+
+
 def compute_mtf_alignment_multiplier(
     direction: int,
     close: float,
@@ -405,14 +425,16 @@ def compute_mtf_alignment_multiplier(
         d = int(np.sign(float(direction)))
     except (TypeError, ValueError):
         return 1.0
-    if d == 0 or not _finite(close) or not _finite(htf_atr) or float(htf_atr) <= 0.0:
+    if d == 0 or not _finite(close) or float(close) <= 0.0 or not _finite(htf_atr) or float(htf_atr) <= 0.0:
         return 1.0
     c = float(close)
     atr = float(htf_atr)
     mult = 1.0
 
+    bear_div = _mtf_bool(htf_bear_div)
+    bull_div = _mtf_bool(htf_bull_div)
     tdir = int(np.sign(float(htf_trend_dir))) if _finite(htf_trend_dir) else 0
-    has_rev_conf = (d > 0 and bool(htf_bull_div)) or (d < 0 and bool(htf_bear_div))
+    has_rev_conf = (d > 0 and bull_div) or (d < 0 and bear_div)
     if d * tdir < 0:
         mult *= (0.80 if has_rev_conf else counter_trend_mult)
     elif d * tdir > 0:
@@ -429,9 +451,9 @@ def compute_mtf_alignment_multiplier(
             mult *= wall_mult
 
     rsi = float(htf_rsi) if _finite(htf_rsi) else 50.0
-    if d > 0 and (rsi > overheat_rsi or bool(htf_bear_div)):
+    if d > 0 and (rsi > overheat_rsi or bear_div):
         mult *= exhaustion_mult
-    elif d < 0 and (rsi < oversold_rsi or bool(htf_bull_div)):
+    elif d < 0 and (rsi < oversold_rsi or bull_div):
         mult *= exhaustion_mult
     return float(mult)
 
@@ -445,7 +467,7 @@ def mtf_multiplier_at(features: pd.DataFrame | dict[str, np.ndarray], idx: int, 
         except Exception:
             return default
 
-    if not bool(_get("htf_ready", False)):
+    if not _mtf_bool(_get("htf_ready", False)):
         return 1.0
     raw_tdir = _get("htf_trend_dir", 0)
     tdir = int(float(raw_tdir)) if _finite(raw_tdir) else 0
@@ -457,6 +479,6 @@ def mtf_multiplier_at(features: pd.DataFrame | dict[str, np.ndarray], idx: int, 
         htf_sr_low=_mtf_float(_get("htf_sr_low", np.nan), np.nan),
         htf_atr=_mtf_float(_get("htf_atr", np.nan), np.nan),
         htf_rsi=_mtf_float(_get("htf_rsi", 50.0), 50.0),
-        htf_bear_div=bool(_get("htf_bear_div", False)),
-        htf_bull_div=bool(_get("htf_bull_div", False)),
+        htf_bear_div=_mtf_bool(_get("htf_bear_div", False)),
+        htf_bull_div=_mtf_bool(_get("htf_bull_div", False)),
     )

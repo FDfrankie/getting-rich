@@ -29,9 +29,18 @@ _logger = logging.getLogger(__name__)
 LINE_PUSH_ENDPOINT = "https://api.line.me/v2/bot/message/push"
 LINE_REPLY_ENDPOINT = "https://api.line.me/v2/bot/message/reply"
 LINE_RICH_MENU_ENDPOINT = "https://api.line.me/v2/bot/richmenu"
+ALLOWED_MONTHLY_QUOTA_PUSH_PURPOSES = frozenset({"biometrics_4h_reminder"})
 _LEADING_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?\s*")
 
 _P618_LINE_V2_TRANSPORT = True
+_P619_LINE_PUSH_ONLY_BIOMETRICS_GUARD = True
+
+
+def is_push_only_biometrics_reminder() -> bool:
+    raw = os.getenv("LINE_PUSH_ONLY_BIOMETRICS_REMINDER")
+    if raw is None or not str(raw).strip():
+        return True
+    return str(raw).strip().lower() not in ("0", "false", "no", "off")
 
 
 def has_control_chars(value: Any) -> bool:
@@ -203,6 +212,7 @@ class LineTransportClient:
         timeout: float = 10.0,
         no_token_reply_only: bool | None = None,
         quota_cap: int | None = None,
+        purpose: str = "general",
     ) -> dict[str, Any]:
         raw_token = channel_access_token if channel_access_token is not None else os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
         token = raw_token.strip() if isinstance(raw_token, str) else ""
@@ -225,6 +235,15 @@ class LineTransportClient:
         if reply_only:
             record_pending_notice(self.store.state_dir, clean_text, category="no_token_reply")
             return {"ok": False, "skipped": True, "reason": "NO_TOKEN_REPLY_ONLY"}
+        norm_purpose = str(purpose or "general").strip().lower() or "general"
+        if is_push_only_biometrics_reminder() and norm_purpose not in ALLOWED_MONTHLY_QUOTA_PUSH_PURPOSES:
+            record_pending_notice(self.store.state_dir, clean_text, category=norm_purpose)
+            return {
+                "ok": False,
+                "skipped": True,
+                "reason": "PUSH_BLOCKED_NON_BIOMETRICS_QUOTA_GUARD",
+                "purpose": norm_purpose,
+            }
         if self.store.is_push_quota_exhausted_cached():
             record_pending_notice(self.store.state_dir, clean_text, category="push_http_429_cached")
             return {

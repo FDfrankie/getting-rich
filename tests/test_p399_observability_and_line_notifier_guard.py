@@ -137,6 +137,7 @@ class TestP399ObservabilityAndLineNotifierGuard(unittest.TestCase):
                 channel_access_token="tok_abc",
                 user_id="U123456",
                 timeout=True,
+                purpose="biometrics_4h_reminder",
             )
         self.assertTrue(res_ok["ok"])
         self.assertEqual(captured["timeout"], 10.0)

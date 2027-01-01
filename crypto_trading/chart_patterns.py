@@ -15,8 +15,21 @@ bar j = k + R):
 from __future__ import annotations
 
 import math
+from typing import Any
 import numpy as np
 import pandas as pd
+
+
+def _safe_int(value: Any, default: int, *, minimum: int = 1) -> int:
+    if value is None or isinstance(value, bool):
+        return max(minimum, default)
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return max(minimum, default)
+    if not math.isfinite(num):
+        return max(minimum, default)
+    return max(minimum, int(num))
 
 
 def compute_wilder_atr(
@@ -32,7 +45,8 @@ def compute_wilder_atr(
     prev = c.shift(1)
     tr = pd.concat([(h - l).abs(), (h - prev).abs(), (l - prev).abs()], axis=1).max(axis=1)
     tr = tr.replace([np.inf, -np.inf], np.nan)
-    a = tr.ewm(alpha=1.0 / float(max(2, span)), adjust=False, min_periods=max(2, span)).mean()
+    eff_span = _safe_int(span, 14, minimum=2)
+    a = tr.ewm(alpha=1.0 / float(eff_span), adjust=False, min_periods=eff_span).mean()
     causal_warmup = tr.expanding(min_periods=1).mean()
     return a.fillna(causal_warmup).replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy(dtype=np.float64)
 
@@ -42,9 +56,10 @@ def compute_wilder_rsi(close: np.ndarray, span: int = 14) -> np.ndarray:
     delta = c.diff().replace([np.inf, -np.inf], np.nan)
     gain = delta.clip(lower=0.0)
     loss = (-delta).clip(lower=0.0)
-    alpha = 1.0 / float(max(2, span))
-    avg_g = gain.ewm(alpha=alpha, adjust=False, min_periods=span).mean()
-    avg_l = loss.ewm(alpha=alpha, adjust=False, min_periods=span).mean()
+    eff_span = _safe_int(span, 14, minimum=2)
+    alpha = 1.0 / float(eff_span)
+    avg_g = gain.ewm(alpha=alpha, adjust=False, min_periods=eff_span).mean()
+    avg_l = loss.ewm(alpha=alpha, adjust=False, min_periods=eff_span).mean()
     rs = avg_g / avg_l.replace(0.0, np.nan)
     rsi = 100.0 - 100.0 / (1.0 + rs)
     rsi = rsi.where(~((avg_l == 0.0) & (avg_g > 0.0)), 100.0)
@@ -60,9 +75,9 @@ def extract_causal_pivots(
     right: int = 2,
 ) -> tuple[list[tuple[int, int, float]], list[tuple[int, int, float]]]:
     """Return confirmed causal pivot highs and lows as ``(confirm_idx, pivot_idx, price)``."""
-    n = len(high)
-    l_w = max(1, int(left))
-    r_w = max(1, int(right))
+    n = min(len(high), len(low))
+    l_w = _safe_int(left, 4, minimum=1)
+    r_w = _safe_int(right, 2, minimum=1)
     piv_highs: list[tuple[int, int, float]] = []
     piv_lows: list[tuple[int, int, float]] = []
     for j in range(l_w + r_w, n):
@@ -244,6 +259,13 @@ def compute_trader_chart_features(
     close = pd.to_numeric(df["Close"], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=np.float64)
     high = pd.to_numeric(df["High"], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=np.float64) if "High" in df.columns else close.copy()
     low = pd.to_numeric(df["Low"], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=np.float64) if "Low" in df.columns else close.copy()
+    _valid_hl = np.isfinite(high) & np.isfinite(low)
+    high, low = (
+        np.where(_valid_hl, np.maximum(high, low), high),
+        np.where(_valid_hl, np.minimum(high, low), low),
+    )
+    div_lb = _safe_int(div_lookback, 18, minimum=1)
+    retest_mem = _safe_int(retest_memory_bars, 10, minimum=1)
     open_ = pd.to_numeric(df["Open"], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=np.float64) if "Open" in df.columns else close.copy()
     vol = pd.to_numeric(df["Volume"], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(lower=0.0).to_numpy(dtype=np.float64) if "Volume" in df.columns else np.ones(n, dtype=np.float64)
 
@@ -283,7 +305,17 @@ def compute_trader_chart_features(
         h = float(high[j])
         l = float(low[j])
         o = float(open_[j])
-        if not (np.isfinite(c) and np.isfinite(c_prev) and np.isfinite(h) and np.isfinite(l) and np.isfinite(o) and c > 0.0):
+        if not (
+            np.isfinite(c)
+            and np.isfinite(c_prev)
+            and np.isfinite(h)
+            and np.isfinite(l)
+            and np.isfinite(o)
+            and c > 0.0
+            and h > 0.0
+            and l > 0.0
+            and o > 0.0
+        ):
             continue
         atr_val = float(atr[j]) if np.isfinite(atr[j]) else 0.0
         a = max(atr_val, c * 0.001, 1e-9)
@@ -323,7 +355,7 @@ def compute_trader_chart_features(
         if np.isfinite(upper_gate) and c_prev <= upper_gate and c > upper_gate + 0.12 * a and v_rel >= 1.05:
             broken_res_lvl = upper_gate
             broken_res_bar = j
-        elif np.isfinite(broken_res_lvl) and 1 <= (j - broken_res_bar) <= retest_memory_bars:
+        elif np.isfinite(broken_res_lvl) and 1 <= (j - broken_res_bar) <= retest_mem:
             if l <= broken_res_lvl + 0.30 * a and c > broken_res_lvl - 0.10 * a and c >= o:
                 cols["sr_flip_long"][j] = True
 
@@ -331,7 +363,7 @@ def compute_trader_chart_features(
         if np.isfinite(lower_gate) and c_prev >= lower_gate and c < lower_gate - 0.12 * a and v_rel >= 1.05:
             broken_sup_lvl = lower_gate
             broken_sup_bar = j
-        elif np.isfinite(broken_sup_lvl) and 1 <= (j - broken_sup_bar) <= retest_memory_bars:
+        elif np.isfinite(broken_sup_lvl) and 1 <= (j - broken_sup_bar) <= retest_mem:
             if h >= broken_sup_lvl - 0.30 * a and c < broken_sup_lvl + 0.10 * a and c <= o:
                 cols["sr_flip_short"][j] = True
 
@@ -347,12 +379,12 @@ def compute_trader_chart_features(
         if len(active_lows) >= 2:
             _, k1, l1 = active_lows[-2]
             c2_j, k2, l2 = active_lows[-1]
-            if (j - c2_j) <= div_lookback and l2 < l1:
+            if (j - c2_j) <= div_lb and l2 < l1:
                 if rsi[k2] > rsi[k1] + 1.5:
                     cols["rsi_bull_div"][j] = True
                 if cvd[k2] > cvd[k1]:
                     cols["cvd_bull_div"][j] = True
-            if (j - c2_j) <= div_lookback and (k2 - k1) >= 4 and abs(l2 - l1) <= 0.45 * a:
+            if (j - c2_j) <= div_lb and (k2 - k1) >= 4 and abs(l2 - l1) <= 0.45 * a:
                 mid_highs = [ph[2] for ph in active_highs if k1 < ph[1] < k2]
                 if mid_highs:
                     neckline = max(mid_highs)
@@ -365,12 +397,12 @@ def compute_trader_chart_features(
         if len(active_highs) >= 2:
             _, k1, h1 = active_highs[-2]
             c2_j, k2, h2 = active_highs[-1]
-            if (j - c2_j) <= div_lookback and h2 > h1:
+            if (j - c2_j) <= div_lb and h2 > h1:
                 if rsi[k2] < rsi[k1] - 1.5:
                     cols["rsi_bear_div"][j] = True
                 if cvd[k2] < cvd[k1]:
                     cols["cvd_bear_div"][j] = True
-            if (j - c2_j) <= div_lookback and (k2 - k1) >= 4 and abs(h2 - h1) <= 0.45 * a:
+            if (j - c2_j) <= div_lb and (k2 - k1) >= 4 and abs(h2 - h1) <= 0.45 * a:
                 mid_lows = [pl[2] for pl in active_lows if k1 < pl[1] < k2]
                 if mid_lows:
                     neckline = min(mid_lows)

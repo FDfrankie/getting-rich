@@ -183,7 +183,12 @@ class OrderRecord:
     exchange_order_id: str | None = None
     history: list[str] = field(default_factory=list)
 
-    def transition(self, target: OrderState, note: str = "") -> None:
+    def transition(self, target: OrderState | str, note: str = "") -> None:
+        if isinstance(target, str) and not isinstance(target, OrderState):
+            try:
+                target = OrderState(target.strip().upper())
+            except ValueError as exc:
+                raise ValueError(f"Illegal order transition {self.state.value} -> {target!r} ({note})") from exc
         if target not in _ALLOWED_TRANSITIONS[self.state]:
             raise ValueError(f"Illegal order transition {self.state.value} -> {target.value} ({note})")
         self.history.append(f"{self.state.value}->{target.value}:{note}")
@@ -296,12 +301,11 @@ class CentralRateLimitBudget:
             except (TypeError, ValueError, OverflowError):
                 parsed_weight = None
         parsed_status = 0
-        if not isinstance(status_code, bool):
+        if not isinstance(status_code, bool) and status_code is not None:
             try:
-                if isinstance(status_code, float) and not math.isfinite(status_code):
-                    parsed_status = 0
-                else:
-                    parsed_status = int(status_code)
+                st_f = float(status_code)
+                if math.isfinite(st_f):
+                    parsed_status = int(st_f)
             except (TypeError, ValueError, OverflowError):
                 parsed_status = 0
         with self._lock:
@@ -384,6 +388,7 @@ def recommend_execution_mode(
 
 _P430_COST_BARRIER_FEE_CAP_AND_REGIME_SCALE = True
 _P634_EXECUTION_COST_FILTER_HARDENING = True
+_P693_COST_FILTER_REGIME_AND_FSM_HARDENING = True
 
 
 def evaluate_usdt_cost_barrier(
@@ -414,7 +419,25 @@ def evaluate_usdt_cost_barrier(
     eff_spread = 0.00005 if (spread_cost is None and is_both_maker) else (0.00015 if spread_cost is None else spread_cost)
     eff_slip = 0.00005 if (slippage is None and is_both_maker) else (0.00030 if slippage is None else slippage)
     raw_regime_mult = _safe_finite_float(regime_edge_multiplier)
-    eff_regime_mult = raw_regime_mult if (raw_regime_mult is not None and raw_regime_mult > 1.0) else 1.0
+    if raw_regime_mult is None or raw_regime_mult <= 0.0:
+        est = CostEstimate(
+            gross_edge=_safe_finite_float(expected_return) or 0.0,
+            explicit_fee=rt_fee,
+            spread_cost=_safe_finite_float(eff_spread) or 0.0,
+            slippage=_safe_finite_float(eff_slip) or 0.0,
+            market_impact=0.0,
+            funding=_safe_finite_float(funding) or 0.0,
+            borrow=0.0,
+            uncertainty_buffer=_safe_finite_float(uncertainty_buffer) or 0.0,
+        )
+        return TradeGateDecision(
+            trade_allowed=False,
+            cost_estimate=est,
+            minimum_edge_multiple=_safe_finite_float(minimum_edge_multiple) or 0.0,
+            required_net_edge=float("inf"),
+            reason="NO_TRADE_INVALID_REGIME_MULTIPLIER",
+        )
+    eff_regime_mult = raw_regime_mult if raw_regime_mult > 1.0 else 1.0
     parsed_min_mult = _safe_finite_float(minimum_edge_multiple)
     eff_edge_multiple = (parsed_min_mult * eff_regime_mult) if parsed_min_mult is not None else float("nan")
     dec = evaluate_cost_barrier(

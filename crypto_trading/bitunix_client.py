@@ -28,6 +28,19 @@ def _format_bitunix_symbol(symbol: str) -> str:
     return s.replace("/", "").replace("-", "").replace("_", "")
 
 
+_P694_BITUNIX_CLIENT_FINITE_AND_TIMEOUT_GUARD = True
+
+
+def _safe_finite_float_or_none(raw_val: Any) -> float | None:
+    if raw_val is None or raw_val == "" or isinstance(raw_val, bool):
+        return None
+    try:
+        fv = float(raw_val)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return fv if math.isfinite(fv) else None
+
+
 def _normalize_bitunix_hold_side(raw_side: Any) -> str | None:
     """Normalize Bitunix holdSide ('1'/'LONG'/'BUY' -> 'LONG', '2'/'SHORT'/'SELL' -> 'SHORT')."""
     tok = str(raw_side or "").strip().upper()
@@ -116,22 +129,25 @@ class BitunixClient:
             url = f"{self.base_url}/api/v1/futures/market/ticker?symbol={clean_symbol}"
             resp = requests.get(url, timeout=3)
             resp.raise_for_status()
-            data = resp.json().get("data", {})
-            last = float(data["lastPrice"])
-            if not math.isfinite(last) or last <= 0.0:
+            payload = resp.json()
+            if not isinstance(payload, dict) or (payload.get("code") not in (None, 0)):
+                return offline(f"Bitunix ticker API error code={payload.get('code') if isinstance(payload, dict) else 'INVALID'}")
+            data = payload.get("data")
+            if not isinstance(data, dict):
+                return offline("Bitunix ticker payload missing data object")
+            last = _safe_finite_float_or_none(data.get("lastPrice"))
+            if last is None or last <= 0.0:
                 return offline(f"Bitunix ticker non-positive or non-finite lastPrice: {data.get('lastPrice')}")
-            bid_raw = data.get("bidPrice")
-            ask_raw = data.get("askPrice")
             return {
                 "exchange": "bitunix",
                 "symbol": symbol,
                 "price": last,
                 "last": last,
-                "bid": float(bid_raw) if bid_raw not in (None, "") else None,
-                "ask": float(ask_raw) if ask_raw not in (None, "") else None,
-                "high24h": float(data["highPrice"]) if data.get("highPrice") not in (None, "") else None,
-                "low24h": float(data["lowPrice"]) if data.get("lowPrice") not in (None, "") else None,
-                "volume24h": float(data["volume"]) if data.get("volume") not in (None, "") else None,
+                "bid": _safe_finite_float_or_none(data.get("bidPrice")),
+                "ask": _safe_finite_float_or_none(data.get("askPrice")),
+                "high24h": _safe_finite_float_or_none(data.get("highPrice")),
+                "low24h": _safe_finite_float_or_none(data.get("lowPrice")),
+                "volume24h": _safe_finite_float_or_none(data.get("volume")),
                 "timestamp": int(time.time() * 1000),
                 "status": "LIVE",
                 "success": True,
@@ -203,8 +219,16 @@ class BitunixClient:
                 raw_free = d.get("availableMargin")
                 if raw_free is None:
                     raw_free = d.get("available", 0.0)
-                equity = float(raw_equity or 0.0)
-                free = float(raw_free or 0.0)
+                equity = _safe_finite_float_or_none(raw_equity)
+                free = _safe_finite_float_or_none(raw_free)
+                if equity is None or free is None:
+                    return {
+                        "mode": "BITUNIX_ERROR",
+                        "exchange": "bitunix",
+                        "error": "BITUNIX_NON_FINITE_BALANCE",
+                        "total_equity": None,
+                        "free_balance": None,
+                    }
                 return {
                     "mode": "BITUNIX_LIVE_CONNECTED",
                     "exchange": "bitunix",
@@ -251,22 +275,27 @@ class BitunixClient:
         for p in raw_positions:
             if not isinstance(p, dict):
                 continue
-            contracts = float(p.get("total", p.get("qty", 0.0)) or 0.0)
-            if contracts > 0:
+            contracts = _safe_finite_float_or_none(p.get("total", p.get("qty")))
+            if contracts is not None and contracts > 0.0:
                 norm_side = _normalize_bitunix_hold_side(
                     p.get("holdSide") or p.get("positionSide") or p.get("side")
                 )
                 if norm_side is None:
                     continue
+                entry_px = _safe_finite_float_or_none(p.get("openPrice")) or 0.0
+                liq_px = _safe_finite_float_or_none(p.get("liqPrice", p.get("liquidationPrice"))) or 0.0
+                upnl_f = _safe_finite_float_or_none(p.get("unrealizedPnl")) or 0.0
+                lev_f = _safe_finite_float_or_none(p.get("leverage"))
+                lev_i = max(1, int(lev_f)) if (lev_f is not None and lev_f >= 1.0) else 1
                 results.append(
                     {
                         "symbol": p.get("symbol"),
                         "side": norm_side,
                         "contracts": contracts,
-                        "entry_price": float(p.get("openPrice", 0.0) or 0.0),
-                        "liquidation_price": float(p.get("liqPrice", p.get("liquidationPrice", 0.0)) or 0.0),
-                        "unrealized_pnl": float(p.get("unrealizedPnl", 0.0) or 0.0),
-                        "leverage": int(float(p.get("leverage", 1) or 1)),
+                        "entry_price": entry_px,
+                        "liquidation_price": liq_px,
+                        "unrealized_pnl": upnl_f,
+                        "leverage": lev_i,
                         "exchange": "bitunix",
                     }
                 )
@@ -455,8 +484,10 @@ class BitunixClient:
 
             resp = requests.post(url, headers=headers, data=body_str, timeout=5)
             if resp.status_code >= 500:
-                return {"success": False, "status": "AMBIGUOUS_TIMEOUT", "http_status": resp.status_code, "client_order_id": client_order_id}
+                return {"success": False, "status": "AMBIGUOUS_TIMEOUT", "ambiguous_timeout": True, "http_status": resp.status_code, "client_order_id": client_order_id}
             res_data = resp.json()
+            if not isinstance(res_data, dict):
+                return {"success": False, "mode": "BITUNIX_LIVE_ERROR", "error": "INVALID_JSON_PAYLOAD", "message": "Bitunix 回傳非 JSON 物件"}
             if resp.status_code == 200 and res_data.get("code") == 0:
                 return {
                     "success": True,
@@ -575,7 +606,10 @@ class BitunixClient:
         return data if isinstance(data, dict) else {}
 
     def set_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
-        lev = max(1, min(20, int(leverage)))
+        lev_f = _safe_finite_float_or_none(leverage)
+        if lev_f is None or lev_f < 1.0:
+            return {"success": False, "error": "INVALID_LEVERAGE", "message": f"Invalid leverage: {leverage}"}
+        lev = max(1, min(20, int(lev_f)))
         norm_sym = _format_bitunix_symbol(symbol)
         if not self.is_live:
             return {"success": True, "symbol": norm_sym, "leverage": lev, "simulated": True}

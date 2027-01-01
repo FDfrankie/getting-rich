@@ -120,6 +120,7 @@ CORR_CONGESTION_CODES: frozenset[str] = frozenset({
 _p374_marker = "P374_PRESCREEN_CORR_CONGESTION_BREAKER"
 _P432_PRESCREEN_LADDER_AND_ZERO_WINDOW_GUARD = True
 _P635_THROUGHPUT_AND_PRESCREEN_HARDENING = True
+_P691_PRESCREEN_PAREN_WINDOW_AND_FEEDBACK_GUARD = True
 
 
 def _safe_p635_float(val: Any, default: float, minimum: float) -> float:
@@ -214,7 +215,12 @@ class FeedbackCircuitBreaker:
             self._last_mtime = mtime
             counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
             corr_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
-            items = data.get("recent_failures") or data.get("failures") or data.get("items") or []
+            if isinstance(data, list):
+                items = data
+            elif isinstance(data, Mapping):
+                items = data.get("recent_failures") or data.get("failures") or data.get("items") or []
+            else:
+                items = []
             if isinstance(items, list):
                 for rec in items:
                     if not isinstance(rec, Mapping):
@@ -340,8 +346,67 @@ class PreFlightAlphaScreener:
     """Fast static pre-screener to eliminate malformed, nested, or bloated expressions pre-sim."""
 
     @staticmethod
+    def _strip_quoted(expr: str) -> str:
+        return re.sub(r'"[^"]*"|\'[^\']*\'', " ", expr)
+
+    @staticmethod
+    def _parens_balanced(expr: str) -> bool:
+        depth = 0
+        quote: str | None = None
+        for ch in expr:
+            if quote is not None:
+                if ch == quote:
+                    quote = None
+                continue
+            if ch in ('"', "'"):
+                quote = ch
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0:
+                    return False
+        return depth == 0 and quote is None
+
+    @staticmethod
+    def _has_nonpositive_ts_window(low_stripped: str) -> bool:
+        for m in re.finditer(r"\bts_[a-z0-9_]+\s*\(", low_stripped):
+            depth = 1
+            idx = m.end()
+            args: list[str] = []
+            cur: list[str] = []
+            while idx < len(low_stripped) and depth > 0:
+                ch = low_stripped[idx]
+                if ch == "(":
+                    depth += 1
+                    cur.append(ch)
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        args.append("".join(cur).strip())
+                        break
+                    cur.append(ch)
+                elif ch == "," and depth == 1:
+                    args.append("".join(cur).strip())
+                    cur = []
+                else:
+                    cur.append(ch)
+                idx += 1
+            for arg in args[1:]:
+                if "=" in arg:
+                    continue
+                if re.fullmatch(r"-?\d+(?:\.\d+)?", arg):
+                    try:
+                        if float(arg) <= 0.0:
+                            return True
+                    except ValueError:
+                        pass
+        return False
+
+    @staticmethod
     def count_operators_and_fields(expr: str) -> tuple[int, int]:
-        s = str(expr or "").strip()
+        s = PreFlightAlphaScreener._strip_quoted(str(expr or "").strip())
         if not s:
             return 0, 0
         ops = _OP_CALL_RE.findall(s)
@@ -360,15 +425,16 @@ class PreFlightAlphaScreener:
         if not s:
             return False, "EMPTY_EXPR", {"ops": 0, "fields": 0, "power_pool_ready": False}
         low = s.lower()
-        if re.search(r"\bnan\b", low):
+        low_unquoted = cls._strip_quoted(low)
+        if re.search(r"\bnan\b", low_unquoted):
             return False, "LITERAL_NAN_FORBIDDEN", {"ops": 0, "fields": 0, "power_pool_ready": False}
-        if re.search(r"\binf\b", low):
+        if re.search(r"\binf\b", low_unquoted):
             return False, "LITERAL_INF_FORBIDDEN", {"ops": 0, "fields": 0, "power_pool_ready": False}
-        if low.count("ts_target_tvr_decay(") > 1:
+        if low_unquoted.count("ts_target_tvr_decay(") > 1:
             return False, "NESTED_TS_TARGET_TVR_DECAY", {"ops": 0, "fields": 0, "power_pool_ready": False}
-        if s.count("(") != s.count(")"):
+        if not cls._parens_balanced(s):
             return False, "UNBALANCED_PARENS", {"ops": 0, "fields": 0, "power_pool_ready": False}
-        if re.search(r"\bts_[a-z0-9_]+\s*\([^()]+,\s*0(?:\.0+)?\s*\)", low):
+        if cls._has_nonpositive_ts_window(low_unquoted):
             return False, "ZERO_LOOKBACK_WINDOW", {"ops": 0, "fields": 0, "power_pool_ready": False}
 
         n_ops, n_fields = cls.count_operators_and_fields(s)

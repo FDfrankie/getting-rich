@@ -30,6 +30,7 @@ _TEXT_RECIPE_RE = re.compile(
     r"([A-Za-z]\|[A-Za-z0-9_=.,+-]+)"
 )
 _SUPPORTED_FAMILIES = ("F", "A", "P", "S", "D", "V", "G", "K", "Q", "M", "R", "B", "T", "L", "E")
+_P690_LABS_TRANSPILER_BOM_AND_FINITE_GUARD = True
 
 
 def extract_recipes_from_text(text: str) -> list[dict[str, Any]]:
@@ -37,11 +38,14 @@ def extract_recipes_from_text(text: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for match in _TEXT_RECIPE_RE.finditer(str(text or "")):
         sh_s, fit_s, tvr_s, rec_s = match.groups()
+        sh_f, fit_f, tvr_f = float(sh_s), float(fit_s), float(tvr_s)
+        if not (math.isfinite(sh_f) and math.isfinite(fit_f) and math.isfinite(tvr_f)):
+            continue
         rows.append({
             "recipe": rec_s.strip(),
-            "sharpe": float(sh_s),
-            "fitness": float(fit_s),
-            "turnover": float(tvr_s),
+            "sharpe": sh_f,
+            "fitness": fit_f,
+            "turnover": tvr_f,
         })
     return rows
 
@@ -117,7 +121,9 @@ def parse_recipe_kv(recipe: str) -> tuple[str, dict[str, float]]:
         raise ValueError(f"unsupported_family:{fam}")
     params: dict[str, float] = {}
     for k, v in _KV_RE.findall(body):
-        params[k.lower()] = float(v)
+        fv = float(v)
+        if math.isfinite(fv):
+            params[k.lower()] = fv
     if not params:
         raise ValueError(f"empty_recipe_params:{raw}")
     return fam, params
@@ -318,7 +324,7 @@ def _load_registry(root: Path) -> dict[str, Any]:
     p = _registry_path(root)
     if p.exists():
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
                 if not isinstance(data.get("recipes"), dict):
                     data["recipes"] = {}
@@ -348,7 +354,7 @@ def _load_registry(root: Path) -> dict[str, Any]:
 def _save_registry(root: Path, reg: dict[str, Any]) -> None:
     p = _registry_path(root)
     p.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(p, reg, indent=2)
+    atomic_write_json(p, reg, indent=2, allow_nan=False)
 
 
 def ingest_labs_payload(
@@ -400,10 +406,16 @@ def ingest_labs_payload(
             recipe_str = str(item.get("recipe") or "").strip()
             if not recipe_str:
                 continue
+            raw_sh = item.get("sharpe", 0.0)
+            raw_fit = item.get("fitness", 0.0)
+            raw_tvr = item.get("turnover", 1.0)
+            if isinstance(raw_sh, bool) or isinstance(raw_fit, bool) or isinstance(raw_tvr, bool):
+                errors.append(f"bad_metrics:{recipe_str}")
+                continue
             try:
-                sh = float(item.get("sharpe", 0.0))
-                fit = float(item.get("fitness", 0.0))
-                tvr = float(item.get("turnover", 1.0))
+                sh = float(raw_sh)
+                fit = float(raw_fit)
+                tvr = float(raw_tvr)
             except (TypeError, ValueError):
                 errors.append(f"bad_metrics:{recipe_str}")
                 continue
@@ -459,7 +471,7 @@ def ingest_labs_payload(
                 "source": "BRAIN_LABS_AUTO_BRIDGE_P271",
                 "candidates": accepted,
             }
-            atomic_write_json(out_dir / out_file_name, batch_doc, indent=2)
+            atomic_write_json(out_dir / out_file_name, batch_doc, indent=2, allow_nan=False)
             reg["batches"].append({
                 "file": out_file_name,
                 "count": len(accepted),
@@ -490,8 +502,11 @@ def get_labs_bridge_status(root: Path | str = ".") -> dict[str, Any]:
         batches = reg.get("batches", [])
 
         def _safe_fit(row: dict[str, Any]) -> float:
+            raw_v = row.get("fitness", 0.0)
+            if isinstance(raw_v, bool):
+                return float("-inf")
             try:
-                val = float(row.get("fitness", 0.0))
+                val = float(raw_v)
                 return val if math.isfinite(val) else float("-inf")
             except (TypeError, ValueError):
                 return float("-inf")

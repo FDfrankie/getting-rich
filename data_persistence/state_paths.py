@@ -139,20 +139,23 @@ def resolve_sqlite_path(
 
     legacy = Path(str(legacy_path).strip()) if isinstance(legacy_path, str) else Path(legacy_path)
     _P323_AUTH_STATE_HARDENED = True
+    raw_default = Path(str(default_filename or "").strip()).name if str(default_filename or "").strip() else ""
+    safe_default_name = raw_default if raw_default not in ("", ".", "..") else legacy.name
     state_dir_env = _clean_env_path(os.getenv("QUANT_LOCAL_STATE_DIR", ""))
     local_dir_str = str(local_state_dir).strip() if local_state_dir is not None else ""
     if local_dir_str:
         target_dir = Path(local_dir_str)
     elif state_dir_env:
         target_dir = Path(state_dir_env)
-    elif os.name == "nt" and is_cloud_synced_path(legacy):
+    elif os.name == "nt" and (
+        is_cloud_synced_path(legacy)
+        or (not os.getenv("PYTEST_CURRENT_TEST") and (Path(r"C:\quant_envs\state") / safe_default_name).is_file())
+    ):
         target_dir = Path(r"C:\quant_envs\state")
     else:
         return str(legacy)
 
     target_dir.mkdir(parents=True, exist_ok=True)
-    raw_default = Path(str(default_filename or "").strip()).name if str(default_filename or "").strip() else ""
-    safe_default_name = raw_default if raw_default not in ("", ".", "..") else legacy.name
     target = target_dir / safe_default_name
     if not target.exists() and legacy.exists():
         try:
@@ -162,6 +165,31 @@ def resolve_sqlite_path(
                 raise RuntimeError(f"Fail-Closed: refused SQLite fallback onto cloud-synced path {legacy}: {exc}") from exc
             return str(legacy)
     return str(target)
+
+
+def resolve_canonical_system_state_db(
+    legacy_path: str | Path | None = None,
+    *,
+    local_state_dir: str | Path | None = None,
+) -> Path:
+    fallback = Path(legacy_path) if legacy_path is not None else (Path(__file__).resolve().parent / "system_state.db")
+    resolved = Path(
+        resolve_sqlite_path(
+            "STATE_DB_PATH",
+            "system_state.db",
+            fallback,
+            local_state_dir=local_state_dir,
+        )
+    )
+    if os.name == "nt" and not os.getenv("PYTEST_CURRENT_TEST"):
+        local_dir = Path(str(local_state_dir).strip()) if local_state_dir is not None and str(local_state_dir).strip() else resolve_local_state_dir()
+        canonical_local = local_dir / "system_state.db"
+        try:
+            if canonical_local.is_file() and resolved.resolve() == fallback.resolve() and canonical_local.resolve() != resolved.resolve():
+                return canonical_local
+        except OSError:
+            pass
+    return resolved
 
 
 def backup_sqlite_to_drive(local_db_path: str | Path, backup_dir: str | Path, filename: str | None = None) -> str | None:

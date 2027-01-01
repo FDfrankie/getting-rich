@@ -19,6 +19,33 @@ def finite_number(value: Any) -> float | None:
     return result if math.isfinite(result) else None
 
 
+def _parse_bool_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return math.isfinite(num) and num != 0.0
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in {"1", "true", "yes", "on", "y", "t"}:
+            return True
+        if token in {"", "0", "false", "no", "off", "n", "f", "none", "null"}:
+            return False
+        return False
+    return bool(value)
+
+
+def _has_nonempty_text(value: Any) -> bool:
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        token = value.strip()
+        return bool(token) and token.lower() not in {"none", "null", "false", "0"}
+    return True
+
+
 def clip(value: Any, lower: float = 0.0, upper: float = 1.0) -> float:
     lo = finite_number(lower)
     hi = finite_number(upper)
@@ -95,6 +122,8 @@ def correlation_penalty(maximum_correlation: float | None) -> float:
 
 
 def normalize_margin_bps(candidate: Mapping[str, Any]) -> float | None:
+    if not isinstance(candidate, Mapping):
+        return None
     margin_bps = finite_number(candidate.get("margin_bps"))
     if margin_bps is not None:
         return margin_bps
@@ -116,9 +145,12 @@ def evaluate_candidate(candidate: Mapping[str, Any]) -> UtilityResult:
         candidate = {}
     reasons: list[str] = []
 
-    expression_hash = candidate.get("expression_hash")
-    duplicate_expression = bool(candidate.get("duplicate_expression"))
-    already_submitted = bool(candidate.get("already_submitted") or candidate.get("submitted_at"))
+    raw_hash = candidate.get("expression_hash")
+    expression_hash = raw_hash.strip() if isinstance(raw_hash, str) else raw_hash
+    duplicate_expression = _parse_bool_flag(candidate.get("duplicate_expression"))
+    already_submitted = _parse_bool_flag(candidate.get("already_submitted")) or _has_nonempty_text(
+        candidate.get("submitted_at")
+    )
 
     duplicate_penalty = 0.0
     if duplicate_expression:
@@ -140,14 +172,18 @@ def evaluate_candidate(candidate: Mapping[str, Any]) -> UtilityResult:
     corr_candidates = [
         finite_number(candidate.get("maximum_correlation")),
         finite_number(candidate.get("self_correlation")),
+        finite_number(candidate.get("self_corr")),
         finite_number(candidate.get("production_correlation")),
         finite_number(candidate.get("prod_correlation")),
+        finite_number(candidate.get("prod_corr")),
     ]
     finite_corrs = [abs(c) for c in corr_candidates if c is not None]
     max_corr = max(finite_corrs) if finite_corrs else None
     prod_corr_val = finite_number(candidate.get("production_correlation"))
     if prod_corr_val is None:
         prod_corr_val = finite_number(candidate.get("prod_correlation"))
+    if prod_corr_val is None:
+        prod_corr_val = finite_number(candidate.get("prod_corr"))
 
     if max_corr is None:
         novelty_score = 0.30
@@ -212,7 +248,7 @@ def evaluate_candidate(candidate: Mapping[str, Any]) -> UtilityResult:
 
     near_duplicate_penalty = clip(finite_number(candidate.get("near_duplicate_score")) or 0.0) * 25.0
 
-    subperiod_only_penalty = 15.0 if bool(candidate.get("one_subperiod_only")) else 0.0
+    subperiod_only_penalty = 15.0 if _parse_bool_flag(candidate.get("one_subperiod_only")) else 0.0
     if subperiod_only_penalty > 0:
         reasons.append("ONE_SUBPERIOD_ONLY")
 

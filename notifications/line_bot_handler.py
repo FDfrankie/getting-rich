@@ -43,6 +43,7 @@ from notifications.line_notifier import (
     _write_json_atomic,
     get_line_push_health_banner,
     is_no_token_reply_only,
+    is_push_only_biometrics_reminder,
     pop_pending_line_notices,
     record_pending_line_notice,
     resolve_local_state_dir,
@@ -2643,11 +2644,11 @@ def handle_line_text_command(
         if chal.get("status") == "PERSONA_REQUIRED":
             purl = str(chal["persona_url"])
             no_push_hint = ""
-            if is_no_token_reply_only() or get_line_push_health_banner(sdir):
-                no_push_hint = "\n\n💡 目前使用免推播額度回覆（no-token reply），完成驗證後請點「查結果」或傳「ok」，系統會立刻回覆成功／失敗！"
+            if is_no_token_reply_only() or is_push_only_biometrics_reminder() or get_line_push_health_banner(sdir):
+                no_push_hint = "\n\n💡 目前僅 4 小時提醒使用推播額度，背景驗證結果採免額度回覆，完成驗證後請點「查結果」或傳「ok」，系統會立刻免費回覆結果！"
             msg = (
                 f"🔐 請於 3 分鐘內完成 Persona 驗證：\n{purl}\n\n"
-                f"系統將於背景自動輪詢換取新 Session，完成後會回報結果並重啟 Quant_BrainMiner。{no_push_hint}"
+                f"系統將於背景自動輪詢換取新 Session，完成後會存檔並重啟 Quant_BrainMiner。{no_push_hint}"
             )
             if reply_token:
                 _replier_with_notices(reply_token, [msg], include_pending=False)

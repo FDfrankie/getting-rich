@@ -18,6 +18,7 @@ import warnings
 from enum import Enum
 
 _P664_SETTINGS_HARDENING = True
+_P690_SETTINGS_ENV_AND_RISK_CAP_GUARD = True
 
 
 def _has_control_chars(val: str) -> bool:
@@ -82,8 +83,8 @@ class Settings:
         )
         self.max_leverage = self._parse_finite_float("MAX_LEVERAGE", self._env.get("MAX_LEVERAGE", "0"))
 
-        self.brain_simulation_enabled = self._env_str("BRAIN_SIMULATION_ENABLED", "false").strip().lower() == "true"
-        self.brain_auto_submit_enabled = self._env_str("BRAIN_AUTO_SUBMIT_ENABLED", "false").strip().lower() == "true"
+        self.brain_simulation_enabled = self._env_str("BRAIN_SIMULATION_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
+        self.brain_auto_submit_enabled = self._env_str("BRAIN_AUTO_SUBMIT_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
 
         self._validate()
 
@@ -140,9 +141,9 @@ class Settings:
             if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) < 0.0:
                 raise ValueError(f"Settings.{attr_name} must be a non-negative finite number, got {val!r}")
 
-        raw_main_key = self._env.get("BINANCE_API_KEY", "")
-        raw_test_key = self._env.get("BINANCE_TESTNET_API_KEY", "")
-        raw_test_secret = self._env.get("BINANCE_TESTNET_API_SECRET", "")
+        raw_main_key = self._env_str("BINANCE_API_KEY", "").strip()
+        raw_test_key = self._env_str("BINANCE_TESTNET_API_KEY", "").strip()
+        raw_test_secret = self._env_str("BINANCE_TESTNET_API_SECRET", "").strip()
         testnet_flags = [
             k
             for k in ("TESTNET", "USE_TESTNET", "BINANCE_TESTNET", "BITUNIX_TESTNET")
@@ -178,6 +179,8 @@ class Settings:
                 raise ValueError("BITUNIX_LIVE requires MAX_ORDER_NOTIONAL_USDT > 0")
             if self.max_total_exposure_usdt <= 0:
                 raise ValueError("BITUNIX_LIVE requires MAX_TOTAL_EXPOSURE_USDT > 0")
+            if self.max_order_notional_usdt > self.max_total_exposure_usdt:
+                raise ValueError("BITUNIX_LIVE requires MAX_ORDER_NOTIONAL_USDT <= MAX_TOTAL_EXPOSURE_USDT")
             if self.max_daily_loss_usdt <= 0:
                 raise ValueError("BITUNIX_LIVE requires MAX_DAILY_LOSS_USDT > 0")
             if self.max_leverage <= 0:
@@ -185,6 +188,8 @@ class Settings:
         elif self.trading_mode == TradingMode.BINANCE_TESTNET:
             if str(self._env.get("BINANCE_MAINNET", "")).strip().lower() in ("true", "1", "yes", "on"):
                 raise ValueError("BINANCE_TESTNET cannot be combined with BINANCE_MAINNET=true")
+            if _has_control_chars(self.binance_api_key) or _has_control_chars(self.binance_api_secret):
+                raise ValueError("BINANCE_TESTNET credentials must not contain control characters")
             if raw_main_key and not raw_test_key:
                 warnings.warn(
                     "BINANCE_TESTNET is falling back to BINANCE_API_KEY because BINANCE_TESTNET_API_KEY is unset; verify key is not a mainnet key.",

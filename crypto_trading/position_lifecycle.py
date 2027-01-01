@@ -122,15 +122,15 @@ class PositionLifecycleMixin:
         _strat_tp_mult = _finite_pos(getattr(self.strategy, "tp_atr_mult", 0.0))
         _strat_trail_mult = _finite_pos(getattr(self.strategy, "trail_atr_mult", 0.0))
         if side == "LONG":
-            raw_sl = (price - _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_long"])
+            raw_sl = (price - _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else _safe_finite_nonneg(pos_risk.get("stop_loss_long") if isinstance(pos_risk, dict) else 0.0, 0.0)
             if _has_explicit_tp_attr and _strat_tp_mult <= 0.0:
                 target_tp = 0.0
             else:
-                target_tp = (price + _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else float(pos_risk["take_profit_long"])
-            if raw_sl <= 0.0 or raw_sl >= price:
+                target_tp = (price + _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else _safe_finite_nonneg(pos_risk.get("take_profit_long") if isinstance(pos_risk, dict) else 0.0, 0.0)
+            if not math.isfinite(raw_sl) or raw_sl <= 0.0 or raw_sl >= price:
                 raw_sl = price - max_dist
             capped_sl = max(raw_sl, price - max_dist)
-            if target_tp <= price and not (_has_explicit_tp_attr and _strat_tp_mult <= 0.0):
+            if (not math.isfinite(target_tp) or target_tp <= price) and not (_has_explicit_tp_attr and _strat_tp_mult <= 0.0):
                 target_tp = price + (2.0 * max_dist)
             if self.active_stop_loss <= 0.0:
                 self._peak_favorable_px = price
@@ -160,20 +160,20 @@ class PositionLifecycleMixin:
             if bool(getattr(self, "pyramid_managed_stop", False)) and _pyr_lvl > 0:
                 _cur_sl = float(getattr(self, "active_stop_loss", 0.0) or 0.0)
                 if not math.isfinite(_cur_sl) or _cur_sl <= 0.0:
-                    raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_short"])
+                    raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else _safe_finite_nonneg(pos_risk.get("stop_loss_short") if isinstance(pos_risk, dict) else 0.0, 0.0)
                     if not math.isfinite(raw_sl) or raw_sl <= 0.0 or raw_sl <= price:
                         raw_sl = price + max_dist
                     self.active_stop_loss = min(raw_sl, price + max_dist)
                 return
-            raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else float(pos_risk["stop_loss_short"])
+            raw_sl = (price + _strat_sl_mult * atr) if (_strat_sl_mult > 0 and atr > 0) else _safe_finite_nonneg(pos_risk.get("stop_loss_short") if isinstance(pos_risk, dict) else 0.0, 0.0)
             if _has_explicit_tp_attr and _strat_tp_mult <= 0.0:
                 target_tp = 0.0
             else:
-                target_tp = (price - _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else float(pos_risk["take_profit_short"])
-            if raw_sl <= 0.0 or raw_sl <= price:
+                target_tp = (price - _strat_tp_mult * atr) if (_strat_tp_mult > 0 and atr > 0) else _safe_finite_nonneg(pos_risk.get("take_profit_short") if isinstance(pos_risk, dict) else 0.0, 0.0)
+            if not math.isfinite(raw_sl) or raw_sl <= 0.0 or raw_sl <= price:
                 raw_sl = price + max_dist
             capped_sl = min(raw_sl, price + max_dist)
-            if (target_tp <= 0.0 or target_tp >= price) and not (_has_explicit_tp_attr and _strat_tp_mult <= 0.0):
+            if (not math.isfinite(target_tp) or target_tp <= 0.0 or target_tp >= price) and not (_has_explicit_tp_attr and _strat_tp_mult <= 0.0):
                 target_tp = max(price * 0.01, price - (2.0 * max_dist))
             if self.active_stop_loss <= 0.0:
                 self._peak_favorable_px = price
@@ -225,6 +225,8 @@ class PositionLifecycleMixin:
             safe_low = _bl if (math.isfinite(_bl) and _bl > 0.0) else current_price
         except (TypeError, ValueError):
             safe_low = current_price
+        if safe_high < safe_low:
+            safe_high, safe_low = safe_low, safe_high
         safe_open: float | None = None
         if bar_open is not None:
             try:
@@ -349,8 +351,8 @@ class PositionLifecycleMixin:
             and atr > 0.0
             and self.entry_price > 0.0
         ):
-            _occ_max_hold = int(getattr(self.strategy, "max_hold_bars", 0) or 0)
-            _occ_bars = int(getattr(self, "_bars_held", 0) or 0)
+            _occ_max_hold = int(_safe_finite_nonneg(getattr(self.strategy, "max_hold_bars", 0), 0.0))
+            _occ_bars = int(_safe_finite_nonneg(getattr(self, "_bars_held", 0), 0.0))
             _occ_cut = max(12, int(_occ_max_hold * 0.55)) if _occ_max_hold > 0 else 24
             _adverse_dist = (self.entry_price - current_price) if is_long else (current_price - self.entry_price)
             _hit_mid_underwater = _occ_bars >= _occ_cut and _adverse_dist >= 1.5 * atr
@@ -419,6 +421,8 @@ class PositionLifecycleMixin:
             except (TypeError, ValueError):
                 return float("nan")
 
+        self.active_stop_loss = _safe_finite_nonneg(getattr(self, "active_stop_loss", 0.0), 0.0)
+        self.active_take_profit = _safe_finite_nonneg(getattr(self, "active_take_profit", 0.0), 0.0)
         norm_side = str(side or "").strip().upper()
         if norm_side == "LONG":
             sup_cands = [x for x in (_num("sr_support"), _num("tl_up_support"), _num("psych_round_support")) if math.isfinite(x)]

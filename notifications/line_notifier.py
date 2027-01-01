@@ -39,7 +39,9 @@ from notifications.line_v2.state_store import (
     write_json_atomic as _v2_write_json_atomic,
 )
 from notifications.line_v2.transport import (
+    ALLOWED_MONTHLY_QUOTA_PUSH_PURPOSES,
     LineTransportClient as _V2LineTransportClient,
+    is_push_only_biometrics_reminder,
     pop_pending_notices as _v2_pop_pending_notices,
     record_pending_notice as _v2_record_pending_notice,
 )
@@ -178,6 +180,7 @@ def send_line_push_message(
     channel_access_token: str | None = None,
     user_id: str | None = None,
     timeout: float = 10.0,
+    purpose: str = "general",
 ) -> dict[str, Any]:
     """Send a text push message via LINE Messaging API v2. Safe no-op if credentials are unset."""
     raw_token = (
@@ -201,6 +204,15 @@ def send_line_push_message(
     if is_no_token_reply_only():
         record_pending_line_notice(None, clean_text, category="no_token_reply")
         return {"ok": False, "skipped": True, "reason": "NO_TOKEN_REPLY_ONLY"}
+    norm_purpose = str(purpose or "general").strip().lower() or "general"
+    if is_push_only_biometrics_reminder() and norm_purpose not in ALLOWED_MONTHLY_QUOTA_PUSH_PURPOSES:
+        record_pending_line_notice(None, clean_text, category=norm_purpose)
+        return {
+            "ok": False,
+            "skipped": True,
+            "reason": "PUSH_BLOCKED_NON_BIOMETRICS_QUOTA_GUARD",
+            "purpose": norm_purpose,
+        }
 
     _sdir = resolve_local_state_dir()
     _health = _load_json_safe(_sdir / "line_push_health.json")
@@ -555,7 +567,10 @@ def check_and_remind_brain_biometrics(
         }
 
     try:
-        res = sender(msg)
+        if sender is send_line_push_message:
+            res = sender(msg, purpose="biometrics_4h_reminder")
+        else:
+            res = sender(msg)
     except Exception as _send_exc:
         res = {"ok": False, "error": f"{type(_send_exc).__name__}: {_send_exc}"}
     if not isinstance(res, dict):

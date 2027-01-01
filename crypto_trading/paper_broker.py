@@ -64,18 +64,19 @@ class MarketDataService:
                 return MarketTick(symbol, None, "UNAVAILABLE", "MOCK_REJECTED", None, recv_now, "UNAVAILABLE")
             raw = self.public_adapter.fetch_ticker(symbol)
             last_val = raw.get("last") if isinstance(raw, dict) else None
-            if last_val is None:
+            if last_val is None or isinstance(last_val, bool):
                 return MarketTick(symbol, None, "UNAVAILABLE", "BINANCE", None, recv_now, "UNAVAILABLE")
             last_f = float(last_val)
             if not math.isfinite(last_f) or last_f <= 0.0:
                 return MarketTick(symbol, None, "UNAVAILABLE", "BINANCE", None, recv_now, "UNAVAILABLE")
             ts_ms = raw.get("timestamp")
-            if ts_ms is not None:
-                ev_time = datetime.fromtimestamp(float(ts_ms) / 1000.0, tz=timezone.utc)
-                ts_src = "EXCHANGE_EVENT"
-            else:
-                ev_time = recv_now
-                ts_src = "RECEIVE_TIME"
+            ev_time = recv_now
+            ts_src = "RECEIVE_TIME"
+            if ts_ms is not None and not isinstance(ts_ms, bool):
+                ts_f = float(ts_ms)
+                if math.isfinite(ts_f) and ts_f > 0.0:
+                    ev_time = datetime.fromtimestamp(ts_f / 1000.0, tz=timezone.utc)
+                    ts_src = "EXCHANGE_EVENT"
             return MarketTick(
                 symbol=symbol,
                 price=Decimal(str(last_val)),
@@ -184,8 +185,12 @@ class PaperBrokerMixin:
                 dt_utc = bar_ts.to_pydatetime()
             elif isinstance(bar_ts, datetime):
                 dt_utc = bar_ts
+            elif isinstance(bar_ts, bool):
+                return 0.0
             elif isinstance(bar_ts, (int, float)):
                 ts_num = float(bar_ts)
+                if not math.isfinite(ts_num) or ts_num <= 0.0:
+                    return 0.0
                 if ts_num > 1e12:
                     ts_num /= 1000.0
                 dt_utc = datetime.fromtimestamp(ts_num, tz=timezone.utc)
@@ -279,18 +284,27 @@ class PaperBrokerMixin:
         if order_side not in ("BUY", "SELL"):
             return False
 
-        is_closing = (
-            reduce_only
-            or (self.position_side == "LONG" and order_side == "SELL")
+        def _safe_nonneg_fee(v: Any) -> float:
+            if v is None or isinstance(v, bool):
+                return 0.0
+            try:
+                f = float(v)
+                return f if (math.isfinite(f) and f >= 0.0) else 0.0
+            except (TypeError, ValueError, OverflowError):
+                return 0.0
+
+        side_reduces_pos = (
+            (self.position_side == "LONG" and order_side == "SELL")
             or (self.position_side == "SHORT" and order_side == "BUY")
         )
 
-        if is_closing and self.position > 0:
+        if side_reduces_pos and self.position > 0:
             close_amount = min(self.position, amount)
             cost = close_amount * current_price
             fee = self._compute_order_fee(cost, order_type=_ot, post_only=prefer_maker)
             close_ratio = close_amount / max(self.position, close_amount)
-            closed_entry_fee = float(getattr(self, "entry_fee_usdt", 0.0)) * close_ratio
+            _cur_entry_fee = _safe_nonneg_fee(getattr(self, "entry_fee_usdt", 0.0))
+            closed_entry_fee = _cur_entry_fee * close_ratio
             if self.entry_price > 0.0:
                 gross_pnl = (
                     (current_price - self.entry_price) * close_amount
@@ -347,7 +361,7 @@ class PaperBrokerMixin:
                 )
 
             self.position = max(0.0, self.position - close_amount)
-            self.entry_fee_usdt = max(0.0, float(getattr(self, "entry_fee_usdt", 0.0)) - closed_entry_fee)
+            self.entry_fee_usdt = max(0.0, _cur_entry_fee - closed_entry_fee)
             if self.position <= 1e-12:
                 self._reset_flat_state()
             self.sync.update_position_record(
@@ -358,7 +372,7 @@ class PaperBrokerMixin:
             )
             return True
         elif reduce_only:
-            self.log(f"⚠️ [模擬減倉略過] {self.symbol} 目前無持倉可減倉 (reduce_only=True)")
+            self.log(f"⚠️ [模擬減倉略過] {self.symbol} 無對應反向持倉可減倉 (side={order_side}, pos_side={self.position_side}, reduce_only=True)")
             return False
         else:
             cost = amount * current_price
@@ -368,7 +382,7 @@ class PaperBrokerMixin:
             if self.position > 0 and self.position_side == new_side and self.entry_price > 0:
                 new_total = self.position + amount
                 self.entry_price = (self.position * self.entry_price + amount * current_price) / new_total
-                self.entry_fee_usdt = float(getattr(self, "entry_fee_usdt", 0.0)) + fee
+                self.entry_fee_usdt = _safe_nonneg_fee(getattr(self, "entry_fee_usdt", 0.0)) + fee
                 self.position = new_total
             else:
                 self.position += amount

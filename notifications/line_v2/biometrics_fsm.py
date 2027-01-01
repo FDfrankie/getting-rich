@@ -304,7 +304,10 @@ def run_biometrics_fsm_check(
     if dry_run or sender is None:
         return {"sent": False, "dry_run": True, "would_send": True, "trigger_reason": trans.trigger_reason, "fsm_state": trans.next_state.value, "message": msg}
     try:
-        res = sender(msg)
+        if getattr(sender, "__name__", "") in ("send_line_push_message", "send_push"):
+            res = sender(msg, purpose="biometrics_4h_reminder")
+        else:
+            res = sender(msg)
     except Exception as exc:
         res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     if not isinstance(res, dict):

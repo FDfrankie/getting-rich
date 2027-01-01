@@ -191,6 +191,7 @@ def _deliver_reply_first(
             record_pending_line_notice(None, out_msg, category="remote_ops")
         except Exception as _srm_exc:
             _logger.debug("Suppressed %s at line_remote_ops.py:%d: %s", type(_srm_exc).__name__, 183, _srm_exc)
+        return "pending_notice"
     return "push"
 
 
