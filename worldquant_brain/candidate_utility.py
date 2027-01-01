@@ -9,21 +9,27 @@ from typing import Any, Mapping
 UTILITY_MODEL_VERSION = "utility-v1.0"
 
 
-def clip(value: float, lower: float = 0.0, upper: float = 1.0) -> float:
-    num = float(value)
-    if not math.isfinite(num):
-        return lower
-    return max(lower, min(upper, num))
-
-
 def finite_number(value: Any) -> float | None:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     try:
         result = float(value)
     except (TypeError, ValueError):
         return None
     return result if math.isfinite(result) else None
+
+
+def clip(value: Any, lower: float = 0.0, upper: float = 1.0) -> float:
+    lo = finite_number(lower)
+    hi = finite_number(upper)
+    lo_f = lo if lo is not None else 0.0
+    hi_f = hi if hi is not None else 1.0
+    if hi_f < lo_f:
+        lo_f, hi_f = hi_f, lo_f
+    num = finite_number(value)
+    if num is None:
+        return lo_f
+    return max(lo_f, min(hi_f, num))
 
 
 @dataclass(frozen=True)
@@ -66,8 +72,14 @@ def turnover_quality_score(
         turnover_value = turnover_value / 100.0
     if turnover_value <= 0:
         return 0.0
-    distance = math.log(turnover_value) - math.log(ideal_turnover)
-    return clip(math.exp(-(distance * distance) / (2.0 * sigma * sigma)))
+    ideal_val = finite_number(ideal_turnover)
+    if ideal_val is None or ideal_val <= 0.0:
+        ideal_val = 0.20
+    sigma_val = finite_number(sigma)
+    if sigma_val is None or sigma_val <= 0.0:
+        sigma_val = 0.65
+    distance = math.log(turnover_value) - math.log(ideal_val)
+    return clip(math.exp(-(distance * distance) / (2.0 * sigma_val * sigma_val)))
 
 
 def correlation_penalty(maximum_correlation: float | None) -> float:
@@ -100,6 +112,8 @@ def normalize_margin_bps(candidate: Mapping[str, Any]) -> float | None:
 
 
 def evaluate_candidate(candidate: Mapping[str, Any]) -> UtilityResult:
+    if not isinstance(candidate, Mapping):
+        candidate = {}
     reasons: list[str] = []
 
     expression_hash = candidate.get("expression_hash")
@@ -176,7 +190,11 @@ def evaluate_candidate(candidate: Mapping[str, Any]) -> UtilityResult:
     exploration_score = clip(finite_number(candidate.get("exploration_score")) or 0.0)
 
     missing_is_penalty = 0.0
-    if candidate.get("is_check_status") not in {"PASS", "PASSED", True}:
+    raw_is_status = candidate.get("is_check_status")
+    is_passed = (raw_is_status is True) or (
+        isinstance(raw_is_status, str) and raw_is_status.strip().upper() in {"PASS", "PASSED"}
+    )
+    if not is_passed:
         missing_is_penalty = 8.0
         reasons.append("IS_CHECK_NOT_PASSED")
 

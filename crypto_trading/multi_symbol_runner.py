@@ -858,8 +858,11 @@ class MultiSymbolBotManager:
                     _tf_e = str(getattr(_bt, "exec_timeframe", "4h") or "4h")
                     _req_l = max(1000, int(getattr(getattr(_bt, "strategy", None), "min_history_bars", 1000) or 1000))
                     _cached_e = getattr(_bt, "_cached_exec_df", None)
+                    _full_ref_age = _now_1h_m - float(getattr(_bt, "_cached_exec_full_ts", 0.0) or 0.0)
+                    _full_ref_due = _full_ref_age >= (14400.0 if _tf_e in ("4h", "1d") else 3600.0)
                     _use_inc = (
-                        _cached_e is not None
+                        (not _full_ref_due)
+                        and _cached_e is not None
                         and len(_cached_e) >= (_req_l - 50)
                         and (_req_l > 1000 or _tf_e in ("4h", "1d"))
                     )
@@ -1103,7 +1106,7 @@ class MultiSymbolBotManager:
                 _b_exec_m = str(getattr(b, "strategy_execution_mode", "") or "").upper()
                 _b_warmed = bool(getattr(b, "_signal_warmed", False)) or (getattr(b, "_last_raw_strategy_weight", None) is not None)
                 if not _b_warmed:
-                    if _cycle_n >= 2 and _b_exec_m != "CONTINUOUS_REBALANCE_MAKER":
+                    if _cycle_n >= 3 or (_cycle_n >= 2 and _b_exec_m != "CONTINUOUS_REBALANCE_MAKER"):
                         _bq = float(getattr(b, "position", 0.0) or 0.0)
                         _bps = str(getattr(b, "position_side", "FLAT") or "FLAT").upper()
                         _bs = _bq if _bps == "LONG" else (-_bq if _bps == "SHORT" else 0.0)

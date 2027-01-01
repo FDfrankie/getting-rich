@@ -10,11 +10,27 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
+
+
+_P637_TRIAL_LEDGER_HARDENING = True
+
+
+def _sanitize_json_value(val: Any) -> Any:
+    if isinstance(val, bool) or val is None or isinstance(val, (int, str)):
+        return val
+    if isinstance(val, float):
+        return val if math.isfinite(val) else None
+    if isinstance(val, Mapping):
+        return {str(k): _sanitize_json_value(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple, set, frozenset)):
+        return [_sanitize_json_value(v) for v in val]
+    return str(val)
 
 
 class UnifiedTrialLedger:
@@ -44,6 +60,15 @@ class UnifiedTrialLedger:
         hypothesis_id: str | None = None,
     ) -> tuple[str, bool]:
         """Idempotently create or return existing trial_id for the same input snapshot."""
+        domain = str(domain or "").strip()
+        stage = str(stage or "").strip()
+        policy_version = str(policy_version or "").strip()
+        code_commit_sha = str(code_commit_sha or "").strip()
+        config_hash = str(config_hash or "").strip()
+        data_snapshot_hash = str(data_snapshot_hash or "").strip()
+        input_snapshot_hash = str(input_snapshot_hash or "").strip()
+        evaluator_version = str(evaluator_version or "v1").strip() or "v1"
+        evidence_level = str(evidence_level or "UNKNOWN").strip() or "UNKNOWN"
         now = datetime.now(timezone.utc).isoformat()
         with contextlib.closing(self._connect()) as conn, conn:
             row = conn.execute(
@@ -97,6 +122,12 @@ class UnifiedTrialLedger:
         evidence_level: str = "LOCAL_REPLICATION",
     ) -> bool:
         """Append an exactly-once event; returns True if inserted, False if duplicate."""
+        trial_id = str(trial_id or "").strip()
+        event_type = str(event_type or "").strip()
+        idempotency_key = str(idempotency_key or "").strip()
+        evidence_level = str(evidence_level or "LOCAL_REPLICATION").strip() or "LOCAL_REPLICATION"
+        payload_clean = _sanitize_json_value(payload) if isinstance(payload, Mapping) else {}
+        payload_json = json.dumps(payload_clean, sort_keys=True, allow_nan=False)
         now = datetime.now(timezone.utc).isoformat()
         with contextlib.closing(self._connect()) as conn, conn:
             cur = conn.execute(
@@ -105,7 +136,7 @@ class UnifiedTrialLedger:
                     event_id, trial_id, event_type, idempotency_key, payload_json, evidence_level, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (str(uuid.uuid4()), trial_id, event_type, idempotency_key, json.dumps(dict(payload or {}), sort_keys=True), evidence_level, now),
+                (str(uuid.uuid4()), trial_id, event_type, idempotency_key, payload_json, evidence_level, now),
             )
             return cur.rowcount > 0
 

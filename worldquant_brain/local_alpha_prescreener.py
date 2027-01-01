@@ -961,7 +961,7 @@ def prescreen_candidates(
             delay=int(delay if delay is not None else 1),
             model_dir=surrogate_model_dir,
         )
-        if (not sc.get("surrogate_active")) or (sc.get("corr_gate_trusted") is False):
+        if (not sc.get("surrogate_active")) or ((sc.get("corr_gate_trusted") is False) and (not sc.get("corr_fallback_applied"))):
             return False, 0.0, float(max_surrogate_corr_risk)
         cp = float(sc.get("corr_risk_prob") or 0.0)
         eff_thr = resolve_effective_corr_threshold(float(max_surrogate_corr_risk), sc)
@@ -2823,7 +2823,7 @@ def train_brain_surrogate_models(
         corr_cal["estimator_kind"] = corr_estimator_kind
         if corr_estimator_kind in ("xgb_prior_shift", "xgb_lr_smooth_eb"):
             corr_cal["calibrator_kind"] = "smooth_eb_prior_shift" if corr_estimator_kind == "xgb_lr_smooth_eb" else "causal_prior_shift"
-        elif corr_estimator_kind in ("xgb_raw", "xgb_lr_blend_raw"):
+        elif corr_estimator_kind in ("xgb_raw", "xgb_lr_blend_raw", "xgb_lgb_lr_blend_raw"):
             corr_cal["calibrator_kind"] = "none"
         elif corr_calibrator is not None:
             corr_cal["calibrator_kind"] = str(corr_calibrator.get("kind"))
@@ -3238,7 +3238,8 @@ def train_brain_surrogate_models(
             "recommended_corr_threshold": _eff_corr_thr,
             "corr_calibration": _eff_corr_cal,
             "estimator_kind": _eff_corr_est_kind,
-            "corr_candidates": corr_candidates_report,
+            "corr_candidates": corr_candidates_report if _use_corr_new else (_prev_m.get("corr_candidates") or {}),
+            "last_run_corr_candidates": corr_candidates_report,
             "calibrator_kind": str((_eff_corr_cal or {}).get("calibrator_kind") or (corr_calibrator.get("kind") if isinstance(corr_calibrator, dict) else "")),
             "pass_saved": bool(pass_accept),
             "corr_saved": bool(corr_accept),
@@ -3670,7 +3671,10 @@ def score_alpha_with_surrogate(
             _rd_pos = int(round(_rd_n * float(_rd_m.get("pos_rate") or 0.0)))
             _rd_auc = _rd_m.get("auc")
             _rd_ece = _rd_m.get("ece")
-            if _rd_n >= 25 and ((_rd_pos >= 5 and (_rd_auc is None or float(_rd_auc) < 0.55)) or (_rd_ece is not None and float(_rd_ece) > 0.15)):
+            _rd_inverted = _rd_n >= 10 and _rd_pos >= 2 and (_rd_auc is not None and float(_rd_auc) < 0.40)
+            _rd_weak_rank = _rd_n >= 25 and _rd_pos >= 5 and (_rd_auc is None or float(_rd_auc) < 0.55)
+            _rd_severe_ece = _rd_n >= 25 and (_rd_ece is not None and float(_rd_ece) > 0.25) and (_rd_auc is None or float(_rd_auc) < 0.70)
+            if _rd_inverted or _rd_weak_rank or _rd_severe_ece:
                 _corr_gate_trusted = False
         _raw_p_corr = float(p_corr)
         _eff_p_corr, _rel_w = apply_region_delay_reliability_shrinkage(_raw_p_corr, _rd_m)

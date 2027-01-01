@@ -8,6 +8,7 @@ Integrates four elite-trader structural advantages in 100% strictly causal code:
 """
 from __future__ import annotations
 
+import logging
 import math
 from collections import defaultdict
 from dataclasses import dataclass
@@ -15,6 +16,31 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+
+logger = logging.getLogger("FibCondProbKLineStrategy")
+
+
+def _fib_safe_float(
+    val: Any,
+    default: float,
+    *,
+    min_val: float | None = None,
+    max_val: float | None = None,
+) -> float:
+    if isinstance(val, bool) or val is None:
+        out = float(default)
+    else:
+        try:
+            out = float(val)
+        except (TypeError, ValueError):
+            out = float(default)
+    if not math.isfinite(out):
+        out = float(default)
+    if min_val is not None and out < min_val:
+        out = float(min_val)
+    if max_val is not None and out > max_val:
+        out = float(max_val)
+    return out
 
 try:
     from crypto_trading.strategies.momentum_breakout import BaseStrategy
@@ -186,13 +212,22 @@ def compute_relative_strength_multiplier(
     lookback: int = 48,
 ) -> float:
     """Strictly causal cross-symbol Relative Strength rotation scaler (leaders for Longs, laggards for Shorts)."""
-    if btc_close is None or idx < lookback or len(btc_close) <= idx:
+    if lookback <= 0 or btc_close is None or idx < lookback or len(btc_close) <= idx or len(close) <= idx:
         return 1.0
-    if (not np.isfinite(btc_close[idx])) or (not np.isfinite(btc_close[idx - lookback])) or btc_close[idx - lookback] <= 0.0:
+    if (
+        (not np.isfinite(btc_close[idx]))
+        or (not np.isfinite(btc_close[idx - lookback]))
+        or btc_close[idx - lookback] <= 0.0
+        or (not np.isfinite(close[idx]))
+        or (not np.isfinite(close[idx - lookback]))
+        or close[idx - lookback] <= 0.0
+    ):
         return 1.0
     sym_ret = (close[idx] - close[idx - lookback]) / max(close[idx - lookback], 1e-9)
     btc_ret = (btc_close[idx] - btc_close[idx - lookback]) / max(btc_close[idx - lookback], 1e-9)
     rs = sym_ret - btc_ret
+    if not math.isfinite(float(rs)):
+        return 1.0
     if direction > 0:
         if rs > 0.004:
             return 1.25
@@ -298,7 +333,8 @@ class FibCondProbKLineStrategy(BaseStrategy):
         self.requires_derivatives = True
 
     def _ls_crowd_multiplier(self, direction: int, ls_z_val: float) -> float:
-        dir_ls = float(direction) * float(ls_z_val)
+        z_clean = _fib_safe_float(ls_z_val, 0.0)
+        dir_ls = float(direction) * z_clean
         if dir_ls > self.ls_crowd_z_threshold:
             return self.ls_crowd_dampen_mult
         if dir_ls < -self.ls_crowd_z_threshold:
@@ -313,8 +349,12 @@ class FibCondProbKLineStrategy(BaseStrategy):
         **kwargs: Any,
     ) -> pd.DataFrame:
         """Strictly causal bar-by-bar signal + resting Fibonacci ambush limit + vol-targeted leverage generator."""
-        out = df.copy()
-        if out.empty or len(out) < 30:
+        if not isinstance(df, pd.DataFrame):
+            out = pd.DataFrame()
+        else:
+            out = df.copy()
+        req_cols = ("Open", "High", "Low", "Close", "Volume")
+        if out.empty or len(out) < 30 or any(c not in out.columns for c in req_cols):
             out["signal"] = 0.0
             out["ATR_PCT"] = 0.003
             out["ambush_limit_price"] = 0.0
@@ -333,16 +373,16 @@ class FibCondProbKLineStrategy(BaseStrategy):
             out["mtf_align_mult"] = 1.0
             return out
 
-        open_ = pd.to_numeric(out["Open"], errors="coerce").ffill().bfill().to_numpy(dtype=np.float64)
-        high = pd.to_numeric(out["High"], errors="coerce").ffill().bfill().to_numpy(dtype=np.float64)
-        low = pd.to_numeric(out["Low"], errors="coerce").ffill().bfill().to_numpy(dtype=np.float64)
-        close = pd.to_numeric(out["Close"], errors="coerce").ffill().bfill().to_numpy(dtype=np.float64)
-        volume = pd.to_numeric(out["Volume"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+        open_ = pd.to_numeric(out["Open"], errors="coerce").replace([np.inf, -np.inf], np.nan).ffill().bfill().fillna(0.0).to_numpy(dtype=np.float64)
+        high = pd.to_numeric(out["High"], errors="coerce").replace([np.inf, -np.inf], np.nan).ffill().bfill().fillna(0.0).to_numpy(dtype=np.float64)
+        low = pd.to_numeric(out["Low"], errors="coerce").replace([np.inf, -np.inf], np.nan).ffill().bfill().fillna(0.0).to_numpy(dtype=np.float64)
+        close = pd.to_numeric(out["Close"], errors="coerce").replace([np.inf, -np.inf], np.nan).ffill().bfill().fillna(0.0).to_numpy(dtype=np.float64)
+        volume = pd.to_numeric(out["Volume"], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(lower=0.0).to_numpy(dtype=np.float64)
         n = len(close)
 
         btc_close: np.ndarray | None = None
-        if btc_df is not None and not btc_df.empty and "Close" in btc_df.columns:
-            btc_c_raw = pd.to_numeric(btc_df["Close"], errors="coerce")
+        if isinstance(btc_df, pd.DataFrame) and not btc_df.empty and "Close" in btc_df.columns:
+            btc_c_raw = pd.to_numeric(btc_df["Close"], errors="coerce").replace([np.inf, -np.inf], np.nan)
             if "OpenTime" in out.columns and "OpenTime" in btc_df.columns:
                 left_t = pd.DataFrame(
                     {"_ts": pd.to_numeric(out["OpenTime"], errors="coerce").astype("float64"), "_pos": np.arange(n, dtype=np.int64)}
@@ -468,7 +508,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
         vol_ma20 = pd.Series(volume).rolling(20, min_periods=5).mean().fillna(1.0).to_numpy(dtype=np.float64)
         cascade_rem = 0
         ls_z_arr = (
-            pd.to_numeric(out["TOP_LS_ZSCORE"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            pd.to_numeric(out["TOP_LS_ZSCORE"], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy(dtype=np.float64)
             if "TOP_LS_ZSCORE" in out.columns
             else np.zeros(n, dtype=np.float64)
         )
@@ -499,7 +539,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
             if n > 3
             else np.zeros(n, dtype=np.float64)
         )
-        ret_sq = pd.Series(close).pct_change(self.squeeze_ret_bars).fillna(0.0).to_numpy(dtype=np.float64)
+        ret_sq = pd.Series(close).pct_change(self.squeeze_ret_bars).replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy(dtype=np.float64)
         squeeze_up = (close > ema_sq) & (ema_sq_slope3 > 0.0) & (ret_sq > self.squeeze_atr_mult * atr_pct)
         squeeze_dn = (close < ema_sq) & (ema_sq_slope3 < 0.0) & (ret_sq < -self.squeeze_atr_mult * atr_pct)
         squeeze_block = np.zeros(n, dtype=np.int8)
@@ -507,11 +547,38 @@ class FibCondProbKLineStrategy(BaseStrategy):
         from crypto_trading.chart_patterns import compute_trader_chart_features
         from crypto_trading.mtf_structure import build_causal_htf_features, mtf_multiplier_at
 
+        _chart_defaults: dict[str, np.ndarray] = {
+            "sr_support": np.full(n, np.nan, dtype=np.float64),
+            "sr_resistance": np.full(n, np.nan, dtype=np.float64),
+            "tl_up_support": np.full(n, np.nan, dtype=np.float64),
+            "tl_dn_resist": np.full(n, np.nan, dtype=np.float64),
+            "sr_flip_long": np.zeros(n, dtype=bool),
+            "sr_flip_short": np.zeros(n, dtype=bool),
+            "liq_sweep_long": np.zeros(n, dtype=bool),
+            "liq_sweep_short": np.zeros(n, dtype=bool),
+            "fib_618_px": np.full(n, np.nan, dtype=np.float64),
+            "fib_382_px": np.full(n, np.nan, dtype=np.float64),
+            "fib_ext_1272_long": np.full(n, np.nan, dtype=np.float64),
+            "fib_ext_1618_long": np.full(n, np.nan, dtype=np.float64),
+            "fib_ext_1272_short": np.full(n, np.nan, dtype=np.float64),
+            "fib_ext_1618_short": np.full(n, np.nan, dtype=np.float64),
+            "chart_confluence_long": np.zeros(n, dtype=np.float64),
+            "chart_confluence_short": np.zeros(n, dtype=np.float64),
+            "wedge_break_long": np.zeros(n, dtype=bool),
+            "wedge_break_short": np.zeros(n, dtype=bool),
+            "double_bottom_long": np.zeros(n, dtype=bool),
+            "double_top_short": np.zeros(n, dtype=bool),
+            "psych_round_support": np.full(n, np.nan, dtype=np.float64),
+            "psych_round_resist": np.full(n, np.nan, dtype=np.float64),
+        }
+        chart_cols: dict[str, np.ndarray] = dict(_chart_defaults)
         try:
             chart_df = compute_trader_chart_features(out, swing_left=4, swing_right=2)
-        except Exception:
-            chart_df = compute_trader_chart_features(out.iloc[0:0])
-        chart_cols = {col: chart_df[col].to_numpy() for col in chart_df.columns}
+            if isinstance(chart_df, pd.DataFrame) and len(chart_df) == n:
+                for col in chart_df.columns:
+                    chart_cols[col] = chart_df[col].to_numpy()
+        except Exception as _chart_exc:
+            logger.debug("compute_trader_chart_features failed; using neutral arrays: %s", _chart_exc)
         chart_conf_l = chart_cols["chart_confluence_long"]
         chart_conf_s = chart_cols["chart_confluence_short"]
         c_fib_618 = chart_cols["fib_618_px"]
@@ -522,21 +589,28 @@ class FibCondProbKLineStrategy(BaseStrategy):
         c_sr_flip_s = chart_cols["sr_flip_short"]
         c_liq_l = chart_cols["liq_sweep_long"]
         c_liq_s = chart_cols["liq_sweep_short"]
-        c_wedge_l = chart_cols.get("wedge_break_long", np.zeros(n, dtype=bool))
-        c_wedge_s = chart_cols.get("wedge_break_short", np.zeros(n, dtype=bool))
-        c_dbl_l = chart_cols.get("double_bottom_long", np.zeros(n, dtype=bool))
-        c_dbl_s = chart_cols.get("double_top_short", np.zeros(n, dtype=bool))
-        c_psych_sup = chart_cols.get("psych_round_support", np.full(n, np.nan, dtype=np.float64))
-        c_psych_res = chart_cols.get("psych_round_resist", np.full(n, np.nan, dtype=np.float64))
+        c_wedge_l = chart_cols["wedge_break_long"]
+        c_wedge_s = chart_cols["wedge_break_short"]
+        c_dbl_l = chart_cols["double_bottom_long"]
+        c_dbl_s = chart_cols["double_top_short"]
+        c_psych_sup = chart_cols["psych_round_support"]
+        c_psych_res = chart_cols["psych_round_resist"]
 
+        mtf1h_feat: dict[str, np.ndarray] = {"htf_trend_dir": np.zeros(n, dtype=np.int8)}
+        mtf4h_feat: dict[str, np.ndarray] = {"htf_trend_dir": np.zeros(n, dtype=np.int8)}
         try:
             mtf_1h = build_causal_htf_features(out, "1h")
             mtf_4h = build_causal_htf_features(out, "4h")
-        except Exception:
-            mtf_1h = build_causal_htf_features(out.iloc[0:0], "1h", target=out)
-            mtf_4h = build_causal_htf_features(out.iloc[0:0], "4h", target=out)
-        mtf1h_feat = {c: mtf_1h[c].to_numpy() for c in mtf_1h.columns}
-        mtf4h_feat = {c: mtf_4h[c].to_numpy() for c in mtf_4h.columns}
+            if isinstance(mtf_1h, pd.DataFrame) and len(mtf_1h) == n:
+                mtf1h_feat = {c: mtf_1h[c].to_numpy() for c in mtf_1h.columns}
+            if isinstance(mtf_4h, pd.DataFrame) and len(mtf_4h) == n:
+                mtf4h_feat = {c: mtf_4h[c].to_numpy() for c in mtf_4h.columns}
+        except Exception as _mtf_exc:
+            logger.debug("build_causal_htf_features failed; using neutral arrays: %s", _mtf_exc)
+        if "htf_trend_dir" not in mtf1h_feat or len(mtf1h_feat["htf_trend_dir"]) != n:
+            mtf1h_feat["htf_trend_dir"] = np.zeros(n, dtype=np.int8)
+        if "htf_trend_dir" not in mtf4h_feat or len(mtf4h_feat["htf_trend_dir"]) != n:
+            mtf4h_feat["htf_trend_dir"] = np.zeros(n, dtype=np.int8)
         mtf_align_mult = np.ones(n, dtype=np.float64)
 
         def _mtf_mult(idx: int, direction: int) -> float:
@@ -640,14 +714,17 @@ class FibCondProbKLineStrategy(BaseStrategy):
                         _target_l = max(_target_l, float(c_tl_up[i]))
                     if np.isfinite(c_psych_sup[i]) and abs(_target_l - float(c_psych_sup[i])) <= 0.15 * atr[i]:
                         _target_l = min(float(close[i]) * 0.9995, float(c_psych_sup[i]) + 0.04 * atr[i])
-                    _chart_boost_l = min(1.25, 1.0 + 0.25 * float(chart_conf_l[i]))
-                    ambush_px[i] = float(_target_l)
-                    ambush_dir[i] = 1
-                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult * ls_m * _chart_boost_l, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
-                    if self.enable_mtf_structure:
-                        m_mtf = _mtf_mult(i, int(ambush_dir[i]))
-                        mtf_align_mult[i] = m_mtf
-                        ambush_size[i] = float(np.clip(ambush_size[i] * m_mtf, 0.0, self.max_leverage_scale))
+                    _conf_l = _fib_safe_float(chart_conf_l[i], 0.0, min_val=0.0, max_val=2.0)
+                    _chart_boost_l = min(1.25, 1.0 + 0.25 * _conf_l)
+                    _raw_amb_l = float(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult * ls_m * _chart_boost_l)
+                    if math.isfinite(_target_l) and _target_l > 0.0 and math.isfinite(_raw_amb_l):
+                        ambush_px[i] = float(_target_l)
+                        ambush_dir[i] = 1
+                        ambush_size[i] = float(np.clip(_raw_amb_l, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
+                        if self.enable_mtf_structure:
+                            m_mtf = _mtf_mult(i, int(ambush_dir[i]))
+                            mtf_align_mult[i] = m_mtf
+                            ambush_size[i] = float(np.clip(ambush_size[i] * m_mtf, 0.0, self.max_leverage_scale))
                 elif (
                     cur_reg == -1
                     and ofi_ema[i] <= 0.05
@@ -665,14 +742,17 @@ class FibCondProbKLineStrategy(BaseStrategy):
                         _target_s = min(_target_s, float(c_tl_dn[i]))
                     if np.isfinite(c_psych_res[i]) and abs(_target_s - float(c_psych_res[i])) <= 0.15 * atr[i]:
                         _target_s = max(float(close[i]) * 1.0005, float(c_psych_res[i]) - 0.04 * atr[i])
-                    _chart_boost_s = min(1.25, 1.0 + 0.25 * float(chart_conf_s[i]))
-                    ambush_px[i] = float(_target_s)
-                    ambush_dir[i] = -1
-                    ambush_size[i] = float(np.clip(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult * ls_m * _chart_boost_s, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
-                    if self.enable_mtf_structure:
-                        m_mtf = _mtf_mult(i, int(ambush_dir[i]))
-                        mtf_align_mult[i] = m_mtf
-                        ambush_size[i] = float(np.clip(ambush_size[i] * m_mtf, 0.0, self.max_leverage_scale))
+                    _conf_s = _fib_safe_float(chart_conf_s[i], 0.0, min_val=0.0, max_val=2.0)
+                    _chart_boost_s = min(1.25, 1.0 + 0.25 * _conf_s)
+                    _raw_amb_s = float(vol_lev[i] * 0.85 * rs_mult * qh_mult * cascade_mult * v129_mult * brain_ambush_mult * pd_mult * ls_m * _chart_boost_s)
+                    if math.isfinite(_target_s) and _target_s > 0.0 and math.isfinite(_raw_amb_s):
+                        ambush_px[i] = float(_target_s)
+                        ambush_dir[i] = -1
+                        ambush_size[i] = float(np.clip(_raw_amb_s, self.min_leverage_scale * cascade_mult * 0.7, self.max_leverage_scale))
+                        if self.enable_mtf_structure:
+                            m_mtf = _mtf_mult(i, int(ambush_dir[i]))
+                            mtf_align_mult[i] = m_mtf
+                            ambush_size[i] = float(np.clip(ambush_size[i] * m_mtf, 0.0, self.max_leverage_scale))
 
             if is_dead_chop:
                 continue
@@ -731,7 +811,7 @@ class FibCondProbKLineStrategy(BaseStrategy):
                 brain_mult = 1.15 if dir_b >= 0.20 else (0.95 if dir_b <= -0.35 else 1.0)
                 ls_m = self._ls_crowd_multiplier(cur_dir, float(ls_z_arr[i]))
                 ls_crowd_mult_arr[i] = ls_m
-                _ch_sc = float(chart_conf_l[i] if cur_dir == 1 else chart_conf_s[i])
+                _ch_sc = _fib_safe_float(chart_conf_l[i] if cur_dir == 1 else chart_conf_s[i], 0.0, min_val=0.0, max_val=2.0)
                 _chart_mult = min(1.25, 1.0 + 0.25 * _ch_sc)
                 raw_size = float(vol_lev[i] * (0.75 + 1.25 * kelly_f) * rs_mult * qh_mult * cascade_mult * v129_mult * brain_mult * pd_mult * ls_m * _chart_mult)
                 if not math.isfinite(raw_size):

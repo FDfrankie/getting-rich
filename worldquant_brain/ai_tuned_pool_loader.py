@@ -142,12 +142,26 @@ def _normalize_expr(expr: str) -> str:
     return " ".join(str(expr or "").strip().split())
 
 
-def _candidate_hash(region: str, expression: str, decay: int, neutralization: str, truncation: float) -> str:
+def _candidate_hash(
+    region: str,
+    expression: str,
+    decay: int,
+    neutralization: str,
+    truncation: float,
+    *,
+    delay: int | None = None,
+    universe: str | None = None,
+) -> str:
     reg_c = str(region or "USA").strip().upper() or "USA"
     neut_c = str(neutralization or "SUBINDUSTRY").strip().upper() or "SUBINDUSTRY"
     dec_c = _safe_int(decay, 4, lo=0, hi=252)
     trunc_c = round(_safe_float(truncation, 0.08, lo=0.001, hi=0.5), 4)
-    payload = f"{reg_c}|{_normalize_expr(expression)}|{dec_c}|{neut_c}|{trunc_c}"
+    if delay is None and universe is None:
+        payload = f"{reg_c}|{_normalize_expr(expression)}|{dec_c}|{neut_c}|{trunc_c}"
+    else:
+        dly_c = _safe_int(1 if delay is None else delay, 1, lo=0, hi=1)
+        univ_c = str(universe or "").strip().upper()
+        payload = f"{reg_c}|D{dly_c}|{univ_c}|{_normalize_expr(expression)}|{dec_c}|{neut_c}|{trunc_c}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
@@ -1024,9 +1038,14 @@ def load_ai_tuned_pool_batch(
                             continue
                         if "ts_regression(" in expr.lower() and ("group_backfill(" in expr.lower() or _op_cnt > 18):
                             continue
-                        if re.search(r"ts_regression\([^;]+,\s*(?:4\d\d|[5-9]\d\d|\d{4,})\b", expr, re.I):
+                        try:
+                            from worldquant_brain.expr_kernel.validator import extract_non_backfill_max_window as _ek_max_win
+                            _max_nb_win = _ek_max_win(expr)
+                        except Exception:
+                            _max_nb_win = 0
+                        if "ts_regression(" in expr.lower() and _max_nb_win >= 400:
                             continue
-                        if re.search(r"\bts_(?!regression\b)[a-z0-9_]+\([^;]+,\s*(?:[1-9]\d{3,}|[6-9]\d\d)\s*(?:,|\))", expr, re.I):
+                        if _max_nb_win >= 600:
                             continue
                         _toks = {t.lower() for t in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", expr)}
                         if sett["region"] != "USA" and (_toks & _USA_ONLY_UNIVERSE_FLAGS):
@@ -1157,9 +1176,14 @@ def load_ai_tuned_pool_batch(
                         continue
                     if "ts_regression(" in expr.lower() and ("group_backfill(" in expr.lower() or _op_cnt > 18):
                         continue
-                    if re.search(r"ts_regression\([^;]+,\s*(?:4\d\d|[5-9]\d\d|\d{4,})\b", expr, re.I):
+                    try:
+                        from worldquant_brain.expr_kernel.validator import extract_non_backfill_max_window as _ek_max_win2
+                        _max_nb_win2 = _ek_max_win2(expr)
+                    except Exception:
+                        _max_nb_win2 = 0
+                    if "ts_regression(" in expr.lower() and _max_nb_win2 >= 400:
                         continue
-                    if re.search(r"\bts_(?!regression\b)[a-z0-9_]+\([^;]+,\s*(?:[1-9]\d{3,}|[6-9]\d\d)\s*(?:,|\))", expr, re.I):
+                    if _max_nb_win2 >= 600:
                         continue
                     sett = _sanitize_settings(
                         item.get("settings") if isinstance(item.get("settings"), Mapping) else {},
@@ -1453,7 +1477,7 @@ def load_ai_tuned_pool_batch(
             is_usa_d0_gap = 1 if (reg == "USA" and dly == 0) else 0
             rot_ok = 1 if (reg != _last_reg or len(_sig_stats) <= 1) else 0
             return (
-                is_usa_d0_gap,
+                is_usa_d0_gap if is_full else 0,
                 is_full,
                 is_eur_osmo_gap if is_full else 0,
                 1 if info["has_top_date"] else 0,

@@ -14,7 +14,8 @@ def _ws_safe_int(val: Any, default: int) -> int:
     if val is None or isinstance(val, bool):
         return default
     try:
-        return int(val)
+        f_val = float(val)
+        return int(f_val) if math.isfinite(f_val) else default
     except (TypeError, ValueError):
         return default
 
@@ -68,11 +69,13 @@ def compute_vault_coverage(vault_json: str | Path) -> dict[str, Any]:
             raw = {}
         if not isinstance(raw, Mapping):
             raw = {}
-        sub = raw.get("submitted") or []
-        res = raw.get("consultant_reserve") or []
+        raw_sub = raw.get("submitted")
+        raw_res = raw.get("consultant_reserve")
+        sub = raw_sub if isinstance(raw_sub, list) else []
+        res = raw_res if isinstance(raw_res, list) else []
         submitted_n = len(sub)
         reserve_n = len(res)
-        for item in list(sub) + list(res):
+        for item in sub + res:
             if not isinstance(item, Mapping):
                 continue
             sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
@@ -123,22 +126,25 @@ def run_whitespace_discovery(
     )
 
     import os as _ws_os
+    max_per_deficit = max(1, _ws_safe_int(max_per_deficit, 8))
+    max_total_enqueue = max(0, _ws_safe_int(max_total_enqueue, 48))
     _skip_amr = _ws_os.getenv("BRAIN_SKIP_AMR_400", "true").strip().lower() in ("1", "true", "yes")
     _cooled_rd: set[tuple[str, int]] = set()
     try:
         _fb_p = Path(__file__).resolve().parents[1] / "data_persistence" / "continuous_feedback_state.json"
         if _fb_p.is_file():
             _fb_raw = json.loads(_fb_p.read_text(encoding="utf-8-sig"))
-            for _crd in ((_fb_raw.get("brain") or {}).get("cooled_down_region_delays") or []):
+            _fb_brain = _fb_raw.get("brain") if isinstance(_fb_raw, Mapping) else None
+            _fb_cooled = _fb_brain.get("cooled_down_region_delays") if isinstance(_fb_brain, Mapping) else None
+            for _crd in (_fb_cooled if isinstance(_fb_cooled, list) else []):
                 _ps = str(_crd).split("|")
                 if len(_ps) == 2:
                     _cr = _ps[0].strip().upper()
-                    _cd = int(str(_ps[1]).strip().upper().lstrip("D"))
-                    if not (_cr == "USA" and _cd == 0):
+                    _cd = _ws_safe_int(str(_ps[1]).strip().upper().lstrip("D"), -1)
+                    if _cr and _cd >= 0 and not (_cr == "USA" and _cd == 0):
                         _cooled_rd.add((_cr, _cd))
     except Exception as _crd_exc:
-        import logging as _ws_lg
-        _ws_lg.getLogger(__name__).debug("whitespace_discovery cooldown load skipped: %s", _crd_exc)
+        _logger.debug("whitespace_discovery cooldown load skipped: %s", _crd_exc)
     cov_info = compute_vault_coverage(vault_json)
     _osm_gaps: dict[tuple[str, int], int] = {}
     try:
@@ -148,13 +154,14 @@ def run_whitespace_discovery(
             _osm_scopes = _osm_raw.get("scopes") if isinstance(_osm_raw, Mapping) else None
             if isinstance(_osm_scopes, Mapping):
                 for _osk, _osv in _osm_scopes.items():
-                    if isinstance(_osv, Mapping) and int(_osv.get("gap_ic_clean") or 0) > 0:
-                        _oparts = str(_osk).upper().split("_D")
-                        if len(_oparts) == 2 and _oparts[1].isdigit():
-                            _osm_gaps[(_oparts[0].strip(), int(_oparts[1]))] = int(_osv.get("gap_ic_clean") or 0)
+                    if isinstance(_osv, Mapping):
+                        _gap_n = _ws_safe_int(_osv.get("gap_ic_clean"), 0)
+                        if _gap_n > 0:
+                            _oparts = str(_osk).upper().split("_D")
+                            if len(_oparts) == 2 and _oparts[1].isdigit():
+                                _osm_gaps[(_oparts[0].strip(), int(_oparts[1]))] = _gap_n
     except Exception as _osm_exc:
-        import logging as _ws_osm_lg
-        _ws_osm_lg.getLogger(__name__).debug("whitespace_discovery osmosis gap load skipped: %s", _osm_exc)
+        _logger.debug("whitespace_discovery osmosis gap load skipped: %s", _osm_exc)
     deficit_map = {
         (d["region"], int(d["delay"])): d
         for d in cov_info["deficits"]
@@ -188,15 +195,16 @@ def run_whitespace_discovery(
     if ("USA", 0) in deficit_map:
         for cand in generate_usa_d0_candidates(limit=max(36, max_per_deficit * 4)):
             if isinstance(cand, Mapping) and cand.get("expression"):
+                _csett = cand.get("settings") if isinstance(cand.get("settings"), Mapping) else {}
                 pool_by_target[("USA", 0)].append({
                     "expression": str(cand["expression"]).strip(),
                     "region": "USA",
                     "delay": 0,
-                    "universe": str((cand.get("settings") or {}).get("universe") or "TOP3000").upper(),
+                    "universe": str(_csett.get("universe") or "TOP3000").upper(),
                     "dataset_id": str(cand.get("dataset_id") or "usa_d0_whitespace"),
-                    "neutralization": str((cand.get("settings") or {}).get("neutralization") or "SUBINDUSTRY").upper(),
-                    "decay": _ws_safe_int((cand.get("settings") or {}).get("decay"), 4),
-                    "truncation": _ws_safe_float((cand.get("settings") or {}).get("truncation"), 0.04),
+                    "neutralization": str(_csett.get("neutralization") or "SUBINDUSTRY").upper(),
+                    "decay": _ws_safe_int(_csett.get("decay"), 4),
+                    "truncation": _ws_safe_float(_csett.get("truncation"), 0.04),
                     "source": "WHITESPACE_USA_D0",
                 })
 
@@ -247,11 +255,12 @@ def run_whitespace_discovery(
                     ).fetchall()
                     for expr_r, sjson_r, rsn_r, _sh_r, _fi_r in nm_rows:
                         try:
-                            s_r = json.loads(sjson_r or "{}") if sjson_r else {}
+                            _parsed_sr = json.loads(sjson_r or "{}") if sjson_r else {}
+                            s_r = _parsed_sr if isinstance(_parsed_sr, Mapping) else {}
                         except Exception:
                             s_r = {}
                         reg_r = str(s_r.get("region") or "USA").strip().upper()
-                        dly_r = int(s_r.get("delay") if s_r.get("delay") is not None else 1)
+                        dly_r = _ws_safe_int(s_r.get("delay"), 1)
                         if reg_r == "USA" and dly_r == 1:
                             if ("USA", 0) in deficit_map:
                                 _e_d0 = str(expr_r or "").strip()
@@ -260,7 +269,7 @@ def run_whitespace_discovery(
                                     "delay": 0,
                                     "universe": "TOP3000",
                                     "neutralization": str(s_r.get("neutralization") or "SUBINDUSTRY").upper(),
-                                    "decay": min(4, max(0, int(s_r.get("decay") if s_r.get("decay") is not None else 4))),
+                                    "decay": min(4, max(0, _ws_safe_int(s_r.get("decay"), 4))),
                                     "truncation": 0.04,
                                     "pasteurization": "ON",
                                     "unitHandling": "VERIFY",
@@ -295,7 +304,7 @@ def run_whitespace_discovery(
                             elif "SUB_UNIVERSE" in rsn_u and "group_neutralize(" not in e_clean:
                                 e_clean = f"group_neutralize({e_clean}, subindustry)"
                         def_univ_r, _ = REGION_UNIVERSE_DEFAULTS.get(reg_r, ("TOP500", "OFF"))
-                        _raw_dec_r = int(s_r.get("decay") if s_r.get("decay") is not None else (4 if (reg_r == "USA" and dly_r == 0) else 6))
+                        _raw_dec_r = _ws_safe_int(s_r.get("decay"), 4 if (reg_r == "USA" and dly_r == 0) else 6)
                         if reg_r == "USA" and dly_r == 0:
                             _raw_dec_r = min(4, max(0, _raw_dec_r))
                         pool_by_target[(reg_r, dly_r)].append({
@@ -376,7 +385,8 @@ def run_whitespace_discovery(
                                         from worldquant_brain.d0_and_ast_engine import validate_usa_d0_expression as _val_sb_d0
                                         if not _val_sb_d0(e_sb, {"region": "USA", "delay": 0, "universe": "TOP3000", "decay": _sb_decay, "neutralization": "SUBINDUSTRY"}).get("ok"):
                                             continue
-                                    except Exception:
+                                    except Exception as _sb_d0_exc:
+                                        _logger.debug("standby USA D0 validation skipped: %s", _sb_d0_exc)
                                         continue
                                 pool_by_target[target_k].append({
                                     "expression": e_sb,
@@ -422,7 +432,7 @@ def run_whitespace_discovery(
             scanned += 1
             expr = c["expression"]
             ce = bank.evaluate_crowding(expr, region=reg)
-            if ce.get("is_crowded"):
+            if isinstance(ce, Mapping) and ce.get("is_crowded"):
                 alt = str(ce.get("auto_orthogonalized_expr") or "").strip()
                 if alt and alt != expr:
                     expr = alt
@@ -458,17 +468,18 @@ def run_whitespace_discovery(
             if not lint_res.get("ok"):
                 lint_rejected += 1
                 continue
-            sc = score_alpha_with_surrogate(
+            sc_raw = score_alpha_with_surrogate(
                 expr,
                 region=reg,
                 dataset_id=c["dataset_id"],
                 delay=dly,
                 model_dir=model_dir,
             )
+            sc = sc_raw if isinstance(sc_raw, Mapping) else {}
             pass_p = max(0.0, min(1.0, _ws_safe_float(sc.get("pass_prob"), 0.25)))
             corr_p = max(0.0, min(1.0, _ws_safe_float(sc.get("corr_risk_prob"), 0.15)))
             if sc.get("surrogate_active") and (sc.get("corr_gate_trusted") is not False):
-                thr = resolve_effective_corr_threshold(0.88, sc)
+                thr = _ws_safe_float(resolve_effective_corr_threshold(0.88, sc), 0.88)
                 if corr_p >= thr:
                     surrogate_rejected += 1
                     continue

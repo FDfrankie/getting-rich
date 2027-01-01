@@ -1372,9 +1372,7 @@ def simulate_multi_alpha(
         return [_carry_afv2_metadata(out, it)]
 
     if not _ensure_authenticated(client, force_refresh=False):
-        _is_bio_standby = bool(getattr(client, "biometrics_required", False)) or (
-            float(getattr(client, "_multi_sim_last_auth_fail_ts", 0.0) or 0.0) > 0.0
-        )
+        _is_bio_standby = bool(getattr(client, "biometrics_required", False))
         _st_auth = "AUTH_STANDBY" if _is_bio_standby else "AUTH_FAILED"
         return [
             _carry_afv2_metadata(

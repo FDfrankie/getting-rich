@@ -24,12 +24,39 @@ def _default_state_dir() -> Path:
     return Path.home() / ".antigravity_quant_state"
 
 
+def _sanitize_crash_json(obj: Any) -> Any:
+    import math as _cg_math
+    _cg_guard = "P663_CRASH_GUARD_FINITE_AND_ATOMIC"
+    _ = _cg_guard
+    if isinstance(obj, float):
+        return obj if _cg_math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_crash_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [_sanitize_crash_json(v) for v in obj]
+    return obj
+
+
 def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
-    raw = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-    tmp_path.write_text(raw, encoding="utf-8", newline="\n")
-    os.replace(tmp_path, path)
+    raw = json.dumps(_sanitize_crash_json(payload), ensure_ascii=False, indent=2, allow_nan=False, default=str) + "\n"
+    try:
+        tmp_path.write_text(raw, encoding="utf-8", newline="\n")
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, path)
+                break
+            except PermissionError:
+                if attempt >= 4:
+                    raise
+                time.sleep(0.05 * (2 ** attempt))
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def _read_json(path: Path) -> Dict[str, Any]:
@@ -61,7 +88,11 @@ def record_structured_crash(
     cooldown_sec: float = 1800.0,
 ) -> Dict[str, Any]:
     target_dir = Path(state_dir) if state_dir is not None else _default_state_dir()
-    target_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        target_dir = Path(tempfile.gettempdir()) / "antigravity_quant_state"
+        target_dir.mkdir(parents=True, exist_ok=True)
     now_ts = time.time()
     now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     tb_tail = extract_traceback_tail(exc, max_lines=max_tb_lines)
@@ -75,12 +106,12 @@ def record_structured_crash(
         "traceback_tail": tb_tail,
         "traceback_line_count": len(tb_tail),
     }
-    if extra:
-        event["extra"] = dict(extra)
+    if isinstance(extra, dict) and extra:
+        event["extra"] = _sanitize_crash_json(dict(extra))
     events_path = target_dir / "miner_crash_events.jsonl"
     with _GUARD_LOCK:
         with events_path.open("a", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+            fh.write(json.dumps(_sanitize_crash_json(event), ensure_ascii=False, allow_nan=False, default=str) + "\n")
     breaker = SubmoduleCircuitBreaker(
         state_dir=target_dir,
         trip_threshold=trip_threshold,
@@ -103,10 +134,35 @@ class SubmoduleCircuitBreaker:
         cooldown_sec: float = 1800.0,
         filename: str = "miner_circuit_breaker.json",
     ) -> None:
+        import math as _cg_math
         self.state_dir = Path(state_dir) if state_dir is not None else _default_state_dir()
-        self.trip_threshold = max(1, int(trip_threshold))
-        self.cooldown_sec = max(1.0, float(cooldown_sec))
+        try:
+            thr = int(trip_threshold)
+        except (TypeError, ValueError):
+            thr = 3
+        self.trip_threshold = max(1, thr)
+        try:
+            cd = float(cooldown_sec)
+            self.cooldown_sec = max(1.0, cd) if _cg_math.isfinite(cd) else 1800.0
+        except (TypeError, ValueError):
+            self.cooldown_sec = 1800.0
         self.path = self.state_dir / filename
+
+    @staticmethod
+    def _safe_float(val: Any, default: float = 0.0) -> float:
+        import math as _cg_math
+        try:
+            f = float(val)
+            return f if _cg_math.isfinite(f) else default
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _safe_int(val: Any, default: int = 0) -> int:
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return default
 
     def _load(self) -> Dict[str, Any]:
         data = _read_json(self.path)
@@ -126,12 +182,13 @@ class SubmoduleCircuitBreaker:
         reason: str = "",
         now_ts: Optional[float] = None,
     ) -> Dict[str, Any]:
-        ts = float(now_ts if now_ts is not None else time.time())
+        ts = self._safe_float(now_ts, time.time()) if now_ts is not None else time.time()
         with _GUARD_LOCK:
             data = self._load()
-            entry = dict(data["submodules"].get(submodule) or {})
-            count = int(entry.get("consecutive_failures") or 0) + 1
-            total = int(entry.get("total_failures") or 0) + 1
+            raw_entry = data["submodules"].get(submodule)
+            entry = dict(raw_entry) if isinstance(raw_entry, dict) else {}
+            count = max(0, self._safe_int(entry.get("consecutive_failures"), 0)) + 1
+            total = max(0, self._safe_int(entry.get("total_failures"), 0)) + 1
             entry["consecutive_failures"] = count
             entry["total_failures"] = total
             entry["last_failure_epoch"] = round(ts, 3)
@@ -143,7 +200,7 @@ class SubmoduleCircuitBreaker:
                 entry["status"] = "OPEN"
                 entry["open_until_epoch"] = round(open_until, 3)
                 entry["open_until_utc"] = datetime.fromtimestamp(open_until, tz=timezone.utc).isoformat().replace("+00:00", "Z")
-                entry["trip_count"] = int(entry.get("trip_count") or 0) + 1
+                entry["trip_count"] = max(0, self._safe_int(entry.get("trip_count"), 0)) + 1
             else:
                 entry["status"] = "CLOSED"
             data["submodules"][submodule] = entry
@@ -151,10 +208,11 @@ class SubmoduleCircuitBreaker:
             return entry
 
     def record_success(self, submodule: str, now_ts: Optional[float] = None) -> Dict[str, Any]:
-        ts = float(now_ts if now_ts is not None else time.time())
+        ts = self._safe_float(now_ts, time.time()) if now_ts is not None else time.time()
         with _GUARD_LOCK:
             data = self._load()
-            entry = dict(data["submodules"].get(submodule) or {})
+            raw_entry = data["submodules"].get(submodule)
+            entry = dict(raw_entry) if isinstance(raw_entry, dict) else {}
             entry["consecutive_failures"] = 0
             entry["status"] = "CLOSED"
             entry["open_until_epoch"] = 0.0
@@ -166,25 +224,25 @@ class SubmoduleCircuitBreaker:
             return entry
 
     def is_open(self, submodule: str, now_ts: Optional[float] = None) -> bool:
-        ts = float(now_ts if now_ts is not None else time.time())
+        ts = self._safe_float(now_ts, time.time()) if now_ts is not None else time.time()
         data = self._load()
         entry = data["submodules"].get(submodule)
         if not isinstance(entry, dict):
             return False
         if entry.get("status") != "OPEN":
             return False
-        open_until = float(entry.get("open_until_epoch") or 0.0)
+        open_until = self._safe_float(entry.get("open_until_epoch"), 0.0)
         return ts < open_until
 
     def status(self, now_ts: Optional[float] = None) -> Dict[str, Any]:
-        ts = float(now_ts if now_ts is not None else time.time())
+        ts = self._safe_float(now_ts, time.time()) if now_ts is not None else time.time()
         data = self._load()
         result: Dict[str, Any] = {}
         for name, entry in data["submodules"].items():
             if not isinstance(entry, dict):
                 continue
             item = dict(entry)
-            open_until = float(item.get("open_until_epoch") or 0.0)
+            open_until = self._safe_float(item.get("open_until_epoch"), 0.0)
             item["currently_open"] = item.get("status") == "OPEN" and ts < open_until
             item["remaining_cooldown_sec"] = max(0.0, round(open_until - ts, 1)) if item["currently_open"] else 0.0
             result[name] = item

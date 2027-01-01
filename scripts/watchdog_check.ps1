@@ -163,7 +163,7 @@ function Test-BrainAuthCooldownActive {
         if (Test-Path $hotCookiePath) {
             $hcMtimeUtc = [DateTimeOffset](Get-Item $hotCookiePath).LastWriteTimeUtc
             $hcAge = ($NowUtc - $hcMtimeUtc).TotalSeconds
-            if ($hcAge -lt 14400 -and ($null -eq $bioDt -or $hcMtimeUtc -gt $bioDt)) { $hotCookieFresh = $true }
+            if ($hcAge -lt 14400 -and $null -ne $bioExactDt -and $hcMtimeUtc -gt $bioExactDt) { $hotCookieFresh = $true }
         }
         if ($bioReq -and (-not $hotCookieFresh)) {
             $bioActive = $false
@@ -303,7 +303,7 @@ try {
                     }
                     $latestEstResetP462 = Get-LatestEstResetUtc -NowUtc ([DateTimeOffset]::UtcNow)
                     $estResetCrossed = ($bUpdatedDt -lt $latestEstResetP462)
-                    if (($bLastErr -match "DAILY_SIM_LIMIT_STANDBY|AUTH_STANDBY_WAITING_RESET") -and $brainStatusAge -lt 64800 -and (-not $estResetCrossed)) {
+                    if (($bLastErr -match "DAILY_SIM_LIMIT_STANDBY|AUTH_STANDBY_WAITING_RESET") -and $brainStatusAge -lt 90000 -and (-not $estResetCrossed)) {
                         $brainCooldownActive = $true
                     }
                 } catch {}

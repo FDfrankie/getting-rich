@@ -34,8 +34,19 @@ class RuntimeTradingContext:
     metadata: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.degraded and not self.degrade_reason:
+        from types import MappingProxyType as _MappingProxyType
+        _rt_guard = "P663_RUNTIME_CONTEXT_LIVE_ESCALATION_GUARD"
+        _ = _rt_guard
+        if self.metadata is None:
+            object.__setattr__(self, "metadata", _MappingProxyType({}))
+        elif not isinstance(self.metadata, _MappingProxyType):
+            object.__setattr__(self, "metadata", _MappingProxyType(dict(self.metadata)))
+        if self.degraded and not str(self.degrade_reason or "").strip():
             raise ValueError("degrade_reason is required when degraded=True")
+        if self.effective_mode == TradingMode.BITUNIX_LIVE and self.requested_mode != TradingMode.BITUNIX_LIVE:
+            raise ValueError("Cannot escalate non-live requested_mode to BITUNIX_LIVE")
+        if self.effective_mode == TradingMode.BITUNIX_LIVE and self.degraded:
+            raise ValueError("Degraded runtime context cannot operate in BITUNIX_LIVE")
         if self.requested_mode == TradingMode.BITUNIX_LIVE and self.effective_mode != TradingMode.BITUNIX_LIVE:
             if not self.degraded:
                 raise ValueError("A live-mode mismatch must be explicitly degraded")

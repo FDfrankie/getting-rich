@@ -1,9 +1,10 @@
 """Compositional economic grammar AST synthesizer for structurally diverse BRAIN alphas."""
 from __future__ import annotations
 
+import math
 import os
 import re
-from typing import Sequence
+from typing import Any, Sequence
 
 from worldquant_brain.shared_constants import (
     VECTOR_PREFIX_RE as _VECTOR_PREFIX_RE,
@@ -15,6 +16,19 @@ from worldquant_brain.throughput_and_prescreen import PreFlightAlphaScreener
 
 _SPACE_RE = re.compile(r"\s+")
 _NUM_LIT_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+_P636_GRAMMAR_SYNTHESIZER_HARDENING = True
+
+
+def _safe_variant_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(f):
+        return default
+    return int(f)
 
 
 def _pp_ok(expr: str) -> bool:
@@ -37,17 +51,20 @@ def synthesize_power_pool_single(
     variant: int = 0,
 ) -> tuple[str, int, str]:
     """Generate compact (<=8 ops, <=3 fields) structurally diverse Power Pool 1-field alphas."""
-    reg_u = str(region or "USA").upper()
-    is_vec = bool(_VECTOR_PREFIX_RE.match(str(raw_field or "")))
-    fx = _wrap_field(raw_field, backfill=60)
-    f_raw = str(raw_field or "").strip()
-    bare = _VECTOR_PREFIX_RE.match(f_raw).group(1).strip() if is_vec else f_raw
-    broad_grp = "country" if reg_u in ("EUR", "GLB", "ASI", "AMR") else ("sector" if grp == "subindustry" else grp)
-    w_fast = (20, 40)[variant % 2]
-    w_slow = (126, 252)[(variant // 2) % 2]
-    decay_out = (4, 6, 8)[variant % 3]
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    f_raw = str(raw_field or "").strip() or "close"
+    m_vec = _VECTOR_PREFIX_RE.match(f_raw)
+    is_vec = m_vec is not None
+    fx = _wrap_field(f_raw, backfill=60)
+    bare = (m_vec.group(1).strip() or "close") if m_vec is not None else f_raw
+    eff_grp = str(grp or "industry").strip().lower() or "industry"
+    broad_grp = "country" if reg_u in ("EUR", "GLB", "ASI", "AMR") else ("sector" if eff_grp == "subindustry" else eff_grp)
+    var_i = _safe_variant_int(variant, 0)
+    w_fast = (20, 40)[var_i % 2]
+    w_slow = (126, 252)[(var_i // 2) % 2]
+    decay_out = (4, 6, 8)[var_i % 3]
 
-    v = int(variant) % 16
+    v = var_i % 16
     if is_vec:
         if v == 0:
             expr, dec = f"group_rank(vector_neut(ts_zscore({fx}, {w_slow}), returns), {broad_grp})", decay_out
@@ -129,17 +146,21 @@ def synthesize_power_pool_pairwise(
     variant: int = 0,
 ) -> tuple[str, int, str]:
     """Generate compact (<=8 ops, <=3 fields) 2-field Power Pool economic synergies."""
-    reg_u = str(region or "USA").upper()
-    broad_grp = "country" if reg_u in ("EUR", "GLB", "ASI", "AMR") else ("sector" if grp == "subindustry" else grp)
-    w = (40, 63, 126)[variant % 3]
-    decay_out = (4, 6, 8)[variant % 3]
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    eff_grp = str(grp or "industry").strip().lower() or "industry"
+    broad_grp = "country" if reg_u in ("EUR", "GLB", "ASI", "AMR") else ("sector" if eff_grp == "subindustry" else eff_grp)
+    var_i = _safe_variant_int(variant, 0)
+    w = (40, 63, 126)[var_i % 3]
+    decay_out = (4, 6, 8)[var_i % 3]
 
-    vx = _VECTOR_PREFIX_RE.match(str(raw_x or ""))
-    vy = _VECTOR_PREFIX_RE.match(str(raw_y or ""))
-    fx = f"vec_avg({vx.group(1).strip()})" if vx else f"ts_backfill({str(raw_x).strip()}, 60)"
-    fy = f"vec_avg({vy.group(1).strip()})" if vy else f"ts_backfill({str(raw_y).strip()}, 60)"
+    rx_clean = str(raw_x or "").strip() or "close"
+    ry_clean = str(raw_y or "").strip() or "returns"
+    vx = _VECTOR_PREFIX_RE.match(rx_clean)
+    vy = _VECTOR_PREFIX_RE.match(ry_clean)
+    fx = f"vec_avg({vx.group(1).strip()})" if vx else f"ts_backfill({rx_clean}, 60)"
+    fy = f"vec_avg({vy.group(1).strip()})" if vy else f"ts_backfill({ry_clean}, 60)"
 
-    v = int(variant) % 12
+    v = var_i % 12
     if v == 0:
         expr, dec = f"group_rank(rank({fx}) - rank({fy}), {broad_grp})", decay_out
     elif v == 1:
@@ -178,14 +199,17 @@ def synthesize_regular_grammar(
     variant: int = 0,
 ) -> tuple[str, int, str]:
     """Compose 5 orthogonal economic axes into 10,000+ non-cookie-cutter Gold-Safe Regular ASTs."""
-    reg_u = str(region or "USA").upper()
-    fx = _wrap_field(raw_x, backfill=60)
-    fy = _wrap_field(raw_y, backfill=60) if raw_y else _wrap_field("close", backfill=0)
+    reg_u = str(region or "USA").strip().upper() or "USA"
+    rx_clean = str(raw_x or "").strip() or "close"
+    ry_clean = str(raw_y or "").strip() if raw_y is not None else ""
+    fx = _wrap_field(rx_clean, backfill=60)
+    fy = _wrap_field(ry_clean, backfill=60) if ry_clean else _wrap_field("close", backfill=0)
     use_expert = os.getenv("BRAIN_UNLOCK_EXPERT", "false").strip().lower() in ("1", "true", "yes")
 
-    w_fast = (10, 20, 40)[variant % 3]
-    w_slow = (126, 252)[(variant // 3) % 2]
-    kernel_idx = variant % 10
+    var_i = _safe_variant_int(variant, 0)
+    w_fast = (10, 20, 40)[var_i % 3]
+    w_slow = (126, 252)[(var_i // 3) % 2]
+    kernel_idx = var_i % 10
     if raw_y and kernel_idx in (0, 2, 4, 6, 8):
         if kernel_idx == 0:
             core = f"(0.5 * ts_zscore({fx}, {w_fast}) + 0.5 * ts_zscore({fx}, {w_slow})) - rank(ts_zscore({fy}, {w_slow}))"
@@ -227,9 +251,9 @@ def synthesize_regular_grammar(
         "rank(adv20)",
         "rank(close / (ts_delay(close, 126) + 0.0001))",
     )
-    o1 = orth_targets[(variant // 10) % len(orth_targets)]
-    o2 = orth_targets[((variant // 10) + 2) % len(orth_targets)]
-    orth_mode = (variant // 3) % 3
+    o1 = orth_targets[(var_i // 10) % len(orth_targets)]
+    o2 = orth_targets[((var_i // 10) + 2) % len(orth_targets)]
+    orth_mode = (var_i // 3) % 3
     if orth_mode == 0:
         orth_op = get_orthogonal_operator() if use_expert else "vector_neut"
         orth_expr = f"{orth_op}(winsorize(rank({core}), std=3.0), {o1})"
@@ -246,11 +270,11 @@ def synthesize_regular_grammar(
         'densify(bucket(rank(adv20), range="0,1,0.2"))',
         "subindustry",
     )
-    grp_spec = hier_pool[(variant // 7) % len(hier_pool)]
-    grp_op = ("group_rank", "group_neutralize", "group_zscore")[(variant // 5) % 3]
+    grp_spec = hier_pool[(var_i // 7) % len(hier_pool)]
+    grp_op = ("group_rank", "group_neutralize", "group_zscore")[(var_i // 5) % 3]
     grouped = f"{grp_op}({orth_expr}, {grp_spec})"
 
-    tail_mode = (variant // 11) % 5
+    tail_mode = (var_i // 11) % 5
     if tail_mode == 0:
         final_expr, dec = f"quantile(winsorize({grouped}, std=2.5), driver=gaussian, sigma=1.0)", 6
     elif tail_mode == 1:
@@ -262,7 +286,7 @@ def synthesize_regular_grammar(
     else:
         final_expr, dec = f"ts_mean(quantile({grouped}, driver=gaussian, sigma=1.0), 5)", 4
 
-    tag = f"G_REG_K{kernel_idx}_O{orth_mode}_H{(variant // 7) % len(hier_pool)}_T{tail_mode}"
+    tag = f"G_REG_K{kernel_idx}_O{orth_mode}_H{(var_i // 7) % len(hier_pool)}_T{tail_mode}"
     return _wrap_chn(final_expr, reg_u), dec, tag
 
 

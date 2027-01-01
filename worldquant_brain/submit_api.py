@@ -662,7 +662,7 @@ class BrainSubmitAPIMixin:
             if (sub_type_u in ("POWER_POOL", "POWER_POOL_PURE") or scope_u == "PURE") and sub_type_u != "POWER_POOL_COMBINED" and scope_u != "COMBINED":
                 eff_scope = "PURE"
                 target_type = "POWER_POOL_PURE"
-                type_aliases = ("POWER_POOL_PURE", "POWER_POOL")
+                type_aliases = ("POWER_POOL_PURE", "POWER_POOL", "PP_PURE")
                 placeholders = ",".join("?" for _ in type_aliases)
                 pp_day = safe_int(
                     conn.execute(
@@ -2396,7 +2396,11 @@ class BrainSubmitAPIMixin:
                     _cc = _corr_cache.get(_aid_d) or {}
                     if _cc.get("prod_corr") is not None:
                         _d["prod_correlation"] = _cc["prod_corr"]
-                        if abs(float(_cc["prod_corr"])) >= 0.70:
+                        try:
+                            _pc_abs = abs(float(_cc["prod_corr"]))
+                        except (TypeError, ValueError):
+                            _pc_abs = 0.0
+                        if math.isfinite(_pc_abs) and _pc_abs >= 0.68:
                             if _aid_d:
                                 _p329_pre_ge70.append(_aid_d)
                             continue
@@ -2404,7 +2408,11 @@ class BrainSubmitAPIMixin:
                         _d["power_pool_correlation"] = _cc["power_pool_corr"]
                     if _cc.get("local_self_corr") is not None:
                         _d["local_self_correlation"] = _cc["local_self_corr"]
-                        if abs(float(_cc["local_self_corr"])) >= 0.70:
+                        try:
+                            _sc_abs = abs(float(_cc["local_self_corr"]))
+                        except (TypeError, ValueError):
+                            _sc_abs = 0.0
+                        if math.isfinite(_sc_abs) and _sc_abs >= 0.68:
                             if _aid_d:
                                 _p329_pre_ge70.append(_aid_d)
                             continue

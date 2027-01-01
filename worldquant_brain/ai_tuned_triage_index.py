@@ -960,6 +960,19 @@ def _resolve_batch_file_path(pool_dir: Path, bf_name: str) -> Path | None:
     return None
 
 
+_P656_TRIAGE_INDEX_HARDENING = True
+
+
+def _triage_safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
 def _classify_triage_tier(
     *,
     reg_u: str,
@@ -977,30 +990,36 @@ def _classify_triage_tier(
     quarantined_datasets: set[tuple[str, str]] | None = None,
 ) -> tuple[str, str]:
     ds_l = str(ds_id or "").strip().lower()
+    safe_p_corr = _triage_safe_float(p_corr, 1.0)
+    safe_p_pass = _triage_safe_float(p_pass, 0.0)
+    safe_ev = _triage_safe_float(ev_score, 0.0)
+    safe_thr = _triage_safe_float(thr, 0.70)
+    safe_fc_jacc = _triage_safe_float(fc_jacc, 0.0)
+    safe_win = _safe_int(win_score, 0)
     if quarantined_datasets and ((reg_u, ds_l) in quarantined_datasets or ("ALL", ds_l) in quarantined_datasets):
         return "C", "C:QUARANTINED_DATASET"
     if reg_u == "USA" and dly == 0 and ds_l in _USA_D0_DEAD_DATASETS:
         return "C", "C:USA_D0_DEAD_DATASET"
-    if has_surrogate and p_corr >= thr:
+    if has_surrogate and safe_p_corr >= safe_thr:
         return "C", "C:CORR_MODEL_HIGH"
-    if has_surrogate and p_corr >= 0.70 and fc_jacc >= 0.50:
+    if has_surrogate and safe_p_corr >= 0.70 and safe_fc_jacc >= 0.50:
         return "C", "C:CORR_AND_FAILED_OVERLAP"
-    if fc_jacc >= 0.75:
+    if safe_fc_jacc >= 0.75:
         return "C", "C:FAILED_CORR_FIELD_OVERLAP"
     if (
         isinstance(ds_vs_meta, Mapping)
-        and float(ds_vs_meta.get("value_score") or 0.0) >= 4.0
-        and float(ds_vs_meta.get("alphas_per_field") or 999.0) < 10.0
-        and p_corr < 0.55
-        and (p_pass >= 0.08 or ev_score >= 0.12)
+        and _triage_safe_float(ds_vs_meta.get("value_score"), 0.0) >= 4.0
+        and _triage_safe_float(ds_vs_meta.get("alphas_per_field"), 999.0) < 10.0
+        and safe_p_corr < 0.55
+        and (safe_p_pass >= 0.08 or safe_ev >= 0.12)
         and (reg_u not in ("JPN", "GLB") or expr.count("(") <= 8)
     ):
         return "A", "A:HIGH_VALUE_BLUE_OCEAN"
-    if reg_u == "USA" and dly == 0 and ds_l not in _USA_D0_DEAD_DATASETS and p_corr < 0.65:
+    if reg_u == "USA" and dly == 0 and ds_l not in _USA_D0_DEAD_DATASETS and safe_p_corr < 0.65:
         return "A", "A:EXPERT_USA_D0_GAP"
-    if reg_u in _DEFICIT_REGIONS and p_corr < 0.55 and (p_pass >= 0.08 or ev_score >= 0.12) and (reg_u not in ("JPN", "GLB") or expr.count("(") <= 8):
+    if reg_u in _DEFICIT_REGIONS and safe_p_corr < 0.55 and (safe_p_pass >= 0.08 or safe_ev >= 0.12) and (reg_u not in ("JPN", "GLB") or expr.count("(") <= 8):
         return "A", "A:BLUE_OCEAN_GOLD"
-    if p_corr < 0.45 and win_score >= 3 and p_pass >= 0.22:
+    if safe_p_corr < 0.45 and safe_win >= 3 and safe_p_pass >= 0.22:
         return "A", "A:WINNING_STRUCTURE_GOLD"
     return "B", "B:STANDARD_RESERVE"
 
@@ -1512,11 +1531,16 @@ def load_triage_index_lookup(
     try:
         uri = f"file:{target.as_posix()}?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=3.0)) as conn:
+            conn.execute("PRAGMA busy_timeout=3000")
             for chash, tier, ev_s, corr_r in conn.execute(
                 "SELECT candidate_hash, tier, ev_score, corr_risk FROM ai_tuned_triage"
             ):
                 if chash and tier:
-                    lookup[str(chash)] = (str(tier), float(ev_s or 0.0), float(corr_r or 0.0))
+                    lookup[str(chash)] = (
+                        str(tier),
+                        _triage_safe_float(ev_s, 0.0),
+                        _triage_safe_float(corr_r, 0.0),
+                    )
     except Exception as exc:
         _logger.debug("load_triage_index_lookup skipped: %s", exc)
         return {}
@@ -1655,11 +1679,16 @@ def get_triage_indexed_at_epoch(index_path: str | Path | None = None) -> float:
     try:
         uri = f"file:{target.as_posix()}?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as conn:
+            conn.execute("PRAGMA busy_timeout=2000")
             row = conn.execute("SELECT value FROM triage_meta WHERE key = 'indexed_at_utc'").fetchone()
             if not row or not row[0]:
                 return 0.0
-            return datetime.fromisoformat(str(row[0]).replace("Z", "+00:00")).timestamp()
-    except Exception:
+            dt = datetime.fromisoformat(str(row[0]).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+    except Exception as _ep_exc:
+        _logger.debug("get_triage_indexed_at_epoch skipped for %s: %s", target, _ep_exc)
         return 0.0
 
 

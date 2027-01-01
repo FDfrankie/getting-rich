@@ -219,11 +219,16 @@ def parse_ocr_leaderboard_text(raw_text: str) -> list[dict[str, Any]]:
         if recipe in seen_recipes:
             continue
         seen_recipes.add(recipe)
+        import math as _ocr_math
+        _ocr_parse_guard = "P659_OCR_PARSE_FINITE_GUARD"
+        _ = _ocr_parse_guard
         try:
             sh = float(m.group("sh"))
             fit = float(m.group("fit"))
             tvr = float(m.group("tvr"))
         except ValueError:
+            continue
+        if not (_ocr_math.isfinite(sh) and _ocr_math.isfinite(fit) and _ocr_math.isfinite(tvr)) or tvr < 0.0:
             continue
         out.append({
             "recipe": recipe,
@@ -630,6 +635,19 @@ def _atomic_write_lines(path: Path, lines: list[str]) -> None:
         raise
 
 
+def _sanitize_ocr_json(obj: Any) -> Any:
+    import math as _ocr_math
+    _ocr_io_guard = "P659_OCR_SPOOL_POST_SANITIZE"
+    _ = _ocr_io_guard
+    if isinstance(obj, float):
+        return obj if _ocr_math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_ocr_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_ocr_json(v) for v in obj]
+    return obj
+
+
 def _append_spool_entry(
     spool_file: Path,
     recipes: list[dict[str, Any]],
@@ -638,19 +656,19 @@ def _append_spool_entry(
 ) -> bool:
     try:
         spool_file.parent.mkdir(parents=True, exist_ok=True)
-        record = {
-            "ingest_url": ingest_url,
+        record = _sanitize_ocr_json({
+            "ingest_url": str(ingest_url or ""),
             "recipes": recipes,
             "queued_at": datetime.now().isoformat(),
             "error": str(error)[:240],
-        }
-        line = json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
+        })
+        line = json.dumps(record, ensure_ascii=False, allow_nan=False, default=str) + "\n"
         with open(spool_file, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(line)
             fh.flush()
             os.fsync(fh.fileno())
         return True
-    except OSError as exc:
+    except (OSError, TypeError, ValueError) as exc:
         _logger.debug("Spool append failed (%s): %s", spool_file, exc)
         return False
 
@@ -661,14 +679,21 @@ def _post_json_once(
     *,
     timeout_sec: float = 10.0,
 ) -> dict[str, Any]:
-    body = json.dumps({"recipes": recipes}, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    import math as _ocr_math
+    try:
+        t_val = float(timeout_sec)
+        safe_timeout = min(max(1.0, t_val), 60.0) if _ocr_math.isfinite(t_val) else 10.0
+    except (TypeError, ValueError):
+        safe_timeout = 10.0
+    payload = _sanitize_ocr_json({"recipes": recipes})
+    body = json.dumps(payload, ensure_ascii=False, allow_nan=False, default=str).encode("utf-8")
     req = urllib.request.Request(
         ingest_url,
         data=body,
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+    with urllib.request.urlopen(req, timeout=safe_timeout) as resp:
         parsed = json.loads(resp.read().decode("utf-8"))
         return parsed if isinstance(parsed, dict) else {"raw_response": parsed}
 

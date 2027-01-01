@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -13,6 +14,26 @@ _logger = logging.getLogger(__name__)
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _srm_safe_float(val: Any, default: float, *, min_val: float = 0.001) -> float:
+    if val is None or isinstance(val, bool):
+        out = float(default)
+    else:
+        try:
+            out = float(val)
+        except (TypeError, ValueError):
+            out = float(default)
+    if not math.isfinite(out) or out < min_val:
+        out = float(default)
+    return out
+
+
+def _file_size_mb(path: Path, digits: int = 3) -> float:
+    try:
+        return round(path.stat().st_size / (1024.0 * 1024.0), digits)
+    except OSError:
+        return 0.0
 
 
 _ALPHA_VAULT_PERF_INDEX_DDL: tuple[str, ...] = (
@@ -50,13 +71,15 @@ def ensure_alpha_vault_perf_indexes(conn: sqlite3.Connection) -> dict[str, Any]:
         try:
             conn.execute(stmt)
             created += 1
-        except sqlite3.Error:
+        except sqlite3.Error as _idx_exc:
+            _logger.debug("index DDL skipped (%s): %s", stmt[:60], _idx_exc)
             skipped += 1
     for stmt in _ALPHA_VAULT_DROP_DUP_INDEXES:
         try:
             conn.execute(stmt)
             dropped += 1
-        except sqlite3.Error:
+        except sqlite3.Error as _drop_exc:
+            _logger.debug("drop index skipped (%s): %s", stmt[:60], _drop_exc)
             skipped += 1
     try:
         conn.commit()
@@ -75,6 +98,8 @@ def run_srm_maintenance(
 ) -> dict[str, Any]:
     sdir = Path(state_dir)
     rdir = Path(runtime_dir)
+    safe_log_warn_mb = _srm_safe_float(log_warn_mb, 50.0)
+    safe_wal_warn_mb = _srm_safe_float(wal_warn_mb, 32.0)
     db_results: dict[str, dict[str, Any]] = {}
     for db_name in ("alpha_vault.db", "system_state.db", "ev_priority_queue.db"):
         dbp = sdir / db_name
@@ -82,7 +107,7 @@ def run_srm_maintenance(
         if not dbp.is_file():
             db_results[db_name] = {"exists": False}
             continue
-        wal_before_mb = round(wal_p.stat().st_size / (1024.0 * 1024.0), 3) if wal_p.is_file() else 0.0
+        wal_before_mb = _file_size_mb(wal_p, 3)
         ckpt_status = "SKIPPED"
         busy = 0
         idx_info: dict[str, Any] = {}
@@ -106,12 +131,12 @@ def run_srm_maintenance(
                 conn.close()
         except sqlite3.Error as exc:
             ckpt_status = f"LOCKED:{type(exc).__name__}"
-        wal_after_mb = round(wal_p.stat().st_size / (1024.0 * 1024.0), 3) if wal_p.is_file() else 0.0
-        if ckpt_status == "BUSY_PARTIAL" and wal_after_mb < float(wal_warn_mb):
+        wal_after_mb = _file_size_mb(wal_p, 3)
+        if ckpt_status == "BUSY_PARTIAL" and wal_after_mb < safe_wal_warn_mb:
             ckpt_status = "BUSY_DEFERRED_OK"
         db_results[db_name] = {
             "exists": True,
-            "db_size_mb": round(dbp.stat().st_size / (1024.0 * 1024.0), 2),
+            "db_size_mb": _file_size_mb(dbp, 2),
             "wal_before_mb": wal_before_mb,
             "wal_after_mb": wal_after_mb,
             "checkpoint_status": ckpt_status,
@@ -135,22 +160,23 @@ def run_srm_maintenance(
             seen_logs.add(lp_key)
             try:
                 mb = lp.stat().st_size / (1024.0 * 1024.0)
-                if mb >= float(log_warn_mb):
+                if mb >= safe_log_warn_mb:
                     rel_name = str(lp.relative_to(rdir)).replace("\\", "/")
                     large_logs.append({"name": rel_name, "size_mb": round(mb, 2)})
-            except OSError:
+            except OSError as _log_exc:
+                _logger.debug("log stat skipped (%s): %s", lp, _log_exc)
                 continue
 
     alerts = [f"LARGE_LOG:{x['name']}:{x['size_mb']}MB" for x in large_logs]
     for _db_n, _db_v in db_results.items():
-        if _db_v.get("exists") and float(_db_v.get("wal_after_mb", 0.0) or 0.0) >= float(wal_warn_mb):
+        if _db_v.get("exists") and float(_db_v.get("wal_after_mb", 0.0) or 0.0) >= safe_wal_warn_mb:
             alerts.append(f"WAL_HIGH:{_db_n}:{_db_v['wal_after_mb']}MB")
 
     all_ok = all(
         (not v.get("exists"))
         or (
             not str(v.get("checkpoint_status") or "").startswith("LOCKED:")
-            and float(v.get("wal_after_mb", 0.0) or 0.0) < float(wal_warn_mb)
+            and float(v.get("wal_after_mb", 0.0) or 0.0) < safe_wal_warn_mb
         )
         for v in db_results.values()
     )

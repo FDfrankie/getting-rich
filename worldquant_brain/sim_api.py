@@ -20,6 +20,51 @@ from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
 logger = logging.getLogger("BrainClient")
 
 
+def _sim_safe_float(
+    val: Any,
+    default: float,
+    *,
+    min_val: float | None = None,
+    max_val: float | None = None,
+) -> float:
+    if isinstance(val, bool) or val is None:
+        out = float(default)
+    else:
+        try:
+            out = float(val)
+        except (TypeError, ValueError):
+            out = float(default)
+    if not math.isfinite(out):
+        out = float(default)
+    if min_val is not None and out < min_val:
+        out = float(min_val)
+    if max_val is not None and out > max_val:
+        out = float(max_val)
+    return out
+
+
+def _sim_safe_int(
+    val: Any,
+    default: int,
+    *,
+    min_val: int | None = None,
+    max_val: int | None = None,
+) -> int:
+    if isinstance(val, bool) or val is None:
+        out = int(default)
+    else:
+        try:
+            f_val = float(val)
+            out = int(f_val) if math.isfinite(f_val) else int(default)
+        except (TypeError, ValueError):
+            out = int(default)
+    if min_val is not None and out < min_val:
+        out = int(min_val)
+    if max_val is not None and out > max_val:
+        out = int(max_val)
+    return out
+
+
 class BrainSimAPIMixin:
     """Simulation submission, polling, dataset/field/operator APIs, and alpha PnL helpers."""
 
@@ -38,7 +83,7 @@ class BrainSimAPIMixin:
             if isinstance(cur, dict):
                 lowered = {str(k).lower(): v for k, v in cur.items()}
                 for n in target_names:
-                    if n in lowered and lowered[n] is not None:
+                    if n in lowered and lowered[n] is not None and not isinstance(lowered[n], bool):
                         try:
                             f_val = float(lowered[n])
                             if math.isfinite(f_val):
@@ -175,11 +220,13 @@ class BrainSimAPIMixin:
 
         location = response.headers.get("Location") or response.headers.get("location")
         if not location:
-            body_dict = {}
+            body_dict: dict[str, Any] = {}
             try:
-                body_dict = response.json() if response.content else {}
+                parsed_body = response.json() if response.content else {}
+                if isinstance(parsed_body, Mapping):
+                    body_dict = dict(parsed_body)
             except Exception as _silent_exc:
-                logger.debug("worldquant_brain/brain_client.py:L258 suppressed exception: %s", _silent_exc)
+                logger.debug("worldquant_brain/sim_api.py location fallback JSON parse failed: %s", _silent_exc)
             loc = body_dict.get("location") or body_dict.get("id")
             if loc:
                 location = loc if str(loc).startswith("http") else f"{self.BASE_URL}/simulations/{loc}"
@@ -192,9 +239,19 @@ class BrainSimAPIMixin:
         if location.startswith("/"):
             location = f"{self.BASE_URL}{location}"
 
-        interval = self.poll_interval if poll_interval is None else float(poll_interval)
-        _base_wait = float(max_wait_seconds)
-        _grace_sec = max(0.0, float(os.getenv("BRAIN_SIM_PROGRESS_GRACE_SEC", "180.0") or "180.0"))
+        interval = _sim_safe_float(
+            self.poll_interval if poll_interval is None else poll_interval,
+            2.0,
+            min_val=0.05,
+            max_val=60.0,
+        )
+        _base_wait = _sim_safe_float(max_wait_seconds, 1800.0, min_val=1.0, max_val=86400.0)
+        _grace_sec = _sim_safe_float(
+            os.getenv("BRAIN_SIM_PROGRESS_GRACE_SEC", "180.0") or "180.0",
+            180.0,
+            min_val=0.0,
+            max_val=3600.0,
+        )
         deadline = time.monotonic() + _base_wait
         hard_cap_deadline = deadline + _grace_sec
         last_progress = -1.0
@@ -319,7 +376,8 @@ class BrainSimAPIMixin:
                             _alpha_req_gen = int(getattr(self, "_auth_generation", 0) or 0)
                             alpha_resp = self.session.get(alpha_url, timeout=self.timeout)
                             if alpha_resp.status_code == 200 and getattr(alpha_resp, "content", None):
-                                alpha_data = alpha_resp.json() or {}
+                                _parsed_alpha = alpha_resp.json()
+                                alpha_data = dict(_parsed_alpha) if isinstance(_parsed_alpha, Mapping) else {}
                                 break
                             if alpha_resp.status_code in (204, 401) and not alpha_reauth_used and _a_try < 2:
                                 alpha_reauth_used = True
@@ -416,7 +474,7 @@ class BrainSimAPIMixin:
         return func_calls + infix_ops
 
     def _get_with_reauth(self, url: str, *, params: dict[str, Any] | None = None, timeout: float | None = None):
-        req_timeout = self.timeout if timeout is None else timeout
+        req_timeout = _sim_safe_float(self.timeout if timeout is None else timeout, 30.0, min_val=0.1, max_val=300.0)
         reauth_done = False
         resp = None
         for attempt in range(3):
@@ -486,9 +544,11 @@ class BrainSimAPIMixin:
         if not sel_clean or not combo_clean:
             return {"success": False, "status": "INVALID_SUPERALPHA_EXPR", "error": "Empty selection or combo expression"}
 
+        settings_map = dict(settings) if isinstance(settings, Mapping) else {}
         merged: dict[str, Any] = dict(DEFAULT_SIM_SETTINGS)
-        req_region = str((settings or {}).get("region") or "GLB").strip().upper() or "GLB"
+        req_region = str(settings_map.get("region") or "GLB").strip().upper() or "GLB"
         default_neut = "COUNTRY" if req_region == "GLB" else "SUBINDUSTRY"
+        safe_sel_limit = _sim_safe_int(selection_limit, 50, min_val=10, max_val=1000)
         merged.update({
             "instrumentType": "EQUITY",
             "region": req_region,
@@ -503,18 +563,18 @@ class BrainSimAPIMixin:
             "language": "FASTEXPR",
             "visualization": False,
             "maxTrade": "OFF",
-            "selectionLimit": max(10, min(1000, int(selection_limit))),
+            "selectionLimit": safe_sel_limit,
             "selectionHandling": str(selection_handling or "POSITIVE").strip().upper(),
             "componentActivation": str(component_activation or "IS").strip().upper(),
         })
-        if settings:
-            merged.update(dict(settings))
+        if settings_map:
+            merged.update(settings_map)
         reg_u = str(merged.get("region") or "GLB").strip().upper() or "GLB"
         merged["region"] = reg_u
-        merged["selectionLimit"] = max(10, min(1000, int(merged.get("selectionLimit") or selection_limit or 50)))
+        merged["selectionLimit"] = _sim_safe_int(merged.get("selectionLimit"), safe_sel_limit, min_val=10, max_val=1000)
         merged["selectionHandling"] = str(merged.get("selectionHandling") or selection_handling or "POSITIVE").strip().upper()
         merged["componentActivation"] = str(merged.get("componentActivation") or component_activation or "IS").strip().upper()
-        if reg_u == "GLB" and not (settings and settings.get("neutralization")):
+        if reg_u == "GLB" and not settings_map.get("neutralization"):
             merged["neutralization"] = "COUNTRY"
         payload = {
             "type": "SUPER",
@@ -569,7 +629,8 @@ class BrainSimAPIMixin:
                             hit_endpoint = url
                         if any(k in data for k in ("totalScore", "total_score", "score", "dailyScore", "daily_score")):
                             break
-            except Exception:
+            except Exception as _score_exc:
+                logger.debug("Challenge score endpoint %s failed: %s", url, _score_exc)
                 continue
 
         if not merged_payload:
@@ -707,8 +768,9 @@ class BrainSimAPIMixin:
             return []
         if not self.is_authenticated and not self.authenticate():
             return []
-        safe_limit = max(1, min(100, int(limit)))
-        safe_offset = max(0, int(offset))
+        safe_limit = _sim_safe_int(limit, 50, min_val=1, max_val=100)
+        safe_offset = _sim_safe_int(offset, 0, min_val=0)
+        safe_delay = _sim_safe_int(delay, 1, min_val=0, max_val=1)
         try:
             resp = self._get_with_reauth(
                 f"{self.BASE_URL}/data-fields",
@@ -716,18 +778,19 @@ class BrainSimAPIMixin:
                     "instrumentType": "EQUITY",
                     "region": region,
                     "universe": universe,
-                    "delay": int(delay),
+                    "delay": safe_delay,
                     "limit": safe_limit,
                     "offset": safe_offset,
                 },
-                timeout=min(self.timeout, 20.0),
+                timeout=min(_sim_safe_float(self.timeout, 20.0, min_val=0.1), 20.0),
             )
             if resp is None or resp.status_code != 200:
                 return []
             payload = resp.json() or {}
-            results = payload.get("results") if isinstance(payload, dict) else []
+            results = payload.get("results") if isinstance(payload, Mapping) else []
             return list(results) if isinstance(results, list) else []
-        except Exception:
+        except Exception as _df_exc:
+            logger.debug("fetch_data_fields failed: %s", _df_exc)
             return []
 
     def fetch_alpha_pnl(self, alpha_id: str) -> list[float]:
@@ -740,7 +803,10 @@ class BrainSimAPIMixin:
             data: dict[str, Any] = {}
             url = f"{self.BASE_URL}/alphas/{alpha_id}/recordsets/pnl"
             for attempt in range(4):
-                resp = self._get_with_reauth(url, timeout=min(self.timeout, 20.0))
+                resp = self._get_with_reauth(
+                    url,
+                    timeout=min(_sim_safe_float(self.timeout, 20.0, min_val=0.1), 20.0),
+                )
                 if resp is None or resp.status_code != 200:
                     return []
                 retry_hdr = resp.headers.get("Retry-After") if hasattr(resp, "headers") and resp.headers else None
@@ -751,21 +817,21 @@ class BrainSimAPIMixin:
                     if content:
                         try:
                             parsed = resp.json()
-                            if isinstance(parsed, dict) and parsed.get("records"):
-                                data = parsed
+                            if isinstance(parsed, Mapping) and parsed.get("records"):
+                                data = dict(parsed)
                                 break
                         except Exception as _json_exc:
                             logger.debug("Empty/unparseable JSON body during PnL retry: %s", _json_exc)
                     continue
                 if content:
                     parsed = resp.json() or {}
-                    data = parsed if isinstance(parsed, dict) else {}
+                    data = dict(parsed) if isinstance(parsed, Mapping) else {}
                 break
-            records = data.get("records") if isinstance(data, dict) else []
+            records = data.get("records") if isinstance(data, Mapping) else []
             out: list[float] = []
             for row in (records or []):
                 if isinstance(row, (list, tuple)) and len(row) >= 2:
-                    if row[1] is None:
+                    if row[1] is None or isinstance(row[1], bool):
                         continue
                     try:
                         val = float(row[1])
@@ -774,5 +840,6 @@ class BrainSimAPIMixin:
                     except (TypeError, ValueError):
                         continue
             return out
-        except Exception:
+        except Exception as _pnl_exc:
+            logger.debug("fetch_alpha_pnl failed for %s: %s", alpha_id, _pnl_exc)
             return []

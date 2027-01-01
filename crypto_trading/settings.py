@@ -17,6 +17,12 @@ import os
 import warnings
 from enum import Enum
 
+_P664_SETTINGS_HARDENING = True
+
+
+def _has_control_chars(val: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in val)
+
 
 class TradingMode(str, Enum):
     LOCAL_PAPER = "LOCAL_PAPER"
@@ -35,7 +41,7 @@ class Settings:
     def __init__(self, env: dict | None = None):
         self._env = env if env is not None else os.environ
 
-        raw_mode = self._env.get("TRADING_MODE", TradingMode.LOCAL_PAPER.value).strip().upper()
+        raw_mode = self._env_str("TRADING_MODE", TradingMode.LOCAL_PAPER.value).strip().upper()
         try:
             self.trading_mode = TradingMode(raw_mode)
         except ValueError:
@@ -48,22 +54,22 @@ class Settings:
                 stacklevel=2,
             )
 
-        raw_binance_main_key = self._env.get("BINANCE_API_KEY", "")
-        raw_binance_main_secret = self._env.get("BINANCE_API_SECRET", "")
-        raw_binance_test_key = self._env.get("BINANCE_TESTNET_API_KEY", "")
-        raw_binance_test_secret = self._env.get("BINANCE_TESTNET_API_SECRET", "")
+        raw_binance_main_key = self._env_str("BINANCE_API_KEY", "").strip()
+        raw_binance_main_secret = self._env_str("BINANCE_API_SECRET", "").strip()
+        raw_binance_test_key = self._env_str("BINANCE_TESTNET_API_KEY", "").strip()
+        raw_binance_test_secret = self._env_str("BINANCE_TESTNET_API_SECRET", "").strip()
         if self.trading_mode == TradingMode.BINANCE_TESTNET:
             self.binance_api_key = raw_binance_test_key or raw_binance_main_key
             self.binance_api_secret = raw_binance_test_secret or raw_binance_main_secret
         else:
             self.binance_api_key = raw_binance_main_key or raw_binance_test_key
             self.binance_api_secret = raw_binance_main_secret or raw_binance_test_secret
-        self.bitunix_api_key = self._env.get("BITUNIX_API_KEY", "")
-        self.bitunix_api_secret = self._env.get("BITUNIX_API_SECRET", "")
+        self.bitunix_api_key = self._env_str("BITUNIX_API_KEY", "").strip()
+        self.bitunix_api_secret = self._env_str("BITUNIX_API_SECRET", "").strip()
 
-        self.enable_live_trading = self._env.get("ENABLE_LIVE_TRADING", "")
-        self.live_operator_ack_version = self._env.get("LIVE_OPERATOR_ACK_VERSION", "")
-        self.allow_manual_testnet_order = self._env.get("ALLOW_MANUAL_TESTNET_ORDER", "").strip().upper()
+        self.enable_live_trading = self._env_str("ENABLE_LIVE_TRADING", "").strip()
+        self.live_operator_ack_version = self._env_str("LIVE_OPERATOR_ACK_VERSION", "").strip()
+        self.allow_manual_testnet_order = self._env_str("ALLOW_MANUAL_TESTNET_ORDER", "").strip().upper()
 
         self.max_order_notional_usdt = self._parse_finite_float(
             "MAX_ORDER_NOTIONAL_USDT", self._env.get("MAX_ORDER_NOTIONAL_USDT", "0")
@@ -76,8 +82,8 @@ class Settings:
         )
         self.max_leverage = self._parse_finite_float("MAX_LEVERAGE", self._env.get("MAX_LEVERAGE", "0"))
 
-        self.brain_simulation_enabled = self._env.get("BRAIN_SIMULATION_ENABLED", "false").lower() == "true"
-        self.brain_auto_submit_enabled = self._env.get("BRAIN_AUTO_SUBMIT_ENABLED", "false").lower() == "true"
+        self.brain_simulation_enabled = self._env_str("BRAIN_SIMULATION_ENABLED", "false").strip().lower() == "true"
+        self.brain_auto_submit_enabled = self._env_str("BRAIN_AUTO_SUBMIT_ENABLED", "false").strip().lower() == "true"
 
         self._validate()
 
@@ -89,8 +95,16 @@ class Settings:
         except (ValueError, TypeError):
             return 0.0
 
+    def _env_str(self, key: str, default: str = "") -> str:
+        raw = self._env.get(key, default)
+        if raw is None:
+            return default
+        return str(raw)
+
     @staticmethod
     def _parse_finite_float(name: str, val: str | float | int | None) -> float:
+        if isinstance(val, bool):
+            raise ValueError(f"Invalid boolean numeric setting for {name}: {val!r}")
         if val is None or (isinstance(val, str) and not val.strip()):
             return 0.0
         try:
@@ -99,6 +113,8 @@ class Settings:
             return 0.0
         if not math.isfinite(f):
             raise ValueError(f"Invalid non-finite numeric setting for {name}: {val!r}")
+        if f < 0.0:
+            raise ValueError(f"Invalid negative numeric setting for {name}: {val!r}")
         return f
 
     @property
@@ -121,8 +137,8 @@ class Settings:
             "max_leverage",
         ):
             val = getattr(self, attr_name, 0.0)
-            if not math.isfinite(float(val)):
-                raise ValueError(f"Settings.{attr_name} must be finite, got {val!r}")
+            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) < 0.0:
+                raise ValueError(f"Settings.{attr_name} must be a non-negative finite number, got {val!r}")
 
         raw_main_key = self._env.get("BINANCE_API_KEY", "")
         raw_test_key = self._env.get("BINANCE_TESTNET_API_KEY", "")
@@ -136,17 +152,24 @@ class Settings:
         if self.trading_mode == TradingMode.BITUNIX_LIVE:
             if testnet_flags:
                 raise ValueError(f"BITUNIX_LIVE cannot be combined with testnet flags: {testnet_flags}")
-            bitunix_url = str(self._env.get("BITUNIX_BASE_URL", "")).strip().lower()
-            if "testnet" in bitunix_url or "sandbox" in bitunix_url:
-                raise ValueError("BITUNIX_LIVE cannot use a testnet or sandbox BITUNIX_BASE_URL")
-            if self.bitunix_api_key and raw_test_key and self.bitunix_api_key == raw_test_key:
+            bitunix_url = self._env_str("BITUNIX_BASE_URL", "").strip().lower()
+            if bitunix_url:
+                if not bitunix_url.startswith("https://"):
+                    raise ValueError("BITUNIX_LIVE BITUNIX_BASE_URL must use https://")
+                if any(tok in bitunix_url for tok in ("testnet", "sandbox", "paper", "demo", "localhost", "127.0.0.1")):
+                    raise ValueError("BITUNIX_LIVE cannot use a testnet, sandbox, or local BITUNIX_BASE_URL")
+            raw_test_key_clean = self._env_str("BINANCE_TESTNET_API_KEY", "").strip()
+            raw_test_secret_clean = self._env_str("BINANCE_TESTNET_API_SECRET", "").strip()
+            if self.bitunix_api_key and raw_test_key_clean and self.bitunix_api_key == raw_test_key_clean:
                 raise ValueError("BITUNIX_LIVE cannot reuse BINANCE_TESTNET_API_KEY")
-            if self.bitunix_api_secret and raw_test_secret and self.bitunix_api_secret == raw_test_secret:
+            if self.bitunix_api_secret and raw_test_secret_clean and self.bitunix_api_secret == raw_test_secret_clean:
                 raise ValueError("BITUNIX_LIVE cannot reuse BINANCE_TESTNET_API_SECRET")
             if self.enable_live_trading != "I_UNDERSTAND_THE_RISK":
                 raise ValueError("BITUNIX_LIVE requires ENABLE_LIVE_TRADING='I_UNDERSTAND_THE_RISK'")
             if not self.bitunix_api_key or not self.bitunix_api_secret:
                 raise ValueError("BITUNIX_LIVE requires non-empty BITUNIX_API_KEY and BITUNIX_API_SECRET")
+            if _has_control_chars(self.bitunix_api_key) or _has_control_chars(self.bitunix_api_secret):
+                raise ValueError("BITUNIX_LIVE credentials must not contain control characters")
             if self.live_operator_ack_version != self.EXPECTED_OPERATOR_ACK_VERSION:
                 raise ValueError(
                     f"BITUNIX_LIVE requires LIVE_OPERATOR_ACK_VERSION='{self.EXPECTED_OPERATOR_ACK_VERSION}', got '{self.live_operator_ack_version}'"
@@ -188,6 +211,8 @@ def get_settings() -> Settings:
 
 def reset_settings(new_settings: Settings | None = None) -> Settings:
     global _DEFAULT_SETTINGS
+    if new_settings is not None and not isinstance(new_settings, Settings):
+        raise TypeError("new_settings must be a Settings instance or None")
     _DEFAULT_SETTINGS = new_settings
     return get_settings()
 

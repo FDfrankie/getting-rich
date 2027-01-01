@@ -89,9 +89,11 @@ def send_line_reply_message(
         if channel_access_token is not None
         else os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
     )
+    _reply_guard = "P659_LINE_REPLY_HEADER_GUARD"
+    _ = _reply_guard
     token = raw_token.strip() if isinstance(raw_token, str) else ""
     clean_reply_token = reply_token.strip() if isinstance(reply_token, str) else ""
-    if not token or not clean_reply_token:
+    if not token or not clean_reply_token or any(c in token for c in ("\r", "\n")) or any(c in clean_reply_token for c in ("\r", "\n")):
         return {"ok": False, "skipped": True, "reason": "LINE_REPLY_NOT_CONFIGURED"}
     if messages is None:
         msg_seq: list[Any] = []
@@ -102,11 +104,11 @@ def send_line_reply_message(
             msg_seq = list(messages)
         except TypeError:
             msg_seq = []
-    msg_objs = [{"type": "text", "text": str(m)[:4900]} for m in msg_seq[:5] if m is not None and str(m).strip()]
+    msg_objs = [{"type": "text", "text": str(m).strip()[:4900]} for m in msg_seq[:5] if m is not None and str(m).strip()]
     if not msg_objs:
         return {"ok": False, "skipped": True, "reason": "EMPTY_MESSAGES"}
 
-    body = json.dumps({"replyToken": clean_reply_token, "messages": msg_objs}, ensure_ascii=False).encode("utf-8")
+    body = json.dumps({"replyToken": clean_reply_token, "messages": msg_objs}, ensure_ascii=False, allow_nan=False).encode("utf-8")
     req = urllib.request.Request(
         LINE_REPLY_ENDPOINT,
         data=body,
@@ -369,10 +371,21 @@ def push_restart_complete_notice(
     except Exception as _srm_exc:
         _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 341, _srm_exc)
 
-    port = (os.getenv("LINE_WEBHOOK_PORT") or "8788").strip() or "8788"
+    _restart_guard = "P659_LINE_RESTART_NOTICE_GUARD"
+    _ = _restart_guard
+    raw_port = (os.getenv("LINE_WEBHOOK_PORT") or "8788").strip()
+    try:
+        port_num = int(raw_port)
+        port = str(port_num) if 1 <= port_num <= 65535 else "8788"
+    except ValueError:
+        port = "8788"
+    try:
+        checks = max(1, min(int(max_checks), 20))
+    except (TypeError, ValueError):
+        checks = 3
     url = health_url or f"http://127.0.0.1:{port}/health"
     webhook_ok = False
-    for idx in range(max(1, int(max_checks))):
+    for idx in range(checks):
         try:
             req = urllib.request.Request(url, method="GET")
             with urllib.request.urlopen(req, timeout=3.0) as resp:
@@ -381,7 +394,7 @@ def push_restart_complete_notice(
                     break
         except Exception as _srm_exc:
             _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 354, _srm_exc)
-        if idx + 1 < max_checks:
+        if idx + 1 < checks:
             sleep_fn(2.0)
 
     head_patch = ""
@@ -389,7 +402,8 @@ def push_restart_complete_notice(
         reg_p = Path(root) / "PATCH_REGISTRY.json"
         if reg_p.is_file():
             reg = json.loads(reg_p.read_text(encoding="utf-8"))
-            head_patch = str(reg.get("head_applied_patch") or "").strip()
+            if isinstance(reg, dict):
+                head_patch = str(reg.get("head_applied_patch") or "").strip()
     except Exception as _srm_exc:
         _logger.debug("Suppressed %s at line_bot_handler.py:%d: %s", type(_srm_exc).__name__, 365, _srm_exc)
 
@@ -403,7 +417,13 @@ def push_restart_complete_notice(
         msg = f"✅ 平滑重啟完成（{target_label}{ver_part}｜Webhook 正常），新補包已全部載入。"
     else:
         msg = f"⚠️ 平滑重啟已執行完畢（{target_label}{ver_part}｜Webhook 啟動中），請稍候幾秒。"
-    res = pusher(msg) if pusher is not None else {"ok": False, "skipped": True}
+    if pusher is not None:
+        try:
+            res = pusher(msg)
+        except Exception as _push_exc:
+            res = {"ok": False, "error": str(_push_exc)[:200]}
+    else:
+        res = {"ok": False, "skipped": True}
     if not isinstance(res, dict) or not res.get("ok"):
         record_pending_line_notice(resolve_local_state_dir(), msg, category="restart")
     return {"ok": True, "webhook_ok": webhook_ok, "head_patch": head_patch, "message": msg, "push": res}
@@ -2609,12 +2629,6 @@ def handle_line_text_command(
 
     cmd = " ".join(str(text or "").strip().split())
     low = cmd.lower()
-    _route_key = _lv2_classify_command(cmd)
-    if _route_key == "quota_status" and cmd in ("配額", "quota"):
-        rep = _build_today_submissions_report(proj_root, sdir)
-        if reply_token:
-            _replier_with_notices(reply_token, [rep])
-        return {"ok": True, "action": "QUOTA_STATUS", "route": _route_key, "text": rep}
     proj_root = root or Path(__file__).resolve().parent.parent
     sdir = state_dir or resolve_local_state_dir()
 
@@ -2639,6 +2653,13 @@ def handle_line_text_command(
             except Exception as _pend_exc:
                 _logger.debug("_replier_with_notices pending notice pop skipped: %s", _pend_exc)
         return replier(rt, out_msgs[:5])
+
+    _route_key = _lv2_classify_command(cmd)
+    if _route_key == "quota_status" and low in ("配額", "quota"):
+        rep = _build_today_submissions_report(proj_root, sdir)
+        if reply_token:
+            _replier_with_notices(reply_token, [rep])
+        return {"ok": True, "action": "QUOTA_STATUS", "route": _route_key, "text": rep, "message": rep}
 
     if cmd in ("Persona 驗證", "驗證", "重登") or low in ("persona", "reauth", "login"):
         cooldown_until = _is_auth_cooldown_active(sdir)

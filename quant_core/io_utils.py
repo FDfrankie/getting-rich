@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import random
 import threading
@@ -12,6 +13,39 @@ from pathlib import Path
 from typing import Any
 
 _logger = logging.getLogger(__name__)
+
+
+_P655_IO_UTILS_RETRY_AND_PATH_GUARD = True
+
+
+def _safe_retries(val: Any, default: int) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        rf = float(val)
+        if math.isfinite(rf):
+            return max(1, min(50, int(rf)))
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return default
+
+
+def _safe_delay(val: Any, default: float, *, max_delay: float = 1.5) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        df = float(val)
+        if math.isfinite(df) and df >= 0.0:
+            return min(max_delay, df)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return default
+
+
+def _require_path(path: Path | str, label: str) -> Path:
+    if path is None or (isinstance(path, str) and not path.strip()):
+        raise ValueError(f"{label} must be a non-empty Path or str")
+    return Path(path)
 
 
 def _is_transient_win_lock_error(exc: BaseException) -> bool:
@@ -29,9 +63,10 @@ def atomic_replace_with_retry(
     max_retries: int = 8,
     base_delay: float = 0.05,
 ) -> Path:
-    src_p = Path(src)
-    dst_p = Path(dst)
-    retries = max(1, min(50, int(max_retries))) if not isinstance(max_retries, bool) else 8
+    src_p = _require_path(src, "src")
+    dst_p = _require_path(dst, "dst")
+    retries = _safe_retries(max_retries, 8)
+    safe_base = _safe_delay(base_delay, 0.05, max_delay=1.5)
     for attempt in range(retries):
         try:
             os.replace(src_p, dst_p)
@@ -39,7 +74,7 @@ def atomic_replace_with_retry(
         except Exception as exc:
             if (not _is_transient_win_lock_error(exc)) or attempt >= (retries - 1):
                 raise
-            delay_s = min(1.5, float(base_delay) * (1.7 ** attempt) + random.uniform(0.0, 0.03))
+            delay_s = min(1.5, safe_base * (1.7 ** attempt) + random.uniform(0.0, 0.03))
             time.sleep(delay_s)
     return dst_p
 
@@ -50,8 +85,9 @@ def atomic_read_bytes(
     max_retries: int = 5,
     base_delay: float = 0.03,
 ) -> bytes:
-    target = Path(path)
-    retries = max(1, min(50, int(max_retries))) if not isinstance(max_retries, bool) else 5
+    target = _require_path(path, "path")
+    retries = _safe_retries(max_retries, 5)
+    safe_base = _safe_delay(base_delay, 0.03, max_delay=0.8)
     for attempt in range(retries):
         try:
             with target.open("rb") as fh:
@@ -59,7 +95,7 @@ def atomic_read_bytes(
         except Exception as exc:
             if (not _is_transient_win_lock_error(exc)) or attempt >= (retries - 1):
                 raise
-            delay_s = min(0.8, float(base_delay) * (1.7 ** attempt) + random.uniform(0.0, 0.02))
+            delay_s = min(0.8, safe_base * (1.7 ** attempt) + random.uniform(0.0, 0.02))
             time.sleep(delay_s)
     raise RuntimeError(f"Unreachable retry loop for {target}")
 

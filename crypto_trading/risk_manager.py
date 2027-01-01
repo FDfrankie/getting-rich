@@ -716,9 +716,11 @@ class RiskManager:
                 if edge_parsed is None:
                     reasons.append("INVALID_EXPECTED_EDGE")
                 else:
+                    _ot_u = str(order_type or "").strip().upper()
+                    _is_maker_ot = _ot_u in ("LIMIT", "LIMIT_MAKER", "POST_ONLY", "GTX")
                     cost_res = self.evaluate_kb_execution_cost(
                         edge_parsed,
-                        entry_mode=str(ctx.get("entry_mode") or ("maker" if order_type.upper() == "LIMIT" else "taker")),
+                        entry_mode=str(ctx.get("entry_mode") or ("maker" if _is_maker_ot else "taker")),
                         exit_mode=str(ctx.get("exit_mode") or "maker"),
                         funding_rate_8h=float(self._safe_finite(ctx.get("funding_rate_8h")) or 0.0),
                         slippage_bps=ctx.get("slippage_bps"),
@@ -814,6 +816,7 @@ class RiskManager:
         entry_mode: str = "maker",
         exit_mode: str = "maker",
         funding_rate_8h: float = 0.0,
+        signal_dir: float = 1.0,
         slippage_bps: float | None = None,
         kb_rules: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -823,14 +826,20 @@ class RiskManager:
             return {"allowed": False, "reason": f"KB_COST_BARRIER_INVALID_EDGE({expected_edge})"}
         maker_bps = float(cfg.get("maker_fee_bps", 2.0) or 2.0)
         taker_bps = float(cfg.get("taker_fee_bps", 5.0) or 5.0)
-        in_fee = (maker_bps if str(entry_mode).lower() == "maker" else taker_bps) / 10000.0
-        out_fee = (maker_bps if str(exit_mode).lower() == "maker" else taker_bps) / 10000.0
+        _maker_modes = {"maker", "limit_maker", "post_only", "gtx"}
+        _entry_is_maker = str(entry_mode or "").strip().lower() in _maker_modes
+        _exit_is_maker = str(exit_mode or "").strip().lower() in _maker_modes
+        in_fee = (maker_bps if _entry_is_maker else taker_bps) / 10000.0
+        out_fee = (maker_bps if _exit_is_maker else taker_bps) / 10000.0
         if slippage_bps is None:
-            slip_raw = float(cfg.get("default_slippage_bps", 1.5) if str(entry_mode).lower() == "maker" else cfg.get("taker_slippage_bps", 5.0))
+            slip_raw = float(cfg.get("default_slippage_bps", 1.5) if _entry_is_maker else cfg.get("taker_slippage_bps", 5.0))
         else:
             slip_raw = float(cls._safe_finite(slippage_bps) or 0.0)
         slip_pct = max(0.0, slip_raw) / 10000.0
-        fr_cost = max(0.0, float(cls._safe_finite(funding_rate_8h) or 0.0))
+        fr_val = float(cls._safe_finite(funding_rate_8h) or 0.0)
+        dir_val = float(cls._safe_finite(signal_dir) or 1.0)
+        adverse_carry = fr_val if dir_val >= 0.0 else -fr_val
+        fr_cost = max(0.0, adverse_carry)
         mult = max(1.0, float(cfg.get("min_edge_cost_mult", 1.5) or 1.5))
         total_cost = in_fee + out_fee + slip_pct + fr_cost
         req_edge = total_cost * mult

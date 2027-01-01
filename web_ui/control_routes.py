@@ -242,17 +242,31 @@ class ControlRoutesMixin:
         *,
         extra_headers: list[tuple[str, str]] | None = None,
     ):
+        import math
+        from decimal import Decimal as _RespDecimal
+
+        _ctrl_guard = "P661_CONTROL_ROUTES_JSON_AND_BODY_GUARD"
+        _ = _ctrl_guard
+
         def _sanitize_json_obj(_obj: Any) -> Any:
+            if isinstance(_obj, bool) or _obj is None:
+                return _obj
+            if isinstance(_obj, _RespDecimal):
+                return float(_obj) if _obj.is_finite() else None
             if isinstance(_obj, float):
                 return _obj if math.isfinite(_obj) else None
+            if hasattr(_obj, "item") and callable(_obj.item):
+                try:
+                    return _sanitize_json_obj(_obj.item())
+                except Exception:
+                    return str(_obj)
             if isinstance(_obj, dict):
-                return {k: _sanitize_json_obj(v) for k, v in _obj.items()}
-            if isinstance(_obj, (list, tuple)):
+                return {str(k): _sanitize_json_obj(v) for k, v in _obj.items()}
+            if isinstance(_obj, (list, tuple, set)):
                 return [_sanitize_json_obj(v) for v in _obj]
             return _obj
 
-        import math
-        body = json.dumps(_sanitize_json_obj(data), ensure_ascii=False, allow_nan=False).encode("utf-8")
+        body = json.dumps(_sanitize_json_obj(data), ensure_ascii=False, allow_nan=False, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -268,7 +282,7 @@ class ControlRoutesMixin:
             self.end_headers()
             self.wfile.write(body)
             self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as _write_exc:
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError) as _write_exc:
             _logger.debug("JSON response write aborted: %s", _write_exc)
 
     def _send_error_json(self, code: str, message: str, status: int = 400, retryable: bool = False):
@@ -304,7 +318,15 @@ class ControlRoutesMixin:
         return self._send_error_json("METHOD_NOT_ALLOWED", "DELETE method is not supported", status=405)
 
     def _read_json_body(self) -> tuple[bool, dict[str, Any]]:
-        raw_len = self.headers.get("Content-Length") if getattr(self, "headers", None) else None
+        hdrs = getattr(self, "headers", None)
+        if hdrs is not None and hasattr(hdrs, "get_all"):
+            all_lens = [str(v or "").strip() for v in (hdrs.get_all("Content-Length") or []) if str(v or "").strip() != ""]
+            if len(all_lens) > 1 and len(set(all_lens)) > 1:
+                self._send_error_json("INVALID_CONTENT_LENGTH", "Conflicting Content-Length headers", status=400)
+                return False, {}
+            raw_len = all_lens[0] if all_lens else None
+        else:
+            raw_len = hdrs.get("Content-Length") if hdrs else None
         if raw_len is None or str(raw_len).strip() == "":
             self._send_error_json("LENGTH_REQUIRED", "Content-Length header is required", status=411)
             return False, {}
@@ -323,16 +345,29 @@ class ControlRoutesMixin:
             self._body_drained = True
             return True, {}
         self._body_drained = True
-        raw_body = self.rfile.read(length)
+        try:
+            raw_body = self.rfile.read(length)
+        except TimeoutError:
+            self._send_error_json("REQUEST_TIMEOUT", "Timed out reading request body", status=408, retryable=True)
+            return False, {}
+        except OSError:
+            self._send_error_json("BODY_READ_ERROR", "Failed to read request body", status=400)
+            return False, {}
+        if not isinstance(raw_body, (bytes, bytearray)) or len(raw_body) < length:
+            self._send_error_json("INCOMPLETE_BODY", "Request body shorter than Content-Length", status=400)
+            return False, {}
         if len(raw_body) > 1_048_576:
             self._send_error_json("PAYLOAD_TOO_LARGE", "Request payload exceeds 1 MiB limit", status=413)
             return False, {}
         try:
-            parsed_body = json.loads(raw_body.decode("utf-8"))
+            parsed_body = json.loads(bytes(raw_body).decode("utf-8"))
         except Exception:
             self._send_error_json("INVALID_JSON", "Malformed JSON request body", status=400)
             return False, {}
-        return True, parsed_body if isinstance(parsed_body, dict) else {}
+        if not isinstance(parsed_body, dict):
+            self._send_error_json("INVALID_JSON", "JSON request body must be an object", status=400)
+            return False, {}
+        return True, parsed_body
 
     def _handle_auth_session_post(self, post_data: dict[str, Any]):
         expected_token = get_env("WEB_UI_AUTH_TOKEN", "")

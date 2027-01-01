@@ -278,7 +278,7 @@ def load_region_field_index(
     global_field_regions: dict[str, set[str]] = {}
     if fp.exists():
         try:
-            raw = json.loads(fp.read_text(encoding="utf-8"))
+            raw = json.loads(fp.read_text(encoding="utf-8-sig"))
             regs = raw.get("regions") if isinstance(raw, Mapping) else {}
             if isinstance(regs, Mapping):
                 for reg, ds_map in regs.items():
@@ -305,7 +305,7 @@ def load_region_field_index(
         live_cat = state_dir / "brain_live_catalog_full.json.gz"
         if live_cat.exists():
             try:
-                with gzip.open(live_cat, "rt", encoding="utf-8") as gz_f:
+                with gzip.open(live_cat, "rt", encoding="utf-8-sig") as gz_f:
                     cat = json.load(gz_f)
                 fb = cat.get("fields_by_dataset") if isinstance(cat, Mapping) else {}
                 if isinstance(fb, Mapping):
@@ -361,7 +361,7 @@ def is_expression_region_compatible(
     field_index: Mapping[str, Any] | None,
 ) -> tuple[bool, str]:
     """Reject expressions referencing quarantined fields or fields unavailable in the target region."""
-    if not field_index:
+    if not isinstance(field_index, Mapping) or not field_index:
         return True, "NO_INDEX"
     reg_u = str(region or "USA").strip().upper() or "USA"
     fields = extract_data_fields(expr)
@@ -379,7 +379,11 @@ def is_expression_region_compatible(
     if not reg_fields:
         return True, "REGION_NOT_CACHED"
 
-    reg_ds_cnt = int(ds_counts.get(reg_u, 0) or 0)
+    raw_ds_cnt = ds_counts.get(reg_u, 0)
+    try:
+        reg_ds_cnt = 0 if isinstance(raw_ds_cnt, bool) or raw_ds_cnt is None else int(float(raw_ds_cnt))
+    except (TypeError, ValueError, OverflowError):
+        reg_ds_cnt = 0
     for f in fields:
         if f in UNIVERSAL_BASE_FIELDS or f in reg_fields:
             continue
@@ -465,11 +469,25 @@ def has_outer_orthogonalization_ast(expr: str, *, ops: frozenset[str] = _STRUCT_
     cur = _strip_top_level_numeric_scaling(_last_top_level_stmt(str(expr or "")))
     if not cur:
         return False
-    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)$", cur, flags=re.DOTALL)
-    if not m:
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(", cur)
+    if not m or not cur.endswith(")"):
+        return False
+    open_idx = cur.find("(")
+    depth = 0
+    closes_at_end = False
+    for idx in range(open_idx, len(cur)):
+        ch = cur[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                closes_at_end = (idx == len(cur) - 1)
+                break
+    if not closes_at_end:
         return False
     fn = m.group(1).lower()
-    args_raw = m.group(2)
+    args_raw = cur[open_idx + 1 : -1]
     if fn in ops:
         return True
     if fn not in _OUTER_ORTHO_WRAPPERS:
@@ -752,12 +770,15 @@ class CorrImmuneTracker:
             return True, f"EXHAUSTED_CORR_CLUSTER({fails})"
         return False, "OK"
 
-    def dataset_corr_penalty(self, region: str, fields: Sequence[str]) -> float:
+    def dataset_corr_penalty(self, region: str, fields: Sequence[str] | None) -> float:
         """Return a penalty score (>= 0) reflecting repeated FAILED_CORR hits on a dataset's fields."""
+        if not fields:
+            return 0.0
+        field_iter: Sequence[str] = [fields] if isinstance(fields, str) else fields
         reg_u = str(region or "USA").strip().upper() or "USA"
         total_fails = 0
         total_subs = 0
-        for f in fields:
+        for f in field_iter:
             fl = str(f or "").strip()
             if fl.lower().startswith("vec:"):
                 fl = fl[4:].strip()

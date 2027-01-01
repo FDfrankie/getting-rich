@@ -370,12 +370,13 @@ def recommend_execution_mode(
         return "MARKET", False, "IOC"
     sp = _safe_finite_float(spread_bps)
     er = _safe_finite_float(expected_return)
-    if sp is not None and sp <= 1.0 and er is not None and er >= 0.0080:
+    if sp is not None and 0.0 <= sp <= 1.0 and er is not None and er >= 0.0080:
         return "MARKET", False, "IOC"
     return "LIMIT", True, "GTX"
 
 
 _P430_COST_BARRIER_FEE_CAP_AND_REGIME_SCALE = True
+_P634_EXECUTION_COST_FILTER_HARDENING = True
 
 
 def evaluate_usdt_cost_barrier(
@@ -407,7 +408,8 @@ def evaluate_usdt_cost_barrier(
     eff_slip = 0.00005 if (slippage is None and is_both_maker) else (0.00030 if slippage is None else slippage)
     raw_regime_mult = _safe_finite_float(regime_edge_multiplier)
     eff_regime_mult = raw_regime_mult if (raw_regime_mult is not None and raw_regime_mult > 1.0) else 1.0
-    eff_edge_multiple = minimum_edge_multiple * eff_regime_mult
+    parsed_min_mult = _safe_finite_float(minimum_edge_multiple)
+    eff_edge_multiple = (parsed_min_mult * eff_regime_mult) if parsed_min_mult is not None else float("nan")
     dec = evaluate_cost_barrier(
         expected_return=expected_return,
         explicit_fee=rt_fee,
@@ -420,7 +422,15 @@ def evaluate_usdt_cost_barrier(
     if dec.trade_allowed and max_fee_to_gross_ratio is not None:
         cap_ratio = _safe_finite_float(max_fee_to_gross_ratio)
         gross_val = _safe_finite_float(expected_return)
-        if cap_ratio is not None and cap_ratio > 0.0 and gross_val is not None and gross_val > 0.0:
+        if cap_ratio is None or cap_ratio <= 0.0:
+            return TradeGateDecision(
+                trade_allowed=False,
+                cost_estimate=dec.cost_estimate,
+                minimum_edge_multiple=dec.minimum_edge_multiple,
+                required_net_edge=float("inf"),
+                reason="NO_TRADE_INVALID_FEE_CAP",
+            )
+        if gross_val is not None and gross_val > 0.0:
             fee_ratio = dec.cost_estimate.explicit_fee / gross_val
             if fee_ratio > cap_ratio:
                 return TradeGateDecision(

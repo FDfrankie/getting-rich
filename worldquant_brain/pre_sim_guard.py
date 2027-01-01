@@ -27,6 +27,8 @@ _NORM_OPS: frozenset[str] = frozenset({
     "group_zscore",
     "winsorize",
     "group_neutralize",
+    "group_scale",
+    "group_normalize",
     "quantile",
     "scale",
     "normalize",
@@ -273,7 +275,7 @@ class PreSimSevenGateGuard:
             from worldquant_brain.corr_immune import has_outer_orthogonalization_ast
             has_outer_ortho = bool(has_outer_orthogonalization_ast(expr))
         except Exception as _ho_exc:
-            _logger.debug("has_outer_orthogonalization_ast unavailable: %s", _ho_exc)
+            _logger.warning("has_outer_orthogonalization_ast unavailable: %s", _ho_exc)
             has_outer_ortho = False
         penalty = 0
         occ = self.self_corr_fields.get((reg, dly))
@@ -366,13 +368,26 @@ class PreSimSevenGateGuard:
                     _wv = int(_w_tok)
                     if _wv > 0 and _wv not in windows:
                         windows.append(_wv)
-        if reg == "GBR" and windows and max(windows) < 63:
-            return {
-                "passed": False,
-                "blocked_gate": "GBR_SHORT_WINDOW",
-                "reason": f"PRE_SIM_GBR_SHORT_WINDOW(max={max(windows)}<63)",
-                "penalty": 0,
-            }
+        if reg == "GBR" and windows:
+            gbr_windows = []
+            for _w_op in (
+                "ts_delta", "ts_mean", "ts_std_dev", "ts_sum", "ts_zscore", "ts_rank",
+                "ts_decay_linear", "ts_av_diff", "ts_scale", "ts_skewness",
+                "ts_arg_max", "ts_arg_min", "ts_corr", "ts_covariance", "ts_regression",
+            ):
+                for _w_call in _extract_func_calls(expr, _w_op):
+                    _w_args = _split_top_args(_w_call)
+                    _w_idx = 2 if _w_op in ("ts_corr", "ts_covariance", "ts_regression") else 1
+                    _w_tok = _w_args[_w_idx].strip() if len(_w_args) > _w_idx else ""
+                    if _w_tok.isdigit() and int(_w_tok) > 0:
+                        gbr_windows.append(int(_w_tok))
+            if gbr_windows and max(gbr_windows) < 63:
+                return {
+                    "passed": False,
+                    "blocked_gate": "GBR_SHORT_WINDOW",
+                    "reason": f"PRE_SIM_GBR_SHORT_WINDOW(max={max(gbr_windows)}<63)",
+                    "penalty": 0,
+                }
 
         if dly == 1 and windows and max(windows) <= 3 and not (ops & _SMOOTH_OPS):
             return {

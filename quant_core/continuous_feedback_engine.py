@@ -37,6 +37,9 @@ def _compact_symbol(raw: str) -> str:
     return _normalize_symbol(raw).replace("/", "")
 
 
+_P652_CFE_JSON_SANITIZE_AND_GUARD = True
+
+
 def _safe_float(val: Any, default: float = 0.0) -> float:
     if val is None or isinstance(val, bool):
         return default
@@ -45,6 +48,18 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return f if math.isfinite(f) else default
     except (TypeError, ValueError):
         return default
+
+
+def _sanitize_json_payload(obj: Any) -> Any:
+    if isinstance(obj, bool) or obj is None or isinstance(obj, (int, str)):
+        return obj
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, Mapping):
+        return {str(k): _sanitize_json_payload(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json_payload(v) for v in obj]
+    return obj
 
 
 def _count_funnel_rows(db_path: Path) -> int:
@@ -230,11 +245,26 @@ def run_brain_feedback_cycle(
     prev_corr_ece = _safe_float(prev_meta.get("corr_ece"), 0.0) if prev_meta.get("corr_ece") is not None else 0.0
     prev_oof_corr_auc = _safe_float(prev_meta.get("oof_corr_auc"), 0.0)
     prev_oof_corr_ece = _safe_float(prev_meta.get("oof_corr_ece"), 0.0) if prev_meta.get("oof_corr_ece") is not None else 0.0
+    prev_val_corr_recall = _safe_float(prev_meta.get("val_corr_recall"), 1.0) if prev_meta.get("val_corr_recall") is not None else 1.0
+    prev_slices = prev_meta.get("corr_region_delay_metrics") if isinstance(prev_meta.get("corr_region_delay_metrics"), Mapping) else {}
+    has_inverted_slice = False
+    for _sk, _sv in prev_slices.items():
+        if not isinstance(_sv, Mapping):
+            continue
+        _sn = int(_sv.get("n") or 0)
+        _spr = _safe_float(_sv.get("pos_rate"), 0.0)
+        _spos = int(round(_sn * _spr))
+        _sauc = _sv.get("auc")
+        if _sn >= 10 and _spos >= 2 and _sauc is not None and _safe_float(_sauc, 1.0) < 0.40:
+            has_inverted_slice = True
+            break
     corr_degraded = bool(
         (prev_corr_auc > 0.0 and prev_corr_auc < 0.68)
         or prev_corr_ece > 0.12
         or (prev_oof_corr_auc > 0.0 and prev_oof_corr_auc < 0.65)
         or prev_oof_corr_ece > 0.15
+        or prev_val_corr_recall < 0.60
+        or has_inverted_slice
     )
     last_attempt_rows = max(
         int(prev_brain_state.get("last_retrain_attempt_total_rows") or 0),
@@ -539,7 +569,7 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path, *, min_boost_prof
 
     multipliers: dict[str, float] = {}
     low_sample_blocked: list[str] = []
-    min_tr = max(1, int(min_boost_profile_trades))
+    min_tr = max(1, int(_safe_float(min_boost_profile_trades, 60.0)))
     for nsym in all_syms:
         mult = 1.0
         if nsym == top_rp_sym and port_sharpe > 0.50:
@@ -575,7 +605,11 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path, *, min_boost_prof
         "portfolio_sharpe_2x": round(_safe_float(rp_data.get("portfolio_sharpe_2x"), port_sharpe), 4),
         "portfolio_max_dd_pct": round(port_max_dd, 4),
         "daily_corr": daily_corr,
-        "hrp_weights": dict(rp_data.get("hrp_weights") or rp_weights or {"XRP/USDT": 0.736, "ETH/USDT": 0.264}),
+        "hrp_weights": dict(
+            rp_data.get("hrp_weights")
+            if isinstance(rp_data.get("hrp_weights"), Mapping) and rp_data.get("hrp_weights")
+            else (rp_weights or {"XRP/USDT": 0.736, "ETH/USDT": 0.264})
+        ),
         "vol_regime_scale": round(_safe_float(rp_data.get("vol_regime_scale"), 1.0), 4),
         "orthogonal_research_verdict": str(rp_data.get("orthogonal_research_verdict") or "RETAIN_2LEG_XRP_VSF_ETH_VT_TSMOM_P501"),
         "filtered_test_rows_count": filtered_test_rows_count,
@@ -878,7 +912,9 @@ def run_continuous_feedback_cycle(
                                 for _lst_k in ("excluded_ic60", "allocations"):
                                     for _ent in (_sv.get(_lst_k) or ()):
                                         if isinstance(_ent, Mapping) and _ent.get("alpha_id") and _ent.get("ic_sharpe") is not None:
-                                            _prev_ic_map[str(_ent["alpha_id"])] = float(_ent["ic_sharpe"])
+                                            _ic_val = _safe_float(_ent.get("ic_sharpe"), float("nan"))
+                                            if math.isfinite(_ic_val):
+                                                _prev_ic_map[str(_ent["alpha_id"])] = _ic_val
                         except Exception:
                             _prev_ic_map = {}
                     _osm_alphas: list[dict[str, Any]] = []
@@ -918,7 +954,8 @@ def run_continuous_feedback_cycle(
                                             _clean_p = [v for v in _clean_p if math.isfinite(v)]
                                             if _clean_p:
                                                 _osm_pnl[_aid_s] = _clean_p
-                                    except Exception:
+                                    except Exception as _pnl_exc:
+                                        _logger.debug("osmosis pnl_diffs_json parse skipped for %s: %s", _aid_s, _pnl_exc)
                                         continue
                         finally:
                             _conn_osm.close()
@@ -1082,11 +1119,12 @@ def run_continuous_feedback_cycle(
         except Exception as _sm_exc:
             payload["srm_maintenance"] = {"ok": False, "error": str(_sm_exc)}
         state_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(state_path, payload, indent=2, ensure_ascii=False, allow_nan=False)
+        safe_payload = _sanitize_json_payload(payload)
+        atomic_write_json(state_path, safe_payload, indent=2, ensure_ascii=False, allow_nan=False)
         hist_path = st_dir / DEFAULT_HISTORY_FILENAME
         try:
             hist_path.parent.mkdir(parents=True, exist_ok=True)
-            compact = {
+            compact = _sanitize_json_payload({
                 "ts": now_utc,
                 "scope": eff_scope,
                 "brain_retrained": payload["brain"].get("retrained"),
@@ -1094,7 +1132,7 @@ def run_continuous_feedback_cycle(
                 "brain_corr_auc": payload["brain"].get("corr_auc"),
                 "brain_rec_thr": payload["brain"].get("recommended_corr_threshold"),
                 "crypto_mults": payload["crypto"].get("symbol_risk_multipliers"),
-            }
+            })
             with hist_path.open("a", encoding="utf-8", newline="\n") as fh:
                 fh.write(json.dumps(compact, ensure_ascii=False, allow_nan=False) + "\n")
         except Exception as exc:

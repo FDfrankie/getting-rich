@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -40,8 +41,20 @@ _STOP_WORDS: frozenset[str] = frozenset({
     "fast", "reversion_and_momentum", "true", "false", "std", "driver", "gaussian",
 })
 
-_SIM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_logger = logging.getLogger(__name__)
+_P655_SUPERALPHA_OPTIMIZER_HARDENING = True
+_SIM_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
 _UNSET = object()
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
 
 
 def _extract_feature_tokens(expr: str) -> frozenset[str]:
@@ -109,7 +122,8 @@ def _safe_json_loads(raw: Any, default: Any = None) -> Any:
         return default
     try:
         return json.loads(raw)
-    except Exception:
+    except Exception as _json_exc:
+        _logger.debug("_safe_json_loads fallback: %s", _json_exc)
         return default
 
 
@@ -608,13 +622,15 @@ def build_pyramid_osmosis_gap_map(
 
 
 def _project_capped_simplex(raw_w: np.ndarray, cap: float) -> np.ndarray:
-    n = len(raw_w)
+    arr = np.asarray(raw_w, dtype=np.float64)
+    n = len(arr)
     if n <= 0:
-        return raw_w
-    eff_cap = max(float(cap), 1.0 / float(n) + 1e-9)
-    w = np.maximum(np.asarray(raw_w, dtype=np.float64), 0.0)
+        return arr
+    safe_cap = min(1.0, max(0.0, _safe_float(cap, 1.0)))
+    eff_cap = max(safe_cap, 1.0 / float(n) + 1e-9)
+    w = np.where(np.isfinite(arr), np.maximum(arr, 0.0), 0.0)
     s = float(np.sum(w))
-    if s <= 1e-12:
+    if (not math.isfinite(s)) or s <= 1e-12:
         w = np.full(n, 1.0 / float(n), dtype=np.float64)
     else:
         w = w / s
@@ -634,8 +650,10 @@ def _project_capped_simplex(raw_w: np.ndarray, cap: float) -> np.ndarray:
         else:
             w[under] += excess * (w[under] / u_sum)
     tot = float(np.sum(w))
-    if tot > 1e-12:
+    if math.isfinite(tot) and tot > 1e-12:
         w = w / tot
+    else:
+        w = np.full(n, 1.0 / float(n), dtype=np.float64)
     return np.clip(w, 0.0, eff_cap)
 
 
@@ -993,7 +1011,7 @@ def run_superalpha_optimization(
     }
 
     if out_p is not None:
-        atomic_write_json(out_p, report, indent=2, ensure_ascii=False)
+        atomic_write_json(out_p, report, indent=2, ensure_ascii=False, allow_nan=False)
     return report
 
 
@@ -1010,35 +1028,37 @@ def load_cached_superalpha_sim(
         fp = base / "data_persistence" / "superalpha_portfolio_sim_p587.json"
     if not fp.is_file():
         return {}
+    safe_max_age = max(0.0, _safe_float(max_age_hours, 168.0))
     try:
         st = fp.stat()
         mt = float(st.st_mtime)
-        if float(max_age_hours) > 0.0:
+        mt_key = (st.st_mtime_ns, st.st_size)
+        if safe_max_age > 0.0:
             age_h = (time.time() - mt) / 3600.0
-            if age_h > float(max_age_hours):
+            if age_h > safe_max_age:
                 return {}
         key = str(fp.resolve())
         hit = _SIM_CACHE.get(key)
-        if hit is not None and hit[0] == mt:
+        if hit is not None and hit[0] == mt_key:
             return dict(hit[1])
         raw = json.loads(fp.read_text(encoding="utf-8-sig"))
         if not isinstance(raw, Mapping) or not raw.get("ok"):
             return {}
         gen_iso = str(raw.get("generated_at_utc") or "")
-        if gen_iso and float(max_age_hours) > 0.0:
+        if gen_iso and safe_max_age > 0.0:
             try:
                 gdt = datetime.fromisoformat(gen_iso.replace("Z", "+00:00"))
                 if gdt.tzinfo is None:
                     gdt = gdt.replace(tzinfo=timezone.utc)
-                if (datetime.now(timezone.utc) - gdt).total_seconds() / 3600.0 > float(max_age_hours):
+                if (datetime.now(timezone.utc) - gdt).total_seconds() / 3600.0 > safe_max_age:
                     return {}
             except ValueError as _gdt_exc:
-                import logging as _sa_lg
-                _sa_lg.getLogger(__name__).debug("superalpha sim timestamp parse skipped: %s", _gdt_exc)
+                _logger.debug("superalpha sim timestamp parse skipped: %s", _gdt_exc)
         parsed = dict(raw)
-        _SIM_CACHE[key] = (mt, parsed)
+        _SIM_CACHE[key] = (mt_key, parsed)
         return dict(parsed)
-    except Exception:
+    except Exception as _sim_exc:
+        _logger.debug("load_cached_superalpha_sim skipped for %s: %s", fp, _sim_exc)
         return {}
 
 
@@ -1054,14 +1074,15 @@ def get_superalpha_family_weights(
         return {}
     out: dict[str, float] = {}
     for k, v in fw.items():
-        if v is None:
+        fv = _safe_float(v, float("nan"))
+        if not math.isfinite(fv):
             continue
         parts = str(k).split("|")
         if len(parts) == 3:
             norm_k = f"{parts[0].strip().upper()}|{parts[1].strip().upper()}|{parts[2].strip().lower()}"
         else:
             norm_k = str(k).strip()
-        out[norm_k] = float(v)
+        out[norm_k] = fv
     return out
 
 

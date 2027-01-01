@@ -158,11 +158,25 @@ def simulate_walkforward_oos(
     """Strictly causal bar-by-bar OOS simulation with intrabar hard SL/TP, MTM equity, gap-through SL & funding."""
     from crypto_trading.settings import RISK_PARAMS
 
-    tp_atr_mult = float(tp_atr_mult if tp_atr_mult is not None else getattr(strategy, "tp_atr_mult", 4.0))
-    sl_atr_mult = float(sl_atr_mult if sl_atr_mult is not None else getattr(strategy, "sl_atr_mult", 2.0))
-    _default_max_sl = float(RISK_PARAMS.get("max_stop_loss_pct", 0.035))
-    _strat_max_sl = float(getattr(strategy, "max_stop_loss_pct", 0.0) or 0.0)
-    eff_max_sl_pct = float(max_stop_loss_pct if max_stop_loss_pct is not None else (_strat_max_sl if _strat_max_sl > 0.0 else _default_max_sl))
+    def _safe_pos_float(val: Any, default: float, min_val: float = 0.0) -> float:
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return float(default)
+        if not math.isfinite(f) or f < min_val:
+            return float(default)
+        return f
+
+    _wf_sim_guard = "P657_WF_SIM_FINITE_GUARD"
+    tp_atr_mult = _safe_pos_float(tp_atr_mult if tp_atr_mult is not None else getattr(strategy, "tp_atr_mult", 4.0), 4.0, 0.0)
+    sl_atr_mult = _safe_pos_float(sl_atr_mult if sl_atr_mult is not None else getattr(strategy, "sl_atr_mult", 2.0), 2.0, 0.0)
+    _default_max_sl = _safe_pos_float(RISK_PARAMS.get("max_stop_loss_pct", 0.035), 0.035, 0.0)
+    _strat_max_sl = _safe_pos_float(getattr(strategy, "max_stop_loss_pct", 0.0) or 0.0, 0.0, 0.0)
+    eff_max_sl_pct = _safe_pos_float(
+        max_stop_loss_pct if max_stop_loss_pct is not None else (_strat_max_sl if _strat_max_sl > 0.0 else _default_max_sl),
+        _default_max_sl,
+        0.0,
+    )
 
     sig_df = strategy.generate_signals(df)
     close = pd.to_numeric(sig_df["Close"], errors="coerce").to_numpy(dtype=np.float64)
@@ -556,47 +570,58 @@ def simulate_walkforward_oos(
 
     equity = cash_equity
 
-    wins = [r for r in trade_returns if r > 0]
-    losses = [abs(r) for r in trade_returns if r < 0]
-    win_rate = (len(wins) / len(trade_returns) * 100.0) if trade_returns else 0.0
+    finite_trades = [float(r) for r in trade_returns if math.isfinite(float(r))]
+    wins = [r for r in finite_trades if r > 0.0]
+    losses = [abs(r) for r in finite_trades if r < 0.0]
+    win_rate = (len(wins) / len(finite_trades) * 100.0) if finite_trades else 0.0
     pf = (sum(wins) / sum(losses)) if losses else (99.0 if wins else 0.0)
 
     br = np.array(bar_returns, dtype=np.float64)
+    br = br[np.isfinite(br)]
     std_r = float(np.std(br, ddof=1)) if len(br) > 1 else 0.0
     bpy = BARS_PER_YEAR.get(timeframe, 175200.0)
-    sharpe = (float(np.mean(br)) / std_r * math.sqrt(bpy)) if std_r > 1e-12 else 0.0
+    sharpe = (float(np.mean(br)) / std_r * math.sqrt(bpy)) if (std_r > 1e-12 and math.isfinite(std_r)) else 0.0
     net_ret_pct = (equity - 1.0) * 100.0
-    bh_ret_pct = ((close[-1] / close[start_i]) - 1.0) * 100.0 if close[start_i] > 0 else 0.0
+    bh_ret_pct = (
+        ((close[-1] / close[start_i]) - 1.0) * 100.0
+        if (n > start_i and math.isfinite(float(close[start_i])) and float(close[start_i]) > 0.0 and math.isfinite(float(close[-1])))
+        else 0.0
+    )
 
     reasons: list[str] = []
-    if net_ret_pct <= 0.0:
-        reasons.append(f"net_return={net_ret_pct:.2f}%<=0")
-    if sharpe < GATE_MIN_SHARPE:
-        reasons.append(f"sharpe={sharpe:.2f}<{GATE_MIN_SHARPE}")
-    if pf < GATE_MIN_PROFIT_FACTOR:
-        reasons.append(f"pf={pf:.2f}<{GATE_MIN_PROFIT_FACTOR}")
-    if max_dd * 100.0 > GATE_MAX_DRAWDOWN_PCT:
-        reasons.append(f"max_dd={max_dd*100:.2f}%>{GATE_MAX_DRAWDOWN_PCT}%")
-    if len(trade_returns) < GATE_MIN_TRADES:
-        reasons.append(f"trades={len(trade_returns)}<{GATE_MIN_TRADES}")
+    if not all(math.isfinite(v) for v in (net_ret_pct, sharpe, pf, max_dd)):
+        reasons.append("non_finite_metric")
+    if (not math.isfinite(net_ret_pct)) or net_ret_pct <= 0.0:
+        reasons.append(f"net_return={net_ret_pct:.2f}%<=0" if math.isfinite(net_ret_pct) else "net_return=non_finite")
+    if (not math.isfinite(sharpe)) or sharpe < GATE_MIN_SHARPE:
+        reasons.append(f"sharpe={sharpe:.2f}<{GATE_MIN_SHARPE}" if math.isfinite(sharpe) else "sharpe=non_finite")
+    if (not math.isfinite(pf)) or pf < GATE_MIN_PROFIT_FACTOR:
+        reasons.append(f"pf={pf:.2f}<{GATE_MIN_PROFIT_FACTOR}" if math.isfinite(pf) else "pf=non_finite")
+    if (not math.isfinite(max_dd)) or (max_dd * 100.0 > GATE_MAX_DRAWDOWN_PCT):
+        reasons.append(f"max_dd={max_dd*100:.2f}%>{GATE_MAX_DRAWDOWN_PCT}%" if math.isfinite(max_dd) else "max_dd=non_finite")
+    if len(finite_trades) < GATE_MIN_TRADES:
+        reasons.append(f"trades={len(finite_trades)}<{GATE_MIN_TRADES}")
+
+    def _finite_round(val: float, ndigits: int) -> float:
+        return round(float(val), ndigits) if math.isfinite(float(val)) else 0.0
 
     return WalkForwardMetrics(
         label=label,
         symbol=symbol,
         timeframe=timeframe,
         execution_mode=execution_mode,
-        fee_one_way_bps=round(fee_one_way * 10000.0, 2),
+        fee_one_way_bps=_finite_round(fee_one_way * 10000.0, 2),
         bars_oos=max(0, n - start_i),
-        trades=len(trade_returns),
-        win_rate_pct=round(win_rate, 2),
-        net_return_pct=round(net_ret_pct, 3),
-        gross_return_pct=round(gross_pnl_sum * 100.0, 3),
-        total_fees_pct=round(total_fees * 100.0, 3),
-        total_funding_pct=round(total_funding * 100.0, 4),
-        profit_factor=round(pf, 3),
-        sharpe_annualized=round(sharpe, 3),
-        max_drawdown_pct=round(max_dd * 100.0, 2),
-        buy_hold_return_pct=round(bh_ret_pct, 3),
+        trades=len(finite_trades),
+        win_rate_pct=_finite_round(win_rate, 2),
+        net_return_pct=_finite_round(net_ret_pct, 3),
+        gross_return_pct=_finite_round(gross_pnl_sum * 100.0, 3),
+        total_fees_pct=_finite_round(total_fees * 100.0, 3),
+        total_funding_pct=_finite_round(total_funding * 100.0, 4),
+        profit_factor=_finite_round(pf, 3),
+        sharpe_annualized=_finite_round(sharpe, 3),
+        max_drawdown_pct=_finite_round(max_dd * 100.0, 2),
+        buy_hold_return_pct=_finite_round(bh_ret_pct, 3),
         gate_passed=(len(reasons) == 0),
         gate_reasons=reasons,
     )
@@ -611,36 +636,86 @@ def evaluate_double_oos_nested_gate(
     max_dd_expansion: float = 1.50,
 ) -> dict[str, Any]:
     """P83 Double Out-of-Sample (Nested Walk-Forward) stability gate preventing overfit promotion."""
-    inner_sharpe = float(inner_metrics.sharpe_annualized)
-    outer_sharpe = float(outer_metrics.sharpe_annualized)
-    inner_pf = float(inner_metrics.profit_factor)
-    outer_pf = float(outer_metrics.profit_factor)
-    inner_dd = max(0.25, float(inner_metrics.max_drawdown_pct))
-    outer_dd = float(outer_metrics.max_drawdown_pct)
+    _nested_guard = "P657_WF_DOUBLE_OOS_FAIL_CLOSED"
 
-    sharpe_ratio = outer_sharpe / inner_sharpe if inner_sharpe > 0 else (1.0 if outer_sharpe > 0 else 0.0)
-    pf_ratio = outer_pf / inner_pf if inner_pf > 0 else (1.0 if outer_pf > 0 else 0.0)
-    dd_expansion = outer_dd / inner_dd
+    def _as_finite(val: Any) -> float | None:
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return None
+        return f if math.isfinite(f) else None
+
+    inner_sharpe = _as_finite(getattr(inner_metrics, "sharpe_annualized", None))
+    outer_sharpe = _as_finite(getattr(outer_metrics, "sharpe_annualized", None))
+    inner_pf = _as_finite(getattr(inner_metrics, "profit_factor", None))
+    outer_pf = _as_finite(getattr(outer_metrics, "profit_factor", None))
+    inner_dd_raw = _as_finite(getattr(inner_metrics, "max_drawdown_pct", None))
+    outer_dd = _as_finite(getattr(outer_metrics, "max_drawdown_pct", None))
+    min_sr_thr = _as_finite(min_sharpe_ratio)
+    min_pf_thr = _as_finite(min_pf_ratio)
+    max_dd_thr = _as_finite(max_dd_expansion)
 
     reasons: list[str] = []
-    if not inner_metrics.gate_passed:
+    if not bool(getattr(inner_metrics, "gate_passed", False)):
         reasons.append("inner_oos_gate_failed")
-    if not outer_metrics.gate_passed:
+    if not bool(getattr(outer_metrics, "gate_passed", False)):
         reasons.append("outer_oos_gate_failed")
-    if sharpe_ratio < float(min_sharpe_ratio):
-        reasons.append(f"sharpe_stability_ratio={sharpe_ratio:.2f}<{min_sharpe_ratio}")
-    if pf_ratio < float(min_pf_ratio):
-        reasons.append(f"pf_stability_ratio={pf_ratio:.2f}<{min_pf_ratio}")
-    if dd_expansion > float(max_dd_expansion):
-        reasons.append(f"dd_expansion_ratio={dd_expansion:.2f}>{max_dd_expansion}")
+
+    if any(
+        v is None
+        for v in (
+            inner_sharpe,
+            outer_sharpe,
+            inner_pf,
+            outer_pf,
+            inner_dd_raw,
+            outer_dd,
+            min_sr_thr,
+            min_pf_thr,
+            max_dd_thr,
+        )
+    ):
+        reasons.append("non_finite_nested_oos_metrics")
+        return {
+            "nested_promote_passed": False,
+            "verdict": "REJECT_OVERFIT",
+            "sharpe_stability_ratio": 0.0,
+            "pf_stability_ratio": 0.0,
+            "dd_expansion_ratio": 99.0,
+            "reasons": reasons,
+        }
+
+    inner_dd = max(0.25, inner_dd_raw)
+    sharpe_ratio = outer_sharpe / inner_sharpe if inner_sharpe > 0.0 else (1.0 if outer_sharpe > 0.0 else 0.0)
+    pf_ratio = outer_pf / inner_pf if inner_pf > 0.0 else (1.0 if outer_pf > 0.0 else 0.0)
+    dd_expansion = max(0.0, outer_dd) / inner_dd
+
+    if (not math.isfinite(sharpe_ratio)) or sharpe_ratio < min_sr_thr:
+        reasons.append(
+            f"sharpe_stability_ratio={sharpe_ratio:.2f}<{min_sr_thr}"
+            if math.isfinite(sharpe_ratio)
+            else "sharpe_stability_ratio=non_finite"
+        )
+    if (not math.isfinite(pf_ratio)) or pf_ratio < min_pf_thr:
+        reasons.append(
+            f"pf_stability_ratio={pf_ratio:.2f}<{min_pf_thr}"
+            if math.isfinite(pf_ratio)
+            else "pf_stability_ratio=non_finite"
+        )
+    if (not math.isfinite(dd_expansion)) or dd_expansion > max_dd_thr:
+        reasons.append(
+            f"dd_expansion_ratio={dd_expansion:.2f}>{max_dd_thr}"
+            if math.isfinite(dd_expansion)
+            else "dd_expansion_ratio=non_finite"
+        )
 
     passed = len(reasons) == 0
     return {
         "nested_promote_passed": passed,
         "verdict": "PROMOTE" if passed else "REJECT_OVERFIT",
-        "sharpe_stability_ratio": round(sharpe_ratio, 4),
-        "pf_stability_ratio": round(pf_ratio, 4),
-        "dd_expansion_ratio": round(dd_expansion, 4),
+        "sharpe_stability_ratio": round(sharpe_ratio, 4) if math.isfinite(sharpe_ratio) else 0.0,
+        "pf_stability_ratio": round(pf_ratio, 4) if math.isfinite(pf_ratio) else 0.0,
+        "dd_expansion_ratio": round(dd_expansion, 4) if math.isfinite(dd_expansion) else 99.0,
         "reasons": reasons,
     }
 
@@ -649,14 +724,44 @@ def write_profitability_report(
     results: list[WalkForwardMetrics],
     out_dir: pathlib.Path,
 ) -> tuple[pathlib.Path, pathlib.Path]:
+    _report_guard = "P657_WF_ATOMIC_REPORT_WRITE"
+    out_dir = pathlib.Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     json_path = out_dir / "CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.json"
     md_path = out_dir / "CRYPTO_WALKFORWARD_PROFITABILITY_REPORT.md"
 
-    passing = [r for r in results if r.gate_passed]
-    best = max(passing, key=lambda x: x.sharpe_annualized) if passing else (max(results, key=lambda x: x.sharpe_annualized) if results else None)
+    def _sharpe_key(item: WalkForwardMetrics) -> float:
+        try:
+            val = float(item.sharpe_annualized)
+        except (TypeError, ValueError):
+            return -1e18
+        return val if math.isfinite(val) else -1e18
 
-    payload = {
+    def _sanitize_json_obj(obj: Any) -> Any:
+        if isinstance(obj, float):
+            return obj if math.isfinite(obj) else 0.0
+        if isinstance(obj, dict):
+            return {k: _sanitize_json_obj(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_sanitize_json_obj(v) for v in obj]
+        return obj
+
+    def _atomic_write_text(target: pathlib.Path, content: str) -> None:
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(content, encoding="utf-8", newline="\n")
+            os.replace(tmp, target)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+    passing = [r for r in results if r.gate_passed]
+    best = max(passing, key=_sharpe_key) if passing else (max(results, key=_sharpe_key) if results else None)
+
+    payload = _sanitize_json_obj({
         "generated_at_taipei": datetime.now(TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S+08:00"),
         "gate_thresholds": {
             "min_sharpe": GATE_MIN_SHARPE,
@@ -671,8 +776,8 @@ def write_profitability_report(
             "symbol": best.symbol if best else "BTCUSDT",
         },
         "results": [asdict(r) for r in results],
-    }
-    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8", newline="\n")
+    })
+    _atomic_write_text(json_path, json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
 
     lines = [
         "# Crypto USDT-M Walk-Forward OOS Profitability Gate Report (P55 Institutional Suite (Zero Phantom Re-Entry))",
@@ -692,7 +797,7 @@ def write_profitability_report(
             f"{r.profit_factor:.2f} | {r.sharpe_annualized:.2f} | {r.max_drawdown_pct:.2f}% | "
             f"{r.buy_hold_return_pct:+.2f}% | **{verdict}** |"
         )
-    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    _atomic_write_text(md_path, "\n".join(lines) + "\n")
     return json_path, md_path
 
 

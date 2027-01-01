@@ -12,6 +12,7 @@ Implements:
 """
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import random
@@ -20,6 +21,17 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Sequence
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
+
+
+def _coerce_expr_list(existing_expressions: Sequence[str] | Any) -> list[str]:
+    if existing_expressions is None or isinstance(existing_expressions, (bytes, bytearray)):
+        return []
+    if isinstance(existing_expressions, str):
+        return [existing_expressions]
+    try:
+        return [str(x) for x in existing_expressions if x is not None and not isinstance(x, (bytes, bytearray))]
+    except TypeError:
+        return []
 
 
 DEFAULT_DOMAINS: tuple[str, ...] = (
@@ -35,7 +47,9 @@ DEFAULT_DOMAINS: tuple[str, ...] = (
 
 def tokenize_expression(expr: str) -> set[str]:
     """Extract operator and data-field tokens for Jaccard originality/DiCo similarity checks."""
-    return set(re.findall(r"[a-z_][a-z0-9_]*", (expr or "").lower()))
+    if expr is None or isinstance(expr, (bytes, bytearray)):
+        return set()
+    return set(re.findall(r"[a-z_][a-z0-9_]*", str(expr).lower()))
 
 
 def compute_dico_similarity_penalty(
@@ -48,10 +62,20 @@ def compute_dico_similarity_penalty(
     Penalize candidates that share high token/structural overlap with existing vault/pool formulas.
     """
     cand_tokens = tokenize_expression(candidate_expr)
-    if not cand_tokens or not existing_expressions:
+    expr_list = _coerce_expr_list(existing_expressions)
+    if not cand_tokens or not expr_list:
         return 0.0
+    if isinstance(max_penalty, bool):
+        cap_penalty = 45.0
+    else:
+        try:
+            cap_penalty = float(max_penalty)
+        except (TypeError, ValueError):
+            cap_penalty = 45.0
+        if not math.isfinite(cap_penalty) or cap_penalty < 6.0:
+            cap_penalty = 45.0
     max_sim = 0.0
-    for ex in existing_expressions:
+    for ex in expr_list:
         ex_toks = tokenize_expression(ex)
         if not ex_toks:
             continue
@@ -64,7 +88,7 @@ def compute_dico_similarity_penalty(
     if max_sim <= 0.60:
         return round(max_sim * 10.0, 2)
     excess = (max_sim - 0.60) / 0.40
-    return round(6.0 + excess * (max_penalty - 6.0), 2)
+    return round(6.0 + excess * (cap_penalty - 6.0), 2)
 
 
 _BOILERPLATE_TOKENS: frozenset[str] = frozenset({
@@ -83,12 +107,13 @@ def estimate_local_structural_correlation(
 ) -> tuple[float, bool]:
     """Estimate pre-simulation structural correlation and raw field sharing against existing alphas."""
     cand_tokens = tokenize_expression(candidate_expr)
-    if not cand_tokens or not existing_expressions:
+    expr_list = _coerce_expr_list(existing_expressions)
+    if not cand_tokens or not expr_list:
         return 0.15, False
     cand_fields = cand_tokens - _BOILERPLATE_TOKENS
     best_est = 0.0
     best_fld_sim = 0.0
-    for ex in existing_expressions:
+    for ex in expr_list:
         ex_toks = tokenize_expression(ex)
         if not ex_toks:
             continue
@@ -185,16 +210,27 @@ class DomainBanditAllocator:
         exploration_c: float = 0.85,
     ) -> None:
         self.db_path = db_path or os.path.join(os.path.dirname(__file__), "alpha_vault.db")
-        self.domains = tuple(domains)
-        self.window_size = int(window_size)
-        self.exploration_c = float(exploration_c)
+        if isinstance(domains, str):
+            clean_domains = (domains.strip(),) if domains.strip() else DEFAULT_DOMAINS
+        elif domains is None or isinstance(domains, (bytes, bytearray)):
+            clean_domains = DEFAULT_DOMAINS
+        else:
+            try:
+                clean_domains = tuple(str(d).strip() for d in domains if str(d or "").strip())
+            except TypeError:
+                clean_domains = DEFAULT_DOMAINS
+        self.domains = clean_domains or DEFAULT_DOMAINS
+        ws_val = self._safe_float(window_size)
+        self.window_size = max(1, int(ws_val)) if ws_val is not None else 40
+        ec_val = self._safe_float(exploration_c)
+        self.exploration_c = max(0.0, ec_val) if ec_val is not None else 0.85
         self._init_db()
 
     def _init_db(self) -> None:
         if self.db_path == ":memory:":
             return
         os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
-        with sqlite3.connect(self.db_path, timeout=10.0) as conn:
+        with contextlib.closing(sqlite3.connect(self.db_path, timeout=10.0)) as conn, conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS brain_domain_bandit (
@@ -211,7 +247,7 @@ class DomainBanditAllocator:
 
     @staticmethod
     def _safe_float(value: Any) -> float | None:
-        if value is None:
+        if value is None or isinstance(value, bool):
             return None
         try:
             num = float(value)
@@ -258,7 +294,7 @@ class DomainBanditAllocator:
         reward = max(0.0, min(1.0, reward)) if math.isfinite(reward) else 0.0
         if self.db_path != ":memory:":
             now = datetime.now(timezone.utc).isoformat()
-            with sqlite3.connect(self.db_path, timeout=10.0) as conn:
+            with contextlib.closing(sqlite3.connect(self.db_path, timeout=10.0)) as conn, conn:
                 conn.execute(
                     "INSERT INTO brain_domain_bandit (domain, reward, sharpe, passed, created_at) VALUES (?, ?, ?, ?, ?)",
                     (domain, reward, sr, 1 if passed else 0, now),
@@ -268,7 +304,7 @@ class DomainBanditAllocator:
     def select_domain(self) -> str:
         if self.db_path == ":memory:" or not os.path.exists(self.db_path):
             return random.choice(self.domains)
-        with sqlite3.connect(self.db_path, timeout=10.0) as conn:
+        with contextlib.closing(sqlite3.connect(self.db_path, timeout=10.0)) as conn:
             rows = conn.execute(
                 "SELECT domain, reward FROM brain_domain_bandit ORDER BY id DESC LIMIT ?",
                 (self.window_size,),
@@ -308,8 +344,10 @@ class FormulaMCTSSearch:
     NEUTRALIZATIONS: tuple[str, ...] = ("subindustry", "industry")
 
     def __init__(self, exploration_weight: float = 1.1, subtree_avoidance_threshold: int = 4) -> None:
-        self.exploration_weight = float(exploration_weight)
-        self.subtree_avoidance_threshold = max(2, int(subtree_avoidance_threshold))
+        ew = DomainBanditAllocator._safe_float(exploration_weight)
+        self.exploration_weight = max(0.0, ew) if ew is not None else 1.1
+        sat = DomainBanditAllocator._safe_float(subtree_avoidance_threshold)
+        self.subtree_avoidance_threshold = max(2, int(sat)) if sat is not None else 4
         self.visits: dict[tuple[str, str, str], int] = {}
         self.rewards: dict[tuple[str, str, str], float] = {}
         self.subtree_counts: dict[str, int] = {}
@@ -343,12 +381,8 @@ class FormulaMCTSSearch:
         return best_b
 
     def backpropagate(self, branch: tuple[str, str, str], reward: float) -> None:
-        try:
-            rew = float(reward)
-        except (TypeError, ValueError):
-            rew = 0.0
-        if not math.isfinite(rew):
-            rew = 0.0
+        rew_val = DomainBanditAllocator._safe_float(reward)
+        rew = rew_val if rew_val is not None else 0.0
         self.visits[branch] = self.visits.get(branch, 0) + 1
         self.rewards[branch] = self.rewards.get(branch, 0.0) + rew
         key = f"{branch[1]}:{branch[2]}"

@@ -58,8 +58,22 @@ class AccountSnapshot:
     timestamp: datetime | None = None
 
     def consistency_error(self, tolerance: Decimal = Decimal("0.01")) -> str | None:
+        _snap_guard = "P662_TRADING_SNAPSHOT_FINITE_AND_TZ_GUARD"
+        _ = _snap_guard
         if self.wallet_balance is None or self.unrealized_pnl is None or self.equity is None:
             return "ACCOUNT_FIELDS_MISSING"
+        if not (
+            isinstance(self.wallet_balance, Decimal)
+            and isinstance(self.unrealized_pnl, Decimal)
+            and isinstance(self.equity, Decimal)
+            and isinstance(tolerance, Decimal)
+            and self.wallet_balance.is_finite()
+            and self.unrealized_pnl.is_finite()
+            and self.equity.is_finite()
+            and tolerance.is_finite()
+            and tolerance >= 0
+        ):
+            return "ACCOUNT_FIELDS_NON_FINITE"
         expected = self.wallet_balance + self.unrealized_pnl
         if abs(self.equity - expected) > tolerance:
             return f"EQUITY_MISMATCH expected={expected} actual={self.equity}"
@@ -120,20 +134,39 @@ class TradingSnapshot:
     generated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def validated(self) -> "TradingSnapshot":
+        import math as _snap_math
+
+        def _norm_utc(dt: datetime) -> datetime:
+            return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+        def _age_sec(now_dt: datetime, past_dt: datetime | None) -> float | None:
+            if past_dt is None:
+                return None
+            return (_norm_utc(now_dt) - _norm_utc(past_dt)).total_seconds()
+
+        def _finite_pos_dec(val: Decimal | None) -> bool:
+            return isinstance(val, Decimal) and val.is_finite() and val > 0
+
+        def _finite_dec(val: Decimal | None) -> bool:
+            return isinstance(val, Decimal) and val.is_finite()
+
         errors = list(self.errors)
         account_error = self.account.consistency_error()
         if account_error:
             errors.append(account_error)
 
-        pos_missing_price = any(p.mark_price is None or p.unrealized_pnl is None for p in self.positions)
+        pos_missing_price = any((not _finite_pos_dec(p.mark_price)) or (not _finite_dec(p.unrealized_pnl)) for p in self.positions)
         if pos_missing_price:
             errors.append("POSITION_VALUATION_MISSING")
-        account_stale = self.account.timestamp is None or (self.generated_at - self.account.timestamp).total_seconds() > 15
-        position_stale = any((self.generated_at - p.timestamp).total_seconds() > 15 for p in self.positions)
-        reconciliation_stale = self.reconciliation.last_completed_at is None or (self.generated_at - self.reconciliation.last_completed_at).total_seconds() > 30
+        acc_age = _age_sec(self.generated_at, self.account.timestamp)
+        account_stale = acc_age is None or acc_age > 15
+        position_stale = any((_age_sec(self.generated_at, p.timestamp) or 999999.0) > 15 for p in self.positions)
+        rec_age = _age_sec(self.generated_at, self.reconciliation.last_completed_at)
+        reconciliation_stale = rec_age is None or rec_age > 30
         unknown_orders = any(
             str(o.get("status", "")).upper() in {"UNKNOWN", "SUBMITTING_TIMEOUT", "REMOTE_ONLY", "LOCAL_ONLY"}
             for o in self.open_orders
+            if isinstance(o, dict)
         )
         if account_stale:
             errors.append("ACCOUNT_DATA_STALE_OR_MISSING_TIMESTAMP")
@@ -144,6 +177,15 @@ class TradingSnapshot:
         if unknown_orders:
             errors.append("UNKNOWN_ORDERS_PRESENT")
 
+        stale_val = self.market.stale_seconds
+        market_stale_invalid = (
+            stale_val is None
+            or isinstance(stale_val, bool)
+            or not _snap_math.isfinite(float(stale_val))
+            or float(stale_val) < 0.0
+            or float(stale_val) > 5.0
+        )
+
         status = self.status
         if not self.connection.authenticated and self.context.effective_mode.value != "LOCAL_PAPER":
             status = SnapshotStatus.AUTH_FAILED
@@ -152,7 +194,7 @@ class TradingSnapshot:
             status = SnapshotStatus.AUTH_FAILED if self.connection.error_code == "AUTH_FAILED" else SnapshotStatus.UNAVAILABLE
             if self.context.degrade_reason:
                 errors.append(self.context.degrade_reason)
-        elif self.market.mark_price is None or self.market.mark_price <= 0:
+        elif not _finite_pos_dec(self.market.mark_price):
             status = SnapshotStatus.UNAVAILABLE
             errors.append("MARK_PRICE_UNAVAILABLE")
         elif self.market.timestamp is None:
@@ -160,7 +202,7 @@ class TradingSnapshot:
             errors.append("MARKET_TIMESTAMP_MISSING")
         elif account_error or pos_missing_price or account_stale or position_stale or reconciliation_stale or unknown_orders:
             status = SnapshotStatus.INCONSISTENT
-        elif self.market.stale_seconds is None or self.market.stale_seconds > 5:
+        elif market_stale_invalid:
             status = SnapshotStatus.STALE
             errors.append("MARKET_DATA_STALE")
         elif self.reconciliation.status != "OK":
@@ -192,17 +234,21 @@ class TradingSnapshot:
         )
 
     def to_dict(self) -> dict[str, Any]:
+        import math as _snap_math
+
         def encode(value: Any) -> Any:
             if isinstance(value, Decimal):
-                return str(value)
+                return str(value) if value.is_finite() else None
+            if isinstance(value, float):
+                return value if _snap_math.isfinite(value) else None
             if isinstance(value, datetime):
                 return value.isoformat()
             if isinstance(value, Enum):
                 return value.value
-            if isinstance(value, tuple):
+            if isinstance(value, (tuple, list)):
                 return [encode(v) for v in value]
             if isinstance(value, dict):
-                return {k: encode(v) for k, v in value.items()}
+                return {str(k): encode(v) for k, v in value.items()}
             if hasattr(value, "__dataclass_fields__"):
                 return {k: encode(v) for k, v in asdict(value).items()}
             return value

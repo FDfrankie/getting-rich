@@ -5,9 +5,11 @@ Complies with docs/BRAIN_WEB_API_ASYNC_FIX_SPEC.md.
 
 from __future__ import annotations
 
+import email.utils
 import hashlib
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -16,6 +18,66 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
+
+
+def _is_finite_metric(value: Any) -> bool:
+    if value is None or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def _safe_int_val(value: Any, default: int, *, minimum: int = 1) -> int:
+    if value is None or isinstance(value, bool):
+        return max(minimum, default)
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return max(minimum, default)
+    if not math.isfinite(num):
+        return max(minimum, default)
+    return max(minimum, int(num))
+
+
+def _safe_float_val(value: Any, default: float, *, minimum: float | None = None, maximum: float | None = None) -> float:
+    if value is None or isinstance(value, bool):
+        out = default
+    else:
+        try:
+            num = float(value)
+            out = num if math.isfinite(num) else default
+        except (TypeError, ValueError):
+            out = default
+    if minimum is not None:
+        out = max(minimum, out)
+    if maximum is not None:
+        out = min(maximum, out)
+    return out
+
+
+def _parse_retry_after(raw: Any, default: float, *, max_seconds: float = 240.0) -> float:
+    if raw is None or isinstance(raw, bool):
+        return max(0.0, min(max_seconds, default))
+    try:
+        num = float(raw)
+        if math.isfinite(num):
+            return max(0.0, min(max_seconds, num))
+    except (TypeError, ValueError):
+        pass
+    if isinstance(raw, str):
+        try:
+            dt = email.utils.parsedate_to_datetime(raw.strip())
+            if dt is not None:
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                delta = (dt - datetime.now(timezone.utc)).total_seconds()
+                if math.isfinite(delta):
+                    return max(0.0, min(max_seconds, delta))
+        except Exception:
+            pass
+    return max(0.0, min(max_seconds, default))
 
 logger = logging.getLogger(__name__)
 
@@ -142,8 +204,8 @@ class BrainSimulationJob:
         status_str = self.status.value if isinstance(self.status, BrainJobStatus) else str(self.status)
         is_completed = (
             status_str == "COMPLETED"
-            and (sharpe is not None)
-            and (fitness is not None)
+            and _is_finite_metric(sharpe)
+            and _is_finite_metric(fitness)
             and bool(self.simulation_location or self.alpha_id)
         )
         is_submitted = status_str in ("SUBMITTED", "RUNNING", "COMPLETED")
@@ -194,7 +256,7 @@ def compute_simulation_key(expression: str, settings: Mapping[str, Any] | None =
         canon = parse_fastexpr(expr_clean).canonical_expression or expr_clean
     except Exception:
         canon = expr_clean
-    data = {"expression": canon, "settings": dict(settings or {})}
+    data = {"expression": canon, "settings": dict(settings) if isinstance(settings, Mapping) else {}}
     raw = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -221,14 +283,14 @@ class BrainJobQueue:
         num_workers: int | None = None,
     ) -> None:
         self.brain_client = brain_client
-        self.default_poll_interval = float(default_poll_interval)
+        self.default_poll_interval = _safe_float_val(default_poll_interval, 2.0, minimum=0.05, maximum=300.0)
         self.on_complete_callback = on_complete_callback
         self.on_fail_callback = on_fail_callback
         self.db_path = db_path
         self._jobs: dict[str, BrainSimulationJob] = {}
         self._key_to_job_id: dict[str, str] = {}
         self._lock = threading.RLock()
-        self.num_workers = max(1, int(num_workers if num_workers is not None else os.getenv("BRAIN_QUEUE_WORKERS", "3")))
+        self.num_workers = _safe_int_val(num_workers if num_workers is not None else os.getenv("BRAIN_QUEUE_WORKERS", "3"), 3, minimum=1)
         self._worker_thread: threading.Thread | None = None
         self._worker_threads: list[threading.Thread] = []
         self._pending_queue: list[str] = []
@@ -699,7 +761,8 @@ class BrainJobQueue:
             self._consecutive_429 += 1
             backoff = min(240.0, 60.0 * (2 ** (self._consecutive_429 - 1)))
             if retry_after is not None:
-                backoff = max(backoff, float(retry_after))
+                parsed_ra = _parse_retry_after(retry_after, 0.0, max_seconds=600.0)
+                backoff = max(backoff, parsed_ra)
             self._rate_limit_until = max(self._rate_limit_until, time.monotonic() + backoff)
             self._effective_workers = 1
         if sleep_now:
@@ -732,6 +795,7 @@ class BrainJobQueue:
                         "location": None,
                         "simulation_id": None,
                     }
+                res = res if isinstance(res, Mapping) else {}
                 with self._lock:
                     job.status = BrainJobStatus.OFFLINE
                     job.simulation_location = res.get("location")
@@ -780,7 +844,7 @@ class BrainJobQueue:
                 )
                 if resp.status_code == 429:
                     raw_ra = resp.headers.get("Retry-After")
-                    ra = float(raw_ra) if raw_ra else None
+                    ra = _parse_retry_after(raw_ra, 0.0, max_seconds=240.0) if raw_ra is not None else None
                     backoff_s = self.register_rate_limit_429(ra, sleep_now=False)
                     time.sleep(min(backoff_s, 240.0))
                     continue
@@ -829,7 +893,7 @@ class BrainJobQueue:
 
                 poll_resp = self.brain_client.session.get(location, timeout=self.brain_client.timeout)
                 if poll_resp.status_code == 429:
-                    retry_after = float(poll_resp.headers.get("Retry-After", poll_interval))
+                    retry_after = _parse_retry_after(poll_resp.headers.get("Retry-After"), poll_interval, max_seconds=240.0)
                     time.sleep(max(poll_interval, retry_after))
                     continue
                 elif poll_resp.status_code in (502, 503, 504):
@@ -933,8 +997,8 @@ class BrainJobQueue:
                     raise RuntimeError(f"Simulation {state}: {err_msg}")
 
                 retry_after = poll_resp.headers.get("Retry-After")
-                sleep_dur = float(retry_after) if retry_after else poll_interval
-                time.sleep(sleep_dur)
+                sleep_dur = _parse_retry_after(retry_after, poll_interval, max_seconds=240.0) if retry_after is not None else poll_interval
+                time.sleep(max(0.05, sleep_dur))
 
             with self._lock:
                 job.status = BrainJobStatus.TIMEOUT

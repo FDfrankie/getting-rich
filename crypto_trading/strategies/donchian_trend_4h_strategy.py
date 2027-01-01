@@ -19,6 +19,39 @@ import pandas as pd
 
 _logger = logging.getLogger(__name__)
 _P433_DONCHIAN_FAST_CRASH_SQUEEZE_GUARD = True
+_P637_DONCHIAN_TREND_4H_HARDENING = True
+
+
+def _safe_dt_float(val: Any, default: float, lo: float | None = None, hi: float | None = None) -> float:
+    out = default
+    if val is not None and not isinstance(val, bool):
+        try:
+            f = float(val)
+            if math.isfinite(f):
+                out = f
+        except (TypeError, ValueError):
+            out = default
+    if lo is not None:
+        out = max(lo, out)
+    if hi is not None:
+        out = min(hi, out)
+    return out
+
+
+def _safe_dt_int(val: Any, default: int, lo: int | None = None, hi: int | None = None) -> int:
+    out = default
+    if val is not None and not isinstance(val, bool):
+        try:
+            f = float(val)
+            if math.isfinite(f):
+                out = int(f)
+        except (TypeError, ValueError, OverflowError):
+            out = default
+    if lo is not None:
+        out = max(lo, out)
+    if hi is not None:
+        out = min(hi, out)
+    return out
 
 try:
     from crypto_trading.strategies.momentum_breakout import BaseStrategy
@@ -70,46 +103,41 @@ class DonchianTrend4hStrategy(BaseStrategy):
         self.timeframe = str(timeframe or "4h").strip().lower()
         self.preferred_timeframe = self.timeframe
         self.name = f"cta_donchian_trend_{self.timeframe}"
-        self.fast_ema = max(2, int(fast_ema))
-        self.slow_ema = max(self.fast_ema + 1, int(slow_ema))
-        self.entry_donchian = max(5, int(entry_donchian))
-        self.exit_donchian = max(2, int(exit_donchian))
-        self.er_window = max(2, int(er_window))
-        self.min_er = float(min_er)
-        self.atr_span = max(2, int(atr_span))
-        self.sl_atr_mult = float(sl_atr_mult)
-        self.trail_atr_mult = float(trail_atr_mult)
+        self.fast_ema = _safe_dt_int(fast_ema, 20, 2)
+        self.slow_ema = _safe_dt_int(slow_ema, 60, self.fast_ema + 1)
+        self.entry_donchian = _safe_dt_int(entry_donchian, 30, 5)
+        self.exit_donchian = _safe_dt_int(exit_donchian, 15, 2)
+        self.er_window = _safe_dt_int(er_window, 20, 2)
+        self.min_er = _safe_dt_float(min_er, 0.24, 0.0, 1.0)
+        self.atr_span = _safe_dt_int(atr_span, 14, 2)
+        self.sl_atr_mult = _safe_dt_float(sl_atr_mult, 3.0, 0.1)
+        self.trail_atr_mult = _safe_dt_float(trail_atr_mult, 3.5, 0.1)
         import os as _p290_os
-        self.max_stop_loss_pct = max(
-            0.015,
-            min(0.08, float(_p290_os.getenv("CRYPTO_CTA_MAX_STOP_LOSS_PCT", "0.045") or "0.045")),
-        )
+        self.max_stop_loss_pct = _safe_dt_float(_p290_os.getenv("CRYPTO_CTA_MAX_STOP_LOSS_PCT", "0.045") or "0.045", 0.045, 0.015, 0.08)
         self.tp_atr_mult = 0.0
         self.partial_tp_atr_mult = 0.0
-        self.target_ann_vol = float(target_ann_vol)
-        self.min_leverage_scale = float(min_leverage_scale)
-        self.max_leverage_scale = float(max_leverage_scale)
-        self.hurst_window = max(16, int(hurst_window))
+        self.target_ann_vol = _safe_dt_float(target_ann_vol, 0.17, 0.05, 2.0)
+        self.min_leverage_scale = _safe_dt_float(min_leverage_scale, 0.25, 0.05, 5.0)
+        self.max_leverage_scale = _safe_dt_float(max_leverage_scale, 0.60, self.min_leverage_scale, 5.0)
+        self.hurst_window = _safe_dt_int(hurst_window, 64, 16)
         self.enable_mtf_structure = bool(enable_mtf_structure)
         self.fast_crash_entry = bool(fast_crash_entry)
-        self.fast_crash_min_er = float(fast_crash_min_er)
-        _p290_crash_lev_default = float(
-            _p290_os.getenv("CRYPTO_FAST_CRASH_BASE_LEVERAGE", "0.65") or "0.65"
-        )
+        self.fast_crash_min_er = _safe_dt_float(fast_crash_min_er, 0.30, 0.0, 1.0)
+        _p290_crash_lev_default = _safe_dt_float(_p290_os.getenv("CRYPTO_FAST_CRASH_BASE_LEVERAGE", "0.65") or "0.65", 0.65, 0.25, 1.50)
         _p290_raw_crash_lev = (
             _p290_crash_lev_default
             if fast_crash_base_leverage is None
-            else float(fast_crash_base_leverage)
+            else _safe_dt_float(fast_crash_base_leverage, _p290_crash_lev_default, 0.25, 1.50)
         )
-        self.fast_crash_base_leverage = max(0.25, min(1.50, _p290_raw_crash_lev))
+        self.fast_crash_base_leverage = _p290_raw_crash_lev
         self.hold_until_sl_tp = True
         self.max_hold_bars = 0
         self.enable_pyramiding = bool(enable_pyramiding)
         self.enable_crash_short_pyramider = bool(enable_pyramiding)
-        self.pyramid_add_fraction = float(pyramid_add_fraction)
-        self.failed_breakout_bars = max(0, int(failed_breakout_bars))
-        self.failed_breakout_min_atr = float(failed_breakout_min_atr)
-        self.breakeven_trigger_atr = float(breakeven_trigger_atr)
+        self.pyramid_add_fraction = _safe_dt_float(pyramid_add_fraction, 0.50, 0.0, 2.0)
+        self.failed_breakout_bars = _safe_dt_int(failed_breakout_bars, 0, 0)
+        self.failed_breakout_min_atr = _safe_dt_float(failed_breakout_min_atr, 0.50, 0.0)
+        self.breakeven_trigger_atr = _safe_dt_float(breakeven_trigger_atr, 1.30, 0.0)
         self.bypass_external_regime_filter = True
         self.cost_gated = True
         self.min_history_bars = 250
@@ -166,9 +194,12 @@ class DonchianTrend4hStrategy(BaseStrategy):
             out["signal"] = np.zeros(n_rows, dtype=np.float64)
             return out
 
-        close_s = pd.to_numeric(out["Close"], errors="coerce").ffill().bfill()
-        high_s = pd.to_numeric(out["High"], errors="coerce").ffill().bfill()
-        low_s = pd.to_numeric(out["Low"], errors="coerce").ffill().bfill()
+        close_s = pd.to_numeric(out["Close"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        close_s = close_s.where(close_s > 0.0, np.nan).ffill().bfill()
+        high_s = pd.to_numeric(out["High"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        high_s = high_s.where(high_s > 0.0, np.nan).ffill().bfill().fillna(close_s)
+        low_s = pd.to_numeric(out["Low"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        low_s = low_s.where(low_s > 0.0, np.nan).ffill().bfill().fillna(close_s)
 
         close = close_s.to_numpy(dtype=np.float64)
         high = high_s.to_numpy(dtype=np.float64)
@@ -280,9 +311,9 @@ class DonchianTrend4hStrategy(BaseStrategy):
             is_expiry_win = np.zeros(n, dtype=bool)
 
         if dvol_zscore is not None:
-            dvol_z_arr = np.full(n, float(dvol_zscore), dtype=np.float64)
+            dvol_z_arr = np.full(n, _safe_dt_float(dvol_zscore, 0.0), dtype=np.float64)
         elif "DVOL_ZSCORE" in out.columns:
-            dvol_z_arr = pd.to_numeric(out["DVOL_ZSCORE"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            dvol_z_arr = pd.to_numeric(out["DVOL_ZSCORE"], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy(dtype=np.float64)
         else:
             dvol_z_arr = np.zeros(n, dtype=np.float64)
 
@@ -292,7 +323,7 @@ class DonchianTrend4hStrategy(BaseStrategy):
             else np.full(n, "NEUTRAL", dtype=object)
         )
         fr_arr = (
-            pd.to_numeric(out["FUNDING_RATE_8H"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            pd.to_numeric(out["FUNDING_RATE_8H"], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy(dtype=np.float64)
             if "FUNDING_RATE_8H" in out.columns
             else np.zeros(n, dtype=np.float64)
         )
@@ -464,7 +495,8 @@ class DonchianTrend4hStrategy(BaseStrategy):
         meta_gate = (meta_probs >= 0.50) | (fast_crash_flags == 1)
         _ch_bonus = np.where(raw_dir == 1, 1.0 + 0.15 * np.clip(_c4_conf_l, 0.0, 1.0), np.where(raw_dir == -1, 1.0 + 0.15 * np.clip(_c4_conf_s, 0.0, 1.0), 1.0))
         geom_scale = np.sqrt(np.clip(raw_pen, 0.0, 4.0) * np.clip(meta_probs, 0.0, 1.0)) * _ch_bonus
-        mag = np.clip(vol_lev * geom_scale * _sf_mult, max(0.20, self.min_signal_threshold + 0.05), self.max_leverage_scale)
+        min_mag_floor = min(max(0.20, self.min_signal_threshold + 0.05), self.max_leverage_scale)
+        mag = np.clip(vol_lev * geom_scale * _sf_mult, min_mag_floor, self.max_leverage_scale)
         is_crash_short = (raw_dir == -1) & ((fast_crash_flags == 1) | (entry_styles == "taker_ioc_crash"))
         _raw_crash_floor = max(0.0, float(getattr(self, "fast_crash_base_leverage", 3.00) or 2.80))
         crash_floor = _raw_crash_floor if bool(getattr(self, "enable_pyramiding", False)) else min(_raw_crash_floor, self.max_leverage_scale)

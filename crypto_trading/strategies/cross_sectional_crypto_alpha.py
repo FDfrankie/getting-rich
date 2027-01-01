@@ -2,10 +2,21 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+
+
+def _cs_safe_float(value: Any, default: float) -> float:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
 
 import numpy as np
 import pandas as pd
@@ -81,12 +92,15 @@ class CrossSectionalCryptoAlpha:
         else:
             min_bars = max(self.beta_window, self.mom_window) + 5
 
+        if not isinstance(ohlcv_map, Mapping):
+            return {}
         for sym, raw_df in ohlcv_map.items():
-            if raw_df is None or len(raw_df) < min_bars:
+            if not isinstance(raw_df, pd.DataFrame) or len(raw_df) < min_bars:
                 continue
             df = normalize_derivative_columns(raw_df)
-            c = pd.to_numeric(df["Close"], errors="coerce")
-            if c.isna().tail(10).any():
+            c = pd.to_numeric(df["Close"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+            tail_c = c.tail(10)
+            if tail_c.isna().any() or (tail_c <= 0.0).any():
                 continue
             closes[sym] = c
             highs[sym] = pd.to_numeric(df["High"], errors="coerce").fillna(c) if "High" in df.columns else c
@@ -287,7 +301,7 @@ class CrossSectionalCryptoAlpha:
                 break
             nz = w_final != 0.0
             w_final[nz] = (w_final[nz] - float(w_final[nz].mean())).clip(-self.max_weight_per_asset, self.max_weight_per_asset)
-        return {sym: round(float(w_final.get(sym, 0.0)), 4) for sym in ohlcv_map}
+        return {sym: round(_cs_safe_float(w_final.get(sym, 0.0), 0.0), 4) for sym in ohlcv_map}
 
 
 class CrossSectionalStatArbRunner:
@@ -314,18 +328,22 @@ class CrossSectionalStatArbRunner:
 
         _sa_kb = load_crypto_kb_runtime_rules()
         self._kb_rules = _sa_kb
-        _kb_cost_floor_bps = (float(_sa_kb.get("maker_fee_bps", 2.0) or 2.0) * 2.0 + float(_sa_kb.get("default_slippage_bps", 1.5) or 1.5)) * float(_sa_kb.get("min_edge_cost_mult", 1.5) or 1.5)
-        _env_edge = float(os.getenv("CRYPTO_STATARB_MIN_EDGE_BPS", str(max(12.0, round(_kb_cost_floor_bps, 2)))) or "12.0")
-        self.min_rebalance_edge_bps = max(0.0, float(min_rebalance_edge_bps if min_rebalance_edge_bps is not None else _env_edge))
-        _env_sl = float(os.getenv("STATARB_LEG_STOP_LOSS_PCT", "0.025") or "0.025")
-        self.leg_stop_loss_pct = max(0.015, min(0.25, float(leg_stop_loss_pct if leg_stop_loss_pct is not None else _env_sl)))
-        _env_tp = float(os.getenv("STATARB_LEG_TAKE_PROFIT_PCT", "0.10") or "0.10")
-        self.leg_take_profit_pct = max(0.04, min(0.50, float(leg_take_profit_pct if leg_take_profit_pct is not None else _env_tp)))
-        _env_max_loss = float(os.getenv("STATARB_MAX_LEG_LOSS_USDT", "12.0") or "12.0")
-        self.max_leg_loss_usdt = max(0.0, float(max_leg_loss_usdt if max_leg_loss_usdt is not None else _env_max_loss))
-        _kb_leg_cap = float(_sa_kb.get("max_single_leg_notional_pct", 0.10) or 0.10)
-        _env_leg_cap = float(os.getenv("STATARB_MAX_LEG_NOTIONAL_PCT", str(_kb_leg_cap)) or str(_kb_leg_cap))
-        self.max_leg_notional_pct = max(0.03, min(0.25, float(_env_leg_cap)))
+        _kb_cost_floor_bps = (
+            _cs_safe_float(_sa_kb.get("maker_fee_bps", 2.0), 2.0) * 2.0
+            + _cs_safe_float(_sa_kb.get("default_slippage_bps", 1.5), 1.5)
+        ) * _cs_safe_float(_sa_kb.get("min_edge_cost_mult", 1.5), 1.5)
+        _default_edge = max(12.0, round(_kb_cost_floor_bps, 2))
+        _env_edge = _cs_safe_float(os.getenv("CRYPTO_STATARB_MIN_EDGE_BPS", ""), _default_edge)
+        self.min_rebalance_edge_bps = max(0.0, _cs_safe_float(min_rebalance_edge_bps, _env_edge))
+        _env_sl = _cs_safe_float(os.getenv("STATARB_LEG_STOP_LOSS_PCT", ""), 0.025)
+        self.leg_stop_loss_pct = max(0.015, min(0.25, _cs_safe_float(leg_stop_loss_pct, _env_sl)))
+        _env_tp = _cs_safe_float(os.getenv("STATARB_LEG_TAKE_PROFIT_PCT", ""), 0.10)
+        self.leg_take_profit_pct = max(0.04, min(0.50, _cs_safe_float(leg_take_profit_pct, _env_tp)))
+        _env_max_loss = _cs_safe_float(os.getenv("STATARB_MAX_LEG_LOSS_USDT", ""), 12.0)
+        self.max_leg_loss_usdt = max(0.0, _cs_safe_float(max_leg_loss_usdt, _env_max_loss))
+        _kb_leg_cap = _cs_safe_float(_sa_kb.get("max_single_leg_notional_pct", 0.10), 0.10)
+        _env_leg_cap = _cs_safe_float(os.getenv("STATARB_MAX_LEG_NOTIONAL_PCT", ""), _kb_leg_cap)
+        self.max_leg_notional_pct = max(0.03, min(0.25, _env_leg_cap))
         excl = {self._norm_sym(s) for s in (excluded_symbols or ())}
         self.universe: tuple[str, ...] = tuple(
             self._norm_sym(s) for s in universe if self._norm_sym(s) not in excl
@@ -356,14 +374,16 @@ class CrossSectionalStatArbRunner:
         return s
 
     def _is_rebalance_due(self, now_ts: float | None = None) -> bool:
-        t = float(now_ts if now_ts is not None else time.time())
+        t = _cs_safe_float(now_ts, time.time())
         if not self.state_path.exists():
             return True
         try:
             import json
-            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-            last_ts = float(raw.get("last_rebalance_ts", 0.0) or 0.0)
-            failed_orders = int(raw.get("failed_orders", 0) or 0)
+            raw = json.loads(self.state_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(raw, Mapping):
+                return True
+            last_ts = _cs_safe_float(raw.get("last_rebalance_ts", 0.0), 0.0)
+            failed_orders = max(0, int(_cs_safe_float(raw.get("failed_orders", 0), 0.0)))
             if failed_orders > 0:
                 return (t - last_ts) >= min(self.rebalance_interval_sec, 300.0)
             return (t - last_ts) >= self.rebalance_interval_sec
@@ -373,14 +393,18 @@ class CrossSectionalStatArbRunner:
     def _save_state(self, weights: Mapping[str, float], now_ts: float, *, failed_orders: int = 0) -> None:
         import json
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        clean_weights = {
+            str(k): _cs_safe_float(v, 0.0)
+            for k, v in (weights.items() if isinstance(weights, Mapping) else ())
+        }
         payload = {
-            "last_rebalance_ts": float(now_ts),
-            "failed_orders": int(failed_orders),
-            "weights": dict(weights),
+            "last_rebalance_ts": _cs_safe_float(now_ts, time.time()),
+            "failed_orders": max(0, int(_cs_safe_float(failed_orders, 0.0))),
+            "weights": clean_weights,
         }
         tmp_path = self.state_path.parent / f".{self.state_path.name}.{os.getpid()}.tmp"
         try:
-            tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8", newline="\n")
+            tmp_path.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8", newline="\n")
             os.replace(tmp_path, self.state_path)
         finally:
             if tmp_path.exists():

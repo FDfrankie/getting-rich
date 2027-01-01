@@ -203,11 +203,14 @@ def verify_readiness(root: Path | None = None) -> dict[str, object]:
     if reg_path.exists() and delta_path.exists():
         try:
             reg_obj = json.loads(reg_path.read_text(encoding="utf-8"))
-            reg_head = str(reg_obj.get("head_applied_patch") or "").strip()
-            delta_txt = delta_path.read_text(encoding="utf-8", errors="ignore")
-            m_head = re.search(r"\bhead=(P\d+)\b", delta_txt)
-            if reg_head and m_head and m_head.group(1) != reg_head:
-                errors.append(f"SSOT_HEAD_MISMATCH:PATCH_REGISTRY={reg_head}:AI_DELTA={m_head.group(1)}")
+            if not isinstance(reg_obj, dict):
+                errors.append("INVALID_JSON_OBJECT:PATCH_REGISTRY.json")
+            else:
+                reg_head = str(reg_obj.get("head_applied_patch") or "").strip()
+                delta_txt = delta_path.read_text(encoding="utf-8", errors="ignore")
+                m_head = re.search(r"\bhead=(P\d+)\b", delta_txt)
+                if reg_head and m_head and m_head.group(1) != reg_head:
+                    errors.append(f"SSOT_HEAD_MISMATCH:PATCH_REGISTRY={reg_head}:AI_DELTA={m_head.group(1)}")
         except Exception as exc:
             errors.append(f"SSOT_HEAD_CHECK_ERR:{exc}")
 
@@ -243,8 +246,8 @@ def check_forbidden_rules(path: Path) -> None:
 def scan_for_secrets(file_path: Path) -> None:
     try:
         content = file_path.read_text(encoding="utf-8", errors="ignore")
-    except Exception:
-        return
+    except OSError as exc:
+        raise ValueError(f"Packaging rejected: unreadable file during secret scan {file_path}: {exc}") from exc
     for pattern in SUSPICIOUS_PATTERNS:
         match = pattern.search(content)
         if match:
@@ -303,7 +306,11 @@ def run_package(argv: list[str] | None = None) -> int:
 def inspect_recent_sims(limit: int = 100) -> int:
     from worldquant_brain.brain_client import BrainClient
 
-    lim = max(1, min(int(limit), 500))
+    try:
+        lim_raw = 100 if isinstance(limit, bool) else int(limit)
+    except (TypeError, ValueError):
+        lim_raw = 100
+    lim = max(1, min(lim_raw, 500))
     client = BrainClient()
     if not client._load_persisted_cookies() and not client.is_authenticated:
         print("[ERROR] Not authenticated to WorldQuant BRAIN. Please refresh brain_session_cookies.json.")
@@ -316,7 +323,8 @@ def inspect_recent_sims(limit: int = 100) -> int:
         print(f"[ERROR] BRAIN API request failed: {exc}", file=sys.stderr)
         return 1
     if resp.status_code != 200:
-        print(f"[ERROR] HTTP {resp.status_code}: {resp.text[:300]}", file=sys.stderr)
+        err_body = str(getattr(resp, "text", "") or "")[:300]
+        print(f"[ERROR] HTTP {resp.status_code}: {err_body}", file=sys.stderr)
         return 1
 
     try:
@@ -385,12 +393,16 @@ def run_survey_sync(argv: list[str] | None = None) -> int:
     sv_path = BASE_DIR / "BRAIN_官方知識庫與研究紀錄" / "survey_consolidated_latest.json.gz"
     summary: dict[str, Any] = {"ok": sv_path.exists(), "survey_file": sv_path.name, "entries_total": 0}
     if sv_path.exists():
-        with gzip.open(sv_path, "rt", encoding="utf-8", errors="ignore") as gz:
-            sv = json.load(gz)
-        entries = sv.get("entries", []) if isinstance(sv, dict) else (sv if isinstance(sv, list) else [])
-        summary["entries_total"] = len(entries)
-        if isinstance(sv, dict) and isinstance(sv.get("theme_counts"), dict):
-            summary["theme_counts"] = sv["theme_counts"]
+        try:
+            with gzip.open(sv_path, "rt", encoding="utf-8", errors="ignore") as gz:
+                sv = json.load(gz)
+            entries = sv.get("entries", []) if isinstance(sv, dict) else (sv if isinstance(sv, list) else [])
+            summary["entries_total"] = len(entries) if isinstance(entries, list) else 0
+            if isinstance(sv, dict) and isinstance(sv.get("theme_counts"), dict):
+                summary["theme_counts"] = sv["theme_counts"]
+        except Exception as exc:
+            summary["ok"] = False
+            summary["error"] = str(exc)
 
     meta_path, changed = sync_survey_summary(BASE_DIR, summary)
     out: dict[str, Any] = {"meta_path": str(meta_path), "changed": changed, **summary}
@@ -467,8 +479,16 @@ def run_portfolio_analysis(argv: list[str] | None = None) -> int:
     if not ap_path.is_file():
         print(json.dumps({"ok": False, "error": f"Missing {ap_path}"}))
         return 1
-    ap = json.loads(ap_path.read_text(encoding="utf-8"))
-    profs = [p for p in (ap.get("profiles") or []) if str(p.get("verdict") or "").upper() == "PROMOTE"]
+    try:
+        ap = json.loads(ap_path.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": f"Invalid JSON in {ap_path}: {exc}"}))
+        return 1
+    if not isinstance(ap, dict):
+        print(json.dumps({"ok": False, "error": f"Expected JSON object in {ap_path}"}))
+        return 1
+    raw_profs = ap.get("profiles")
+    profs = [p for p in (raw_profs if isinstance(raw_profs, list) else []) if isinstance(p, dict) and str(p.get("verdict") or "").upper() == "PROMOTE"]
     cache = resolve_market_cache_dir(BASE_DIR)
     btc_cache: dict[str, pd.DataFrame] = {}
     daily_rets: dict[str, pd.Series] = {}
@@ -477,6 +497,8 @@ def run_portfolio_analysis(argv: list[str] | None = None) -> int:
         sym = str(p.get("symbol") or "").upper()
         tf = str(p.get("timeframe") or "4h").lower()
         sname = str(p.get("strategy_name") or "").lower()
+        if not sym or not sname:
+            continue
         bars = 4400 if tf == "4h" else (3500 if tf == "1h" else 5000)
         if tf not in btc_cache:
             btc_cache[tf] = fetch_binance_usdt_klines("BTCUSDT", tf, bars, cache_dir=cache)
@@ -485,21 +507,27 @@ def run_portfolio_analysis(argv: list[str] | None = None) -> int:
         oi_df = fetch_open_interest_history(sym, "5m", 500, cache_dir=cache)
         ls_df = fetch_top_trader_ls_ratio(sym, "15m", 500, cache_dir=cache)
         df = enrich_ohlcv_with_derivatives(raw, f_df, oi_df, ls_df)
+        if df is None or df.empty or "Close" not in df.columns:
+            continue
         strat, fee, slip, _ = build_strategy_for_profile(sname, timeframe=tf, symbol=sym, use_meta_filter=True)
         gen = strat.generate_signals
         sig_df = gen(df, btc_df=None if sym == "BTCUSDT" else btc_cache[tf]) if "btc_df" in __import__("inspect").signature(gen).parameters else gen(df)
-        s_vec = pd.to_numeric(sig_df.get("signal", 0.0), errors="coerce").fillna(0.0).shift(1).fillna(0.0)
-        r_vec = pd.to_numeric(df["Close"], errors="coerce").pct_change().fillna(0.0)
-        to_vec = s_vec.diff().abs().fillna(0.0)
-        bar_net = (s_vec * r_vec) - to_vec * (fee + slip)
+        s_vec = pd.to_numeric(sig_df.get("signal", 0.0), errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0).shift(1).fillna(0.0)
+        close_clean = pd.to_numeric(df["Close"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        close_clean = close_clean.where(close_clean > 0.0)
+        r_vec = close_clean.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        to_vec = s_vec.diff().abs().replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        bar_net = ((s_vec * r_vec) - to_vec * (fee + slip)).replace([np.inf, -np.inf], np.nan).fillna(0.0)
         key = f"{sym}_{tf}_{sname}"
         idx = None
         for col in ("timestamp", "Timestamp", "open_time", "time", "Date", "datetime"):
             if col in df.columns:
                 raw_t = df[col]
                 if pd.api.types.is_numeric_dtype(raw_t):
-                    unit = "ms" if float(raw_t.iloc[-1]) > 1e11 else "s"
-                    idx = pd.to_datetime(raw_t.to_numpy(), unit=unit, utc=True)
+                    valid_t = pd.to_numeric(raw_t, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
+                    if not valid_t.empty:
+                        unit = "ms" if float(valid_t.iloc[-1]) > 1e11 else "s"
+                        idx = pd.to_datetime(raw_t.to_numpy(), unit=unit, utc=True, errors="coerce")
                 else:
                     idx = pd.to_datetime(raw_t.to_numpy(), utc=True, errors="coerce")
                 break

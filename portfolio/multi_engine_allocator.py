@@ -46,12 +46,16 @@ def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame, *, max_single_weig
     _p403_vol_marker = "P403_MULTI_ENGINE_INF_VOL_GUARD"
     raw_vols = clean_df.std(ddof=1)
     active_mask = raw_vols.notna() & np.isfinite(raw_vols) & (raw_vols > 1e-12)
-    def _reconcile_weights(raw_map: dict[str, float]) -> dict[str, float]:
+    def _reconcile_weights(raw_map: dict[str, float], cap_limit: float | None = None) -> dict[str, float]:
         if not raw_map:
             return {}
         diff = round(1.0 - sum(raw_map.values()), 4)
         if diff != 0.0:
-            adj_key = max(raw_map, key=lambda k: raw_map[k])
+            if cap_limit is not None and diff > 0.0:
+                eligible = [k for k in raw_map if raw_map[k] + diff <= cap_limit + 1e-9]
+                adj_key = max(eligible, key=lambda k: raw_map[k]) if eligible else max(raw_map, key=lambda k: raw_map[k])
+            else:
+                adj_key = max(raw_map, key=lambda k: raw_map[k])
             raw_map[adj_key] = round(max(0.0, raw_map[adj_key] + diff), 4)
         return raw_map
 
@@ -69,26 +73,32 @@ def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame, *, max_single_weig
     if not math.isfinite(adj_sum) or adj_sum <= 0.0:
         return _reconcile_weights({c: round(1.0 / len(cols), 4) for c in cols})
     w = adj / adj_sum
+    active_cap: float | None = None
     if max_single_weight is not None and not isinstance(max_single_weight, bool):
         try:
             cap_w = float(max_single_weight)
         except (TypeError, ValueError):
             cap_w = 1.0
         if math.isfinite(cap_w) and (1.0 / len(cols)) <= cap_w < 1.0:
+            active_cap = cap_w
             w_arr = w.to_numpy(dtype=float, copy=True)
-            for _ in range(len(cols)):
-                over = w_arr > cap_w
+            for _ in range(len(cols) + 2):
+                over = w_arr > cap_w + 1e-12
                 if not bool(over.any()):
                     break
                 excess = float(np.sum(w_arr[over] - cap_w))
                 w_arr[over] = cap_w
                 under = ~over
+                under_cnt = int(np.sum(under))
+                if under_cnt <= 0:
+                    break
                 under_sum = float(np.sum(w_arr[under]))
                 if under_sum <= 0.0:
-                    break
-                w_arr[under] += excess * (w_arr[under] / under_sum)
+                    w_arr[under] += excess / float(under_cnt)
+                else:
+                    w_arr[under] += excess * (w_arr[under] / under_sum)
             w = pd.Series(w_arr / max(float(np.sum(w_arr)), 1e-12), index=cols, dtype=float)
-    return _reconcile_weights({c: round(float(w[c]), 4) for c in cols})
+    return _reconcile_weights({c: round(float(w[c]), 4) for c in cols}, cap_limit=active_cap)
 
 
 def optimize_multi_engine_portfolio(
@@ -106,7 +116,10 @@ def optimize_multi_engine_portfolio(
         return MultiEnginePortfolioStats({}, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
     clean_cols: dict[str, pd.Series] = {}
     for k, v in engine_returns.items():
-        if v is None or isinstance(v, (str, bytes, pd.DataFrame)) or np.isscalar(v):
+        key_str = str(k or "").strip()
+        if not key_str:
+            continue
+        if v is None or isinstance(v, (str, bytes, bytearray, pd.DataFrame)) or np.isscalar(v):
             continue
         try:
             s = pd.Series(v) if not isinstance(v, pd.Series) else v
@@ -117,7 +130,7 @@ def optimize_multi_engine_portfolio(
             continue
         if not s.index.is_unique:
             s = s[~s.index.duplicated(keep="last")]
-        clean_cols[str(k)] = s
+        clean_cols[key_str] = s
     if not clean_cols:
         return MultiEnginePortfolioStats({}, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
     df = (

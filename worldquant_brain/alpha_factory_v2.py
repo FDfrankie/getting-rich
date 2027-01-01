@@ -170,6 +170,21 @@ def _combine_dataset_pair(ds_a: str, ds_b: str) -> str:
     return "_x_".join(parts[:2])
 
 
+_P634_ALPHA_FACTORY_V2_HARDENING = True
+
+
+def _safe_p634_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(f):
+        return default
+    return int(f)
+
+
 def get_weighted_region_ring() -> list[str]:
     """P218_OSMOSIS_PYRAMID_SCHEDULER: Boost blank-pyramid Sprint regions (ASI/EUR/GLB/USA/IND/JPN)."""
     allow_chn = os.getenv("BRAIN_ALLOW_CHN_EXPLORE", "0").strip() in ("1", "true", "TRUE")
@@ -183,9 +198,9 @@ def get_weighted_region_ring() -> list[str]:
     try:
         bps_p = Path(__file__).resolve().parents[1] / "data_persistence" / "brain_pending_status.json"
         if bps_p.exists():
-            bps = json.loads(bps_p.read_text(encoding="utf-8", errors="ignore"))
+            bps = json.loads(bps_p.read_text(encoding="utf-8-sig", errors="ignore"))
             for mt in ((bps.get("pyramid_coverage") or {}).get("missing_targets") or []):
-                if isinstance(mt, Mapping) and int(mt.get("deficit") or 0) > 0:
+                if isinstance(mt, Mapping) and _safe_p634_int(mt.get("deficit"), 0) > 0:
                     r_u = str(mt.get("region") or "").strip().upper()
                     if r_u:
                         deficit_regs.add(r_u)
@@ -421,13 +436,13 @@ def load_kb_runtime_seeds(root: Path | None = None, *, limit: int = 120) -> list
         if _KB_SEED_CACHE.get("path") == path_key and mt == _KB_SEED_CACHE.get("mtime") and _KB_SEED_CACHE.get("seeds"):
             _KB_SEED_CACHE["ts"] = now
             return list(_KB_SEED_CACHE["seeds"])[:limit]
-        raw = json.loads(seeds_path.read_text(encoding="utf-8", errors="ignore"))
+        raw = json.loads(seeds_path.read_text(encoding="utf-8-sig", errors="ignore"))
         cleaned: list[dict[str, Any]] = []
         for item in raw.get("seeds") or []:
             if not isinstance(item, Mapping):
                 continue
             expr = str(item.get("expression") or "").strip()
-            raw_ops = int(item.get("op_count") or 0)
+            raw_ops = _safe_p634_int(item.get("op_count"), 0)
             ops = raw_ops if raw_ops > 0 else len(_FUNC_RE.findall(expr))
             if not expr or ops <= 0 or ops > 14 or "1e-" in expr.lower():
                 continue
@@ -436,7 +451,7 @@ def load_kb_runtime_seeds(root: Path | None = None, *, limit: int = 120) -> list
             if "power_pool_op_ok" not in entry:
                 entry["power_pool_op_ok"] = ops <= 8
             cleaned.append(entry)
-        cleaned.sort(key=lambda x: (0 if x.get("power_pool_op_ok") else 1, int(x.get("op_count") or 99)))
+        cleaned.sort(key=lambda x: (0 if x.get("power_pool_op_ok") else 1, _safe_p634_int(x.get("op_count"), 99)))
         _KB_SEED_CACHE.update({"path": path_key, "ts": now, "mtime": mt, "seeds": cleaned[:400]})
         return list(_KB_SEED_CACHE["seeds"])[:limit]
     except Exception:
@@ -445,21 +460,26 @@ def load_kb_runtime_seeds(root: Path | None = None, *, limit: int = 120) -> list
 
 def load_feedback_failure_weights(root: Path | None = None) -> dict[str, Any]:
     now = time.monotonic()
-    if now - float(_FB_WEIGHTS_CACHE.get("ts") or 0.0) < 120.0 and _FB_WEIGHTS_CACHE.get("data"):
-        return dict(_FB_WEIGHTS_CACHE["data"])
     base = Path(root) if root else Path(__file__).resolve().parents[1]
     fb_path = Path(os.getenv("BRAIN_FAILED_CHECKS_FEEDBACK_PATH") or (base / "data_persistence" / "failed_checks_feedback.json"))
+    path_key = str(fb_path.resolve())
+    if _FB_WEIGHTS_CACHE.get("path") == path_key and now - float(_FB_WEIGHTS_CACHE.get("ts") or 0.0) < 120.0 and _FB_WEIGHTS_CACHE.get("data"):
+        return dict(_FB_WEIGHTS_CACHE["data"])
     default_out = {"corr_pressure": 0.0, "robust_pressure": 0.0, "tvr_weight_pressure": 0.0, "counts": {}, "total": 0}
     if not fb_path.exists():
         return default_out
     try:
         mt = fb_path.stat().st_mtime
-        if mt == _FB_WEIGHTS_CACHE.get("mtime") and _FB_WEIGHTS_CACHE.get("data"):
+        if _FB_WEIGHTS_CACHE.get("path") == path_key and mt == _FB_WEIGHTS_CACHE.get("mtime") and _FB_WEIGHTS_CACHE.get("data"):
             _FB_WEIGHTS_CACHE["ts"] = now
             return dict(_FB_WEIGHTS_CACHE["data"])
-        raw = json.loads(fb_path.read_text(encoding="utf-8", errors="ignore"))
+        raw = json.loads(fb_path.read_text(encoding="utf-8-sig", errors="ignore"))
         counts_raw = raw.get("failure_code_counts") or {}
-        counts = {str(k).upper(): int(v or 0) for k, v in counts_raw.items() if int(v or 0) > 0}
+        counts = {
+            str(k).upper(): _safe_p634_int(v, 0)
+            for k, v in counts_raw.items()
+            if _safe_p634_int(v, 0) > 0
+        }
         total = max(1, sum(counts.values()))
         corr_n = counts.get("PROD_CORRELATION", 0) + counts.get("SELF_CORRELATION", 0) + counts.get("CLUSTER_TEST", 0)
         robust_n = (
@@ -502,7 +522,7 @@ def load_feedback_failure_weights(root: Path | None = None) -> dict[str, Any]:
             "total": sum(counts.values()),
             "hot_corr_fields": hot_corr_fields,
         }
-        _FB_WEIGHTS_CACHE.update({"ts": now, "mtime": mt, "data": out})
+        _FB_WEIGHTS_CACHE.update({"path": path_key, "ts": now, "mtime": mt, "data": out})
         return dict(out)
     except Exception:
         return default_out
@@ -523,7 +543,7 @@ def is_usa_d0_priority_window(*, now_utc: datetime | None = None, auth_state_pat
     try:
         state_p = Path(auth_state_path or os.getenv("QUANT_AUTH_STATE_PATH") or (Path(os.getenv("QUANT_LOCAL_STATE_DIR") or r"C:\quant_envs\state") / "brain_auth_state.json"))
         if state_p.exists():
-            st = json.loads(state_p.read_text(encoding="utf-8", errors="ignore"))
+            st = json.loads(state_p.read_text(encoding="utf-8-sig", errors="ignore"))
             blocked_until = str(st.get("auth_429_blocked_until_utc") or "").strip()
             if blocked_until:
                 bu_norm = blocked_until[:-1] + "+00:00" if blocked_until.endswith("Z") else blocked_until
@@ -1139,14 +1159,16 @@ def _sanitize_settings(
     eff_nan = str(nan_handling or _default_nan_handling(dataset_id)).strip().upper()
     if eff_nan not in ("ON", "OFF"):
         eff_nan = "ON"
+    eff_delay = 0 if _safe_p634_int(delay, 1) == 0 else 1
+    eff_decay = max(0, min(20, _safe_p634_int(decay, 4)))
     fb_w = load_feedback_failure_weights()
-    default_trunc = 0.05 if (int(delay) == 0 or float(fb_w.get("corr_pressure", 0.0)) >= 0.25 or int((fb_w.get("counts") or {}).get("CONCENTRATED_WEIGHT", 0)) > 0) else 0.08
+    default_trunc = 0.05 if (eff_delay == 0 or float(fb_w.get("corr_pressure", 0.0)) >= 0.25 or _safe_p634_int((fb_w.get("counts") or {}).get("CONCENTRATED_WEIGHT"), 0) > 0) else 0.08
     sett: dict[str, Any] = {
         "instrumentType": "EQUITY",
         "region": reg_u,
         "universe": str(universe or cfg["universe"]).strip().upper(),
-        "delay": int(delay),
-        "decay": max(0, min(20, int(decay))),
+        "delay": eff_delay,
+        "decay": eff_decay,
         "neutralization": eff_neut,
         "truncation": default_trunc,
         "pasteurization": "ON",
@@ -1174,9 +1196,9 @@ def _settings_homogeneity_sig(sett: Mapping[str, Any]) -> tuple[str, str, int, s
     return (
         str(sett.get("region") or "USA").upper(),
         str(sett.get("universe") or "").upper(),
-        int(sett.get("delay", 1) if sett.get("delay") is not None else 1),
+        0 if _safe_p634_int(sett.get("delay", 1), 1) == 0 else 1,
         str(sett.get("neutralization") or "SUBINDUSTRY").upper(),
-        int(sett.get("decay", 4) if sett.get("decay") is not None else 4),
+        max(0, min(20, _safe_p634_int(sett.get("decay", 4), 4))),
         str(sett.get("nanHandling") or "ON").upper(),
         str(sett.get("simulationMode") or "QUICK").upper(),
     )

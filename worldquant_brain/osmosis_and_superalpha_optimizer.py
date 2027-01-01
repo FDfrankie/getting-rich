@@ -14,6 +14,7 @@ SUPERALPHA_MIN_TURNOVER = 0.02
 SUPERALPHA_MAX_TURNOVER = 0.40
 WEEKLY_OSMOSIS_POINT_BUDGET = 100_000
 P313_MARKER = "P313_OSMOSIS_FINITE_GUARD"
+P653_OSMOSIS_MARKER = "P653_OSMOSIS_FINITE_AND_BUDGET_GUARD"
 
 
 def _finite_float(val: Any, default: float = 0.0) -> float:
@@ -247,19 +248,22 @@ def optimize_weekly_osmosis_allocation(
 def _round_exact_points(weights: list[float], total_pts: int = 100000, step: int = 100) -> list[int]:
     if not weights:
         return []
-    units_total = total_pts // step
-    w_sum = sum(max(0.0, float(w)) for w in weights)
-    if w_sum <= 0.0:
-        norm = [1.0 / len(weights)] * len(weights)
+    safe_step = max(1, safe_int(step, 100))
+    safe_total = max(0, safe_int(total_pts, 100000))
+    units_total = safe_total // safe_step
+    clean_w = [max(0.0, _finite_float(w, 0.0)) for w in weights]
+    w_sum = sum(clean_w)
+    if w_sum <= 0.0 or not math.isfinite(w_sum):
+        norm = [1.0 / len(clean_w)] * len(clean_w)
     else:
-        norm = [max(0.0, float(w)) / w_sum for w in weights]
+        norm = [w / w_sum for w in clean_w]
     raw_u = [x * units_total for x in norm]
     floored = [int(math.floor(x)) for x in raw_u]
     rem = units_total - sum(floored)
     order = sorted(range(len(raw_u)), key=lambda i: (raw_u[i] - floored[i], norm[i]), reverse=True)
     for k in range(max(0, rem)):
         floored[order[k % len(order)]] += 1
-    return [u * step for u in floored]
+    return [u * safe_step for u in floored]
 
 
 def build_osmosis_allocation_plan(
@@ -278,6 +282,13 @@ def build_osmosis_allocation_plan(
     import numpy as _np
     from datetime import datetime, timezone
 
+    safe_req_scopes = max(1, safe_int(required_scopes, 3))
+    safe_min_alphas = max(1, safe_int(min_alphas_per_scope, 10))
+    safe_budget_pts = max(100, safe_int(scope_budget_points, 100000))
+    safe_max_ic_drop = max(0.0, min(1.0, _finite_float(max_ic_drop_ratio, 0.60)))
+    safe_floor_w = max(0.0, min(1.0, _finite_float(min_floor_weight, 0.0)))
+    safe_cap_w = max(safe_floor_w, min(1.0, _finite_float(max_single_weight, 0.18)))
+
     grouped: dict[str, list[dict[str, Any]]] = {}
     for row in active_alphas:
         if not isinstance(row, Mapping):
@@ -290,14 +301,14 @@ def build_osmosis_allocation_plan(
         if not reg or reg in ("ALL", "KOR", "TWN", "HKG"):
             continue
         dly_raw = row.get("delay") if row.get("delay") is not None else sett.get("delay")
-        dly = int(dly_raw) if dly_raw is not None and not isinstance(dly_raw, bool) else 1
-        sh = float(row.get("sharpe") or 0.0)
+        dly = safe_int(dly_raw, 1)
+        sh = _finite_float(row.get("sharpe"), 0.0)
         ic_sh_raw = row.get("ic_sharpe")
         if ic_sh_raw is None:
             is_obj = row.get("is") if isinstance(row.get("is"), Mapping) else {}
             ic_obj = is_obj.get("investabilityConstrained") if isinstance(is_obj.get("investabilityConstrained"), Mapping) else {}
             ic_sh_raw = ic_obj.get("sharpe")
-        ic_sh = float(ic_sh_raw) if ic_sh_raw is not None else sh
+        ic_sh = _finite_float(ic_sh_raw, sh) if ic_sh_raw is not None else sh
         ic_drop = ((sh - ic_sh) / sh) if sh > 1e-6 else 0.0
         skey = f"{reg}_D{dly}"
         grouped.setdefault(skey, []).append(
@@ -306,11 +317,11 @@ def build_osmosis_allocation_plan(
                 "region": reg,
                 "delay": dly,
                 "sharpe": round(sh, 4),
-                "fitness": round(float(row.get("fitness") or 0.0), 4),
-                "turnover": round(float(row.get("turnover") or 0.0), 4),
+                "fitness": round(_finite_float(row.get("fitness"), 0.0), 4),
+                "turnover": round(_finite_float(row.get("turnover"), 0.0), 4),
                 "ic_sharpe": round(ic_sh, 4),
                 "ic_drop_pct": round(ic_drop * 100.0, 2),
-                "ic_excluded": bool(sh > 0.0 and ic_drop >= float(max_ic_drop_ratio)),
+                "ic_excluded": bool(sh > 0.0 and ic_drop >= safe_max_ic_drop),
                 "category": str(row.get("category") or "").strip().lower(),
             }
         )
@@ -322,9 +333,9 @@ def build_osmosis_allocation_plan(
         excluded = [r for r in all_rows if r["ic_excluded"]]
         clean = [r for r in all_rows if not r["ic_excluded"]]
         clean.sort(key=lambda r: (r["ic_sharpe"], r["sharpe"], r["fitness"]), reverse=True)
-        gap_raw = max(0, int(min_alphas_per_scope) - len(all_rows))
-        gap_clean = max(0, int(min_alphas_per_scope) - len(clean))
-        is_ready = len(clean) >= int(min_alphas_per_scope)
+        gap_raw = max(0, safe_min_alphas - len(all_rows))
+        gap_clean = max(0, safe_min_alphas - len(clean))
+        is_ready = len(clean) >= safe_min_alphas
         if is_ready:
             eligible_count += 1
         allocations: list[dict[str, Any]] = []
@@ -336,7 +347,7 @@ def build_osmosis_allocation_plan(
                 selected = clean[:14]
             else:
                 selected = list(clean)
-            base_scores = _np.array([max(0.05, float(r["ic_sharpe"]) * math.sqrt(max(0.1, float(r["fitness"])))) for r in selected], dtype=float)
+            base_scores = _np.array([max(0.05, _finite_float(r["ic_sharpe"], 0.0) * math.sqrt(max(0.1, _finite_float(r["fitness"], 0.0)))) for r in selected], dtype=float)
             m = len(selected)
             if pnl_cache:
                 cols = []
@@ -344,34 +355,36 @@ def build_osmosis_allocation_plan(
                 for idx_s, r in enumerate(selected):
                     arr = pnl_cache.get(r["alpha_id"])
                     if arr is not None and len(arr) >= 60:
-                        cols.append(_np.asarray(arr[-252:], dtype=float))
-                        valid_idx.append(idx_s)
+                        clean_arr = [_finite_float(x, 0.0) for x in arr[-252:]]
+                        if len(clean_arr) >= 60:
+                            cols.append(_np.asarray(clean_arr, dtype=float))
+                            valid_idx.append(idx_s)
                 if len(cols) >= 2:
                     min_len = min(len(a) for a in cols)
                     mat = _np.vstack([a[-min_len:] for a in cols])
                     stds = _np.std(mat, axis=1)
                     stds = _np.where(stds > 1e-12, stds, 1.0)
                     corr = _np.corrcoef(mat)
-                    corr = _np.nan_to_num(corr, nan=0.0)
+                    corr = _np.nan_to_num(corr, nan=0.0, posinf=0.0, neginf=0.0)
                     _np.fill_diagonal(corr, 1.0)
                     pen = _np.ones(m, dtype=float)
                     for ii, orig_i in enumerate(valid_idx):
-                        others = [max(0.0, float(corr[ii, jj])) for jj in range(len(valid_idx)) if jj != ii]
+                        others = [max(0.0, _finite_float(corr[ii, jj], 0.0)) for jj in range(len(valid_idx)) if jj != ii]
                         avg_c = float(sum(others) / max(1, len(others)))
                         pen[orig_i] = 1.0 / (1.0 + 1.5 * avg_c)
                     base_scores = base_scores * pen
             w = base_scores / max(1e-12, float(_np.sum(base_scores)))
             for _ in range(8):
-                w = _np.clip(w, float(min_floor_weight), float(max_single_weight))
+                w = _np.clip(w, safe_floor_w, safe_cap_w)
                 ws = float(_np.sum(w))
-                if ws <= 0.0:
+                if ws <= 0.0 or not math.isfinite(ws):
                     w = _np.full(m, 1.0 / m)
                 else:
                     w = w / ws
-            pts_list = _round_exact_points(w.tolist(), total_pts=int(scope_budget_points), step=100)
+            pts_list = _round_exact_points(w.tolist(), total_pts=safe_budget_pts, step=100)
             sum_pts = sum(pts_list)
             for r, pts in zip(selected, pts_list):
-                wt = pts / float(scope_budget_points)
+                wt = pts / float(safe_budget_pts)
                 proxy_ic_sharpe += wt * _finite_float(r.get("ic_sharpe"), 0.0)
                 allocations.append(
                     {
@@ -410,7 +423,7 @@ def build_osmosis_allocation_plan(
             "allocations": allocations,
         }
 
-    shortfall_scopes = max(0, int(required_scopes) - eligible_count)
+    shortfall_scopes = max(0, safe_req_scopes - eligible_count)
     action_needed = (
         "SUBMIT_AND_LOCK_ALL_3_SCOPES"
         if shortfall_scopes == 0
@@ -421,9 +434,9 @@ def build_osmosis_allocation_plan(
         "schema_version": 1,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "target_lock_est": target_lock_est,
-        "required_scopes": int(required_scopes),
-        "min_alphas_per_scope": int(min_alphas_per_scope),
-        "scope_budget_points": int(scope_budget_points),
+        "required_scopes": safe_req_scopes,
+        "min_alphas_per_scope": safe_min_alphas,
+        "scope_budget_points": safe_budget_pts,
         "eligible_scope_count": eligible_count,
         "shortfall_scopes": shortfall_scopes,
         "action_needed": action_needed,

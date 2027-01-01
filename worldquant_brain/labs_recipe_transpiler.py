@@ -60,16 +60,36 @@ _BLEND_CORES: tuple[str, ...] = (
 
 
 def _clamp_int(val: float, lo: int, hi: int) -> int:
-    return max(lo, min(hi, int(round(val))))
+    _labs_math_guard = "P660_LABS_TRANSPILER_FINITE_MATH"
+    _ = _labs_math_guard
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return lo
+    if not math.isfinite(f):
+        return lo
+    return max(lo, min(hi, int(round(f))))
 
 
 def _fmt_num(val: float, digits: int = 3) -> str:
-    txt = f"{float(val):.{digits}f}".rstrip("0").rstrip(".")
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return "0"
+    if not math.isfinite(f):
+        return "0"
+    txt = f"{f:.{digits}f}".rstrip("0").rstrip(".")
     return txt if txt and txt != "-0" else "0"
 
 
 def _ewma_to_decay_window(alpha_val: float, lo: int = 3, hi: int = 60) -> int:
-    a = max(0.01, min(0.95, float(alpha_val)))
+    try:
+        f = float(alpha_val)
+    except (TypeError, ValueError):
+        f = 0.15
+    if not math.isfinite(f):
+        f = 0.15
+    a = max(0.01, min(0.95, f))
     return _clamp_int((2.0 / a) - 1.0, lo, hi)
 
 
@@ -293,14 +313,18 @@ def _registry_path(root: Path) -> Path:
 
 
 def _load_registry(root: Path) -> dict[str, Any]:
+    _reg_guard = "P660_LABS_INGEST_DEDUP_AND_REG_GUARD"
+    _ = _reg_guard
     p = _registry_path(root)
     if p.exists():
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                recipes = data.setdefault("recipes", {})
+                if not isinstance(data.get("recipes"), dict):
+                    data["recipes"] = {}
+                recipes = data["recipes"]
                 legacy_seen = data.get("seen")
-                if isinstance(legacy_seen, dict) and isinstance(recipes, dict):
+                if isinstance(legacy_seen, dict):
                     for _k, _v in legacy_seen.items():
                         if isinstance(_v, dict):
                             rkey = str(_v.get("recipe") or "").strip()
@@ -313,7 +337,8 @@ def _load_registry(root: Path) -> dict[str, Any]:
                                     "expression": _v.get("expression", ""),
                                     "ingested_at_utc": _v.get("ingested_at") or _v.get("ingested_at_utc", ""),
                                 }
-                data.setdefault("batches", [])
+                if not isinstance(data.get("batches"), list):
+                    data["batches"] = []
                 return data
         except Exception as _srm_exc:
             _logger.debug("Suppressed %s at labs_recipe_transpiler.py:%d: %s", type(_srm_exc).__name__, 318, _srm_exc)
@@ -349,9 +374,18 @@ def ingest_labs_payload(
     else:
         raise ValueError("payload_recipes_must_be_list")
 
+    eff_min_sharpe = float(min_sharpe) if math.isfinite(float(min_sharpe)) else 1.65
+    eff_min_fitness = eff_min_fitness if math.isfinite(eff_min_fitness) else 1.25
+    eff_max_turnover = float(max_turnover) if math.isfinite(float(max_turnover)) else 0.45
+
     with _LEDGER_LOCK:
         reg = _load_registry(root_path)
         seen: dict[str, Any] = reg["recipes"]
+        seen_exprs: set[str] = {
+            str(v.get("expression") or "").strip()
+            for v in seen.values()
+            if isinstance(v, dict) and str(v.get("expression") or "").strip()
+        }
         now_utc = datetime.now(timezone.utc)
         ts_tag = now_utc.strftime("%Y%m%d_%H%M%S")
 
@@ -377,7 +411,7 @@ def ingest_labs_payload(
                 errors.append(f"non_finite_metrics:{recipe_str}")
                 continue
 
-            if sh < min_sharpe or fit < eff_min_fitness or tvr > max_turnover:
+            if sh < eff_min_sharpe or fit < eff_min_fitness or tvr < 0.0 or tvr > eff_max_turnover:
                 skipped_threshold += 1
                 continue
 
@@ -388,9 +422,12 @@ def ingest_labs_payload(
                 continue
 
             canon_recipe = transpiled["recipe"]
-            if canon_recipe in seen:
+            canon_expr = str(transpiled.get("expression") or "").strip()
+            if canon_recipe in seen or (canon_expr and canon_expr in seen_exprs):
                 skipped_duplicate += 1
                 continue
+            if canon_expr:
+                seen_exprs.add(canon_expr)
 
             seen[canon_recipe] = {
                 "sharpe": sh,

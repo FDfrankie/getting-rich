@@ -34,6 +34,52 @@ TAIPEI_TZ = timezone(timedelta(hours=8))
 DEFAULT_BRAIN_LOGIN_URL = "https://platform.worldquantbrain.com/"
 _P399_LINE_NOTIFIER_GUARD = True
 _P425_LINE_NOTICE_DEDUP_AND_BOOL_GUARD = True
+_P664_LINE_NOTIFIER_HARDENING = True
+
+
+def _has_control_chars(val: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in val)
+
+
+def _safe_nonneg_int(raw: Any, default: int = 0) -> int:
+    if isinstance(raw, bool) or raw is None:
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(val):
+        return default
+    return max(0, int(val))
+
+
+def _parse_bool_flag(raw: Any, default: bool = False) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return default
+    if isinstance(raw, (int, float)):
+        if isinstance(raw, float) and not math.isfinite(raw):
+            return default
+        return raw != 0
+    txt = str(raw).strip().lower()
+    if txt in ("1", "true", "yes", "on"):
+        return True
+    if txt in ("0", "false", "no", "off", ""):
+        return False
+    return default
+
+
+def _sanitize_json_value(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_json_value(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json_value(v) for v in obj]
+    if isinstance(obj, tuple):
+        return [_sanitize_json_value(v) for v in obj]
+    return obj
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:
@@ -134,6 +180,8 @@ def send_line_push_message(
     uid = raw_uid.strip() if isinstance(raw_uid, str) else ""
     if not token or not uid:
         return {"ok": False, "skipped": True, "reason": "LINE_NOT_CONFIGURED"}
+    if _has_control_chars(token) or _has_control_chars(uid):
+        return {"ok": False, "skipped": True, "reason": "INVALID_LINE_CREDENTIALS"}
 
     clean_text = str(text or "").strip()
     if not clean_text:
@@ -149,7 +197,7 @@ def send_line_push_message(
     _now_tpe_dt = datetime.now(TAIPEI_TZ)
     _cur_month = _now_tpe_dt.strftime("%Y-%m")
     _h_updated = str(_health.get("updated_at_taipei") or "")
-    if bool(_health.get("quota_exhausted")) and _h_updated.startswith(_cur_month):
+    if _parse_bool_flag(_health.get("quota_exhausted"), False) and _h_updated.startswith(_cur_month):
         record_pending_line_notice(_sdir, clean_text, category="push_http_429_cached")
         return {
             "ok": False,
@@ -160,7 +208,7 @@ def send_line_push_message(
     _rem_p = _sdir / "line_biometrics_reminder_state.json"
     _rem_st = _load_json_safe(_rem_p)
     _mc = _rem_st.get("monthly_push_counts") if isinstance(_rem_st.get("monthly_push_counts"), dict) else {}
-    _used_m = int(_mc.get(_cur_month, 0) or 0)
+    _used_m = _safe_nonneg_int(_mc.get(_cur_month, 0), 0)
     try:
         _cap_m = int(os.getenv("LINE_MONTHLY_QUOTA_CAP", "190") or "190")
     except (TypeError, ValueError):
@@ -178,7 +226,7 @@ def send_line_push_message(
         "to": uid,
         "messages": [{"type": "text", "text": clean_text}],
     }
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    body = json.dumps(_sanitize_json_value(payload), ensure_ascii=False, allow_nan=False).encode("utf-8")
     req = urllib.request.Request(
         LINE_PUSH_ENDPOINT,
         data=body,
@@ -340,11 +388,11 @@ def get_line_push_health_banner(state_dir: Path | None) -> str:
     try:
         sdir = state_dir or resolve_local_state_dir()
         rec = _load_json_safe(sdir / "line_push_health.json")
-        if not isinstance(rec, dict) or rec.get("ok", True):
+        if not isinstance(rec, dict) or _parse_bool_flag(rec.get("ok"), True):
             return ""
-        if rec.get("quota_exhausted") or int(rec.get("status_code") or 0) == 429:
+        code = _safe_nonneg_int(rec.get("status_code"), 0)
+        if _parse_bool_flag(rec.get("quota_exhausted"), False) or code == 429:
             return "⚠️ LINE 主動推播額度已達本月上限 (HTTP 429)，背景結果將改由免費回覆自動帶出（可傳「查結果」即時領取）。"
-        code = int(rec.get("status_code") or 0)
         if code:
             return f"⚠️ LINE 主動推播近期失敗 (HTTP {code})，背景結果已暫存，將由免費回覆自動帶出。"
     except Exception as _srm_exc:
@@ -370,7 +418,7 @@ def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         with open(tmp, "wb") as fh:
-            fh.write((json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+            fh.write((json.dumps(_sanitize_json_value(data), indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
             fh.flush()
             os.fsync(fh.fileno())
         for attempt in range(5):
@@ -596,7 +644,7 @@ def check_and_remind_brain_biometrics(
     if not isinstance(res, dict):
         res = {"ok": bool(res)}
     if res.get("ok"):
-        monthly_counts[month_key] = max(int(monthly_counts.get(month_key, 0) or 0), used_this_month + 1)
+        monthly_counts[month_key] = max(_safe_nonneg_int(monthly_counts.get(month_key, 0), 0), used_this_month + 1)
         rem_state["last_sent_utc"] = now.isoformat()
         rem_state["last_trigger_reason"] = trigger_reason
         rem_state["monthly_push_counts"] = monthly_counts
@@ -610,7 +658,7 @@ def check_and_remind_brain_biometrics(
             "used_this_month": used_this_month + 1,
             "quota_cap": quota_cap,
         }
-    if int(res.get("status_code") or 0) == 429 or "QUOTA" in str(res.get("reason") or "").upper():
+    if _safe_nonneg_int(res.get("status_code"), 0) == 429 or "QUOTA" in str(res.get("reason") or "").upper():
         rem_state["last_sent_utc"] = now.isoformat()
         rem_state["last_trigger_reason"] = f"{trigger_reason}_429_FALLBACK"
         if trigger_reason in ("BIOMETRICS_REQUIRED", "PROACTIVE_4H_TTL_PRE_EXPIRY"):

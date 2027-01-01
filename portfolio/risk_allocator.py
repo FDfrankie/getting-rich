@@ -115,6 +115,16 @@ def _is_finite_number(val: Any) -> bool:
         return False
 
 
+def _parse_bool_flag(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return math.isfinite(float(val)) and float(val) != 0.0
+    if isinstance(val, str):
+        return val.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
 def apply_correlation_discount(
     symbol: str,
     requested_notional: float,
@@ -176,7 +186,12 @@ def apply_correlation_discount(
                     "correlated_peers": [],
                     "error": "NON_FINITE_INPUT",
                 }
-            dest_row[_normalize_symbol(ck)] = float(rho_val)
+            ck_norm = _normalize_symbol(ck)
+            clamped_rho = max(-1.0, min(1.0, float(rho_val)))
+            if ck_norm in dest_row:
+                dest_row[ck_norm] = max(dest_row[ck_norm], clamped_rho)
+            else:
+                dest_row[ck_norm] = clamped_rho
 
     norm_positions: dict[str, float] = {}
     for other, pos_val in active_positions.items():
@@ -313,10 +328,13 @@ class PortfolioRiskAllocator:
                     if not _is_finite_number(rho):
                         return PortfolioAllocationDecision(False, symbol, 0.0, "NON_FINITE_INPUT")
 
+        reduce_only_flag = _parse_bool_flag(is_reduce_only)
+        above_principal_flag = _parse_bool_flag(above_principal)
+        pyramid_lev_flag = _parse_bool_flag(allow_pyramid_leverage)
         current_sym = abs(norm_positions.get(norm_sym, 0.0))
         req = max(0.0, float(requested_notional_usdt))
 
-        if is_reduce_only:
+        if reduce_only_flag:
             if current_sym <= 0.0:
                 return PortfolioAllocationDecision(False, symbol, 0.0, "REDUCE_ONLY_NO_POSITION")
             if req <= 0.0:
@@ -329,19 +347,19 @@ class PortfolioRiskAllocator:
             )
 
         state = str(self.trading_state or "ACTIVE").strip().upper()
-        if state == "HALTED":
+        if state in {"HALTED", "PAUSED", "STOPPED", "EMERGENCY", "LOCKED"}:
             try:
                 from notifications.alert_manager import AlertSeverity, notify_alert
                 notify_alert(
                     "CRYPTO_PORTFOLIO_HALTED",
-                    f"Blocked {symbol}: PortfolioRiskAllocator state=HALTED (drawdown={float(current_drawdown_pct):.2%})",
+                    f"Blocked {symbol}: PortfolioRiskAllocator state={state} (drawdown={float(current_drawdown_pct):.2%})",
                     severity=AlertSeverity.CRITICAL,
                 )
             except Exception as _alert_exc:
                 _logger.warning("notify_alert failed for CRYPTO_PORTFOLIO_HALTED (%s): %s", symbol, _alert_exc)
             return PortfolioAllocationDecision(False, symbol, 0.0, "TRADING_STATE_HALTED")
 
-        eff_dd_pct = 0.0 if above_principal else float(current_drawdown_pct)
+        eff_dd_pct = 0.0 if above_principal_flag else float(current_drawdown_pct)
         if state == "REDUCING" or eff_dd_pct >= self.hard_drawdown_pct:
             try:
                 from notifications.alert_manager import AlertSeverity, notify_alert
@@ -371,11 +389,13 @@ class PortfolioRiskAllocator:
             if returns_series is not None:
                 cvar_info = compute_conformal_var_leverage_cap(
                     returns_series,
-                    max_leverage=(6.2 if allow_pyramid_leverage else 3.0),
+                    max_leverage=(6.2 if pyramid_lev_flag else 3.0),
                     proposed_side=proposed_side,
                 )
                 var_cap_notional = self.total_equity_usdt * float(cvar_info["leverage_cap"])
-                eff_var_cap = var_cap_notional if allow_pyramid_leverage else max(0.0, var_cap_notional - current_sym)
+                if not math.isfinite(var_cap_notional):
+                    return PortfolioAllocationDecision(False, symbol, 0.0, "NON_FINITE_CAP")
+                eff_var_cap = var_cap_notional if pyramid_lev_flag else max(0.0, var_cap_notional - current_sym)
                 req = min(req, eff_var_cap)
 
         if self.total_equity_usdt <= 0:
@@ -414,10 +434,12 @@ class PortfolioRiskAllocator:
                 )
             except Exception as _alert_exc:
                 _logger.warning("notify_alert failed for CRYPTO_SOFT_DRAWDOWN (%s): %s", symbol, _alert_exc)
-        eff_total_pct = max(self.max_total_exposure_pct, 6.2) if allow_pyramid_leverage else self.max_total_exposure_pct
-        eff_sym_pct = max(self.max_single_symbol_pct, 6.2) if allow_pyramid_leverage else self.max_single_symbol_pct
+        eff_total_pct = max(self.max_total_exposure_pct, 6.2) if pyramid_lev_flag else self.max_total_exposure_pct
+        eff_sym_pct = max(self.max_single_symbol_pct, 6.2) if pyramid_lev_flag else self.max_single_symbol_pct
         max_total_cap = self.total_equity_usdt * eff_total_pct * dd_scale
         max_sym_cap = self.total_equity_usdt * eff_sym_pct * dd_scale
+        if not (math.isfinite(max_total_cap) and math.isfinite(max_sym_cap)):
+            return PortfolioAllocationDecision(False, symbol, 0.0, "NON_FINITE_CAP")
 
         remaining_total = max(0.0, max_total_cap - current_total)
         remaining_sym = max(0.0, max_sym_cap - current_sym)
@@ -461,6 +483,8 @@ def compute_hrp_herc_weights(
     clean_matrix: dict[str, list[float]] = {}
     _p421_hrp_marker = "P421_RISK_ALLOCATOR_HRP_BYTEARRAY_GUARD"
     for s, vals in returns_matrix.items():
+        if not str(s or "").strip():
+            continue
         if vals is None or isinstance(vals, (str, bytes, bytearray)):
             continue
         try:

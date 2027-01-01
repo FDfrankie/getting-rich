@@ -144,10 +144,11 @@ def compute_rebalance_order(
             }
 
     is_risk_increasing = (abs(tgt_w) > abs(cur_w) + 1e-9) or (cur_w * tgt_w < 0.0)
-    if is_risk_increasing and ((not math.isfinite(raw_dd)) or (not math.isfinite(raw_unrl)) or raw_dd >= max_daily_dd):
+    unrl_invalid = (abs(cur_w) > 1e-6) and (not math.isfinite(raw_unrl))
+    if is_risk_increasing and ((not math.isfinite(raw_dd)) or unrl_invalid or raw_dd >= max_daily_dd):
         dd_reason = (
             "NON_FINITE_RISK_METRIC"
-            if ((not math.isfinite(raw_dd)) or (not math.isfinite(raw_unrl)))
+            if ((not math.isfinite(raw_dd)) or unrl_invalid)
             else f"DAILY_DD_HALT({raw_dd:.4f}>={max_daily_dd:.4f})"
         )
         return {
@@ -351,7 +352,7 @@ def backtest_continuous_target_weight(
 
         bar_rets[i] = pnl - cost
 
-    daily = pd.Series(bar_rets, index=idx).dropna().resample("1D").sum()
+    daily = (1.0 + pd.Series(bar_rets, index=idx).dropna().clip(lower=-0.99)).resample("1D").prod() - 1.0
     if len(daily) < 15:
         return {
             "ok": False,

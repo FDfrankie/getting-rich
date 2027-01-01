@@ -1008,8 +1008,6 @@ def _can_clear_auth_block(
             rem = client.get_auth_blocked_until_utc(now_utc=cur)
             if rem:
                 return False
-            if hasattr(client, "_load_auth_state"):
-                return True
         if hasattr(client, "_load_auth_state"):
             st = client._load_auth_state()
             if isinstance(st, dict) and bool(st.get("biometrics_required")):
@@ -1791,9 +1789,16 @@ def sync_vault_snapshot_to_drive(
                     _osm_p = Path(__file__).resolve().parents[1] / "data_persistence" / "osmosis_allocation_plan.json"
                     _osm_raw = json.loads(_osm_p.read_text(encoding="utf-8")) if _osm_p.is_file() else {}
                     _osm_gaps = _ds_extract_osmosis_gaps(_osm_raw)
+                    _ds_pyr_deficits: dict[str, int] = {}
+                    if isinstance(_pyramid_cov, Mapping):
+                        for _pk, _pv in _pyramid_cov.items():
+                            if isinstance(_pv, Mapping):
+                                _pneed = max(0, int(_pv.get("target") or 1) - int(_pv.get("count") or 0))
+                                if _pneed > 0:
+                                    _ds_pyr_deficits[str(_pk)] = _pneed
                     _ds_prios = _ds_compute_weights(
                         osmosis_gaps=_osm_gaps,
-                        pyramid_deficits=None,
+                        pyramid_deficits=_ds_pyr_deficits or None,
                         now_utc=now_utc,
                     )
                     _live_alloc["dispatch_priorities"] = [
@@ -1827,6 +1832,13 @@ def sync_vault_snapshot_to_drive(
         "superalpha_basket_count": _superalpha_basket_count,
         "dynamic_slot_allocation": _dynamic_slot_allocation,
         "pending_count": len(pending_alphas),
+        "viable_pending_count": sum(
+            1
+            for _pa in pending_alphas
+            if isinstance(_pa, Mapping)
+            and not bool(_pa.get("corr_blocked"))
+            and math.isfinite(float(_pa.get("sharpe") or 0.0))
+        ),
         "consultant_reserve_count": consultant_reserve_count,
         "archived_formulas_total": archived_formulas_total,
         "candidate_pool_counts": counts,
@@ -3890,7 +3902,7 @@ def run_headless_miner(
                         try:
                             batch_res = fut.result()
                             if any(
-                                str(r.get("status") or "").upper() == "AUTH_FAILED"
+                                str(r.get("status") or "").upper() in ("AUTH_FAILED", "AUTH_STANDBY")
                                 or "captcha" in str(r.get("error") or "").lower()
                                 for r in (batch_res or [])
                             ):
@@ -3981,6 +3993,8 @@ def run_headless_miner(
                     auth_blocked = False
                     _consec_zero["count"] = 0
                     _consec_zero["reauth_attempts"] = 0
+                    _consec_zero["last_err"] = ""
+                    stats["consec_zero_batches"] = 0
                     stats["last_batch_error"] = "AUTH_STANDBY_WAITING_RESET"
                     _maybe_sync_to_drive(force=True)
                     _blocked_until_arg = (
@@ -4095,7 +4109,7 @@ def run_headless_miner(
                             except Exception as _re_exc:
                                 _logger.debug("Re-auth recovery error: %s", _re_exc)
                                 re_ok = False
-                        if not re_ok or _consec_zero["reauth_attempts"] >= 3:
+                        if not re_ok:
                             _cb_msg = "[CIRCUIT_BREAKER] Re-authentication failed or repeated consecutive zero-success batches; stopping safely without burning search space."
                             print(_cb_msg, flush=True)
                             _logger.warning(_cb_msg)
@@ -4235,6 +4249,34 @@ def run_headless_miner(
                                 _submitted_rows = _load_submitted_vault_alphas(Path(vault.db_path), ttl_sec=60.0)
                                 _dyn_alloc = compute_dynamic_slot_allocation(_submitted_rows, unlocked_regions=list(_live_regs), total_slots=max(2, dispatch_cap))
                                 _explore_targets = list(_dyn_alloc.get("exploration_slots") or [])
+                                try:
+                                    _osm_p_live = Path(__file__).resolve().parents[1] / "data_persistence" / "osmosis_allocation_plan.json"
+                                    _osm_raw_live = json.loads(_osm_p_live.read_text(encoding="utf-8")) if _osm_p_live.is_file() else {}
+                                    _osm_gaps_live = _ds_extract_osmosis_gaps(_osm_raw_live)
+                                    _ds_prios_live = _ds_compute_weights(
+                                        osmosis_gaps=_osm_gaps_live,
+                                        pyramid_deficits=None,
+                                        now_utc=datetime.now(timezone.utc),
+                                    )
+                                    _ds_w_map = {
+                                        (str(p.region).upper(), int(p.delay)): float(p.weight)
+                                        for p in _ds_prios_live
+                                    }
+                                    if _ds_w_map and _explore_targets:
+                                        _explore_targets = sorted(
+                                            _explore_targets,
+                                            key=lambda _t: -_ds_w_map.get(
+                                                (str(_t.get("region") or "").upper(), int(_t.get("delay") if _t.get("delay") is not None else 1)),
+                                                0.0,
+                                            ),
+                                        )
+                                        if ("EUR", 1) in _ds_w_map and not any(
+                                            str(_t.get("region") or "").upper() == "EUR" and int(_t.get("delay") if _t.get("delay") is not None else 1) == 1
+                                            for _t in _explore_targets
+                                        ):
+                                            _explore_targets.insert(0, {"region": "EUR", "delay": 1, "universe": "TOP2500", "neutralization": "SUBINDUSTRY", "maxTrade": "ON", "reason": "OSMOSIS_EUR_D1_GAP"})
+                                except Exception as _ds_steer_exc:
+                                    _logger.debug("dispatch_scheduler live steering skipped: %s", _ds_steer_exc)
                                 try:
                                     from worldquant_brain.consultant_rules import is_cac_2026_active
                                     if is_cac_2026_active() and "CHN" in _live_regs:
@@ -5145,8 +5187,6 @@ def run_headless_miner(
                                     str(_bs.get("universe") or "").upper(),
                                     int(_bs.get("delay", 1) if _bs.get("delay") is not None else 1),
                                     str(_bs.get("simulationMode") or "").upper(),
-                                    str(_bs.get("neutralization") or "").upper() if _bi.get("_afv2_managed") else "",
-                                    str(_bs.get("nanHandling") or "").upper() if _bi.get("_afv2_managed") else "",
                                 )
                                 if _anchor_sig is None:
                                     _anchor_sig = _sig

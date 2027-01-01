@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 import os
 import re
@@ -24,6 +25,8 @@ from worldquant_brain.superalpha_optimizer import (
     run_superalpha_optimization,
 )
 
+_logger = logging.getLogger(__name__)
+_P654_PMA_HARDENING = True
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_TELEMETRY = _REPO_ROOT / "data_persistence" / "brain_account_telemetry.json"
 _DEFAULT_REPORT_OUT = _REPO_ROOT / "data_persistence" / "portfolio_marginal_advisor_p586.json"
@@ -82,11 +85,35 @@ def _infer_category(dataset_id: str, expr: str) -> str:
     return "other"
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int = 0, *, min_val: int | None = None) -> int:
+    if val is None or isinstance(val, bool):
+        out = default
+    else:
+        try:
+            f = float(val)
+            out = int(f) if math.isfinite(f) else default
+        except (TypeError, ValueError):
+            out = default
+    if min_val is not None:
+        out = max(min_val, out)
+    return out
+
+
 def _compute_hhi(counts: Mapping[str, int]) -> float:
-    total = sum(max(0, int(v)) for v in counts.values())
+    total = sum(max(0, _safe_int(v, 0)) for v in counts.values())
     if total <= 0:
         return 0.0
-    return round(sum((float(v) / float(total)) ** 2 for v in counts.values() if v > 0), 4)
+    return round(sum((float(_safe_int(v, 0)) / float(total)) ** 2 for v in counts.values() if _safe_int(v, 0) > 0), 4)
 
 
 def build_superalpha_baskets(
@@ -96,11 +123,15 @@ def build_superalpha_baskets(
     top_k: int = 5,
     max_pool: int = 24,
 ) -> list[dict[str, Any]]:
+    safe_bsize = _safe_int(basket_size, 3, min_val=1)
+    safe_top_k = _safe_int(top_k, 5, min_val=1)
+    safe_max_pool = _safe_int(max_pool, 24, min_val=1)
+    valid_cands = [c for c in candidates if isinstance(c, Mapping)]
     dedup: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for c in sorted(
-        candidates,
-        key=lambda x: (float(x.get("sharpe") or 0.0) * 0.6 + float(x.get("fitness") or 0.0) * 0.4),
+        valid_cands,
+        key=lambda x: (_safe_float(x.get("sharpe"), 0.0) * 0.6 + _safe_float(x.get("fitness"), 0.0) * 0.4),
         reverse=True,
     ):
         aid = str(c.get("alpha_id") or "").strip()
@@ -113,24 +144,24 @@ def build_superalpha_baskets(
         dedup.append({
             "alpha_id": aid,
             "region": str(c.get("region") or "USA").upper(),
-            "delay": int(c.get("delay") if c.get("delay") is not None else 1),
+            "delay": _safe_int(c.get("delay"), 1),
             "category": str(c.get("category") or "other").lower(),
-            "sharpe": round(float(c.get("sharpe") or 0.0), 3),
-            "fitness": round(float(c.get("fitness") or 0.0), 3),
-            "turnover": round(float(c.get("turnover") or 0.0), 4),
+            "sharpe": round(_safe_float(c.get("sharpe"), 0.0), 3),
+            "fitness": round(_safe_float(c.get("fitness"), 0.0), 3),
+            "turnover": round(_safe_float(c.get("turnover"), 0.0), 4),
             "tokens": toks,
         })
-        if len(dedup) >= max_pool:
+        if len(dedup) >= safe_max_pool:
             break
 
-    if len(dedup) < basket_size:
+    if len(dedup) < safe_bsize:
         return []
 
     baskets: list[dict[str, Any]] = []
-    for combo in combinations(dedup[:min(len(dedup), 18)], basket_size):
+    for combo in combinations(dedup[:min(len(dedup), 18)], safe_bsize):
         p_jacc: list[float] = []
-        for i in range(basket_size):
-            for j in range(i + 1, basket_size):
+        for i in range(safe_bsize):
+            for j in range(i + 1, safe_bsize):
                 p_jacc.append(_jaccard(combo[i]["tokens"], combo[j]["tokens"]))
         avg_j = sum(p_jacc) / len(p_jacc) if p_jacc else 0.0
         max_j = max(p_jacc) if p_jacc else 0.0
@@ -138,10 +169,10 @@ def build_superalpha_baskets(
             continue
         regs = {x["region"] for x in combo}
         cats = {x["category"] for x in combo}
-        mean_sh = sum(x["sharpe"] for x in combo) / float(basket_size)
-        mean_fit = sum(x["fitness"] for x in combo) / float(basket_size)
+        mean_sh = sum(x["sharpe"] for x in combo) / float(safe_bsize)
+        mean_fit = sum(x["fitness"] for x in combo) / float(safe_bsize)
         rho_proxy = min(0.85, max(0.05, avg_j * 1.6))
-        port_sh_proxy = mean_sh * math.sqrt(float(basket_size) / (1.0 + (float(basket_size) - 1.0) * rho_proxy))
+        port_sh_proxy = mean_sh * math.sqrt(float(safe_bsize) / (1.0 + (float(safe_bsize) - 1.0) * rho_proxy))
         div_bonus = 1.0 + 0.08 * (len(regs) - 1) + 0.06 * (len(cats) - 1)
         score = port_sh_proxy * div_bonus * (1.0 - 0.35 * avg_j)
         baskets.append({
@@ -159,7 +190,7 @@ def build_superalpha_baskets(
             "composite_score": round(score, 4),
         })
     baskets.sort(key=lambda b: b["composite_score"], reverse=True)
-    return baskets[:max(1, int(top_k))]
+    return baskets[:safe_top_k]
 
 
 def analyze_portfolio_marginal_gaps(
@@ -178,22 +209,34 @@ def analyze_portfolio_marginal_gaps(
     telemetry: dict[str, Any] = {}
     if tel_p.is_file():
         try:
-            telemetry = json.loads(tel_p.read_text(encoding="utf-8"))
-        except Exception:
+            _tel_raw = json.loads(tel_p.read_text(encoding="utf-8-sig"))
+            telemetry = dict(_tel_raw) if isinstance(_tel_raw, Mapping) else {}
+        except Exception as _tel_exc:
+            _logger.debug("telemetry read skipped for %s: %s", tel_p, _tel_exc)
             telemetry = {}
 
     submitted: list[dict[str, Any]] = []
     archive_elites: list[dict[str, Any]] = []
     with closing(sqlite3.connect(f"file:{v_path.as_posix()}?mode=ro", uri=True, timeout=5.0)) as conn:
-        sub_rows = conn.execute(
-            """
-            SELECT p.alpha_id, p.expression, p.sharpe, p.fitness, p.turnover,
-                   COALESCE(q.settings_json, ''), COALESCE(q.source, '')
-            FROM brain_candidate_pool p
-            LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id
-            WHERE UPPER(COALESCE(p.status, '')) = 'SUBMITTED'
-            """
-        ).fetchall()
+        conn.execute("PRAGMA busy_timeout=5000")
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            if r and r[0]
+        }
+        sub_rows = (
+            conn.execute(
+                """
+                SELECT p.alpha_id, p.expression, p.sharpe, p.fitness, p.turnover,
+                       COALESCE(q.settings_json, ''), COALESCE(q.source, '')
+                FROM brain_candidate_pool p
+                LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id
+                WHERE UPPER(COALESCE(p.status, '')) = 'SUBMITTED'
+                """
+            ).fetchall()
+            if ("brain_candidate_pool" in tables and "qualified_alpha_archive" in tables)
+            else []
+        )
         for aid, expr, sh, fit, to_v, sett_raw, src in sub_rows:
             reg, dly = _parse_region_delay(str(sett_raw or ""), str(expr or ""))
             cat = _infer_category(str(src or ""), str(expr or ""))
@@ -203,22 +246,26 @@ def analyze_portfolio_marginal_gaps(
                 "region": reg,
                 "delay": dly,
                 "category": cat,
-                "sharpe": float(sh or 0.0),
-                "fitness": float(fit or 0.0),
-                "turnover": float(to_v or 0.0),
+                "sharpe": _safe_float(sh, 0.0),
+                "fitness": _safe_float(fit, 0.0),
+                "turnover": _safe_float(to_v, 0.0),
                 "tokens": _extract_feature_tokens(str(expr or "")),
             })
 
-        arch_rows = conn.execute(
-            """
-            SELECT alpha_id, expression, sharpe, fitness, turnover, COALESCE(settings_json, ''), COALESCE(source, '')
-            FROM qualified_alpha_archive
-            WHERE COALESCE(sharpe, 0) >= 1.58 AND COALESCE(fitness, 0) >= 1.0
-              AND COALESCE(turnover, 0) >= 0.01 AND COALESCE(turnover, 0) <= 0.70
-            ORDER BY COALESCE(sharpe, 0) DESC, COALESCE(fitness, 0) DESC
-            LIMIT 120
-            """
-        ).fetchall()
+        arch_rows = (
+            conn.execute(
+                """
+                SELECT alpha_id, expression, sharpe, fitness, turnover, COALESCE(settings_json, ''), COALESCE(source, '')
+                FROM qualified_alpha_archive
+                WHERE COALESCE(sharpe, 0) >= 1.58 AND COALESCE(fitness, 0) >= 1.0
+                  AND COALESCE(turnover, 0) >= 0.01 AND COALESCE(turnover, 0) <= 0.70
+                ORDER BY COALESCE(sharpe, 0) DESC, COALESCE(fitness, 0) DESC
+                LIMIT 120
+                """
+            ).fetchall()
+            if "qualified_alpha_archive" in tables
+            else []
+        )
         for aid, expr, sh, fit, to_v, sett_raw, src in arch_rows:
             reg, dly = _parse_region_delay(str(sett_raw or ""), str(expr or ""))
             if reg in _LOCKED_GOLD_REGIONS:
@@ -230,9 +277,9 @@ def analyze_portfolio_marginal_gaps(
                 "region": reg,
                 "delay": dly,
                 "category": cat,
-                "sharpe": float(sh or 0.0),
-                "fitness": float(fit or 0.0),
-                "turnover": float(to_v or 0.0),
+                "sharpe": _safe_float(sh, 0.0),
+                "fitness": _safe_float(fit, 0.0),
+                "turnover": _safe_float(to_v, 0.0),
             })
 
     reg_counts: Counter[str] = Counter()
@@ -309,9 +356,9 @@ def analyze_portfolio_marginal_gaps(
         )
         if isinstance(sa_opt, Mapping) and sa_opt.get("ok"):
             sa_family_weights = {
-                str(k): float(v)
+                str(k): fv
                 for k, v in (sa_opt.get("family_weights") or {}).items()
-                if v is not None
+                if (fv := _safe_float(v, float("nan"))) == fv
             }
             corr_info = sa_opt.get("account_correlation_matrix") or {}
             sim_info = sa_opt.get("superalpha_simulation") or {}
@@ -345,8 +392,8 @@ def analyze_portfolio_marginal_gaps(
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "submitted_count": sub_count,
         "account_level": str(telemetry.get("level") or "GOLD"),
-        "pyramid_filled": int(telemetry.get("pyramid_filled") or 0),
-        "pyramid_total": int(telemetry.get("pyramid_total") or 211),
+        "pyramid_filled": _safe_int(telemetry.get("pyramid_filled"), 0, min_val=0),
+        "pyramid_total": _safe_int(telemetry.get("pyramid_total"), 211, min_val=1),
         "concentration_metrics": {
             "region_hhi": _compute_hhi(reg_counts),
             "region_delay_hhi": _compute_hhi(rd_counts),
@@ -362,7 +409,7 @@ def analyze_portfolio_marginal_gaps(
         "superalpha_family_weights": sa_family_weights,
         "superalpha_optimization": sa_opt_summary,
     }
-    atomic_write_json(out_p, report, indent=2, ensure_ascii=False)
+    atomic_write_json(out_p, report, indent=2, ensure_ascii=False, allow_nan=False)
     return report
 
 
@@ -383,9 +430,9 @@ def get_superalpha_marginal_family_weights(
     )
     if isinstance(sa_opt, Mapping) and sa_opt.get("ok"):
         return {
-            str(k): float(v)
+            str(k): fv
             for k, v in (sa_opt.get("family_weights") or {}).items()
-            if v is not None
+            if (fv := _safe_float(v, float("nan"))) == fv
         }
     return {}
 

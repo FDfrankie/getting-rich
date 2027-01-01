@@ -45,7 +45,7 @@ def compute_scope_dispatch_weights(
     ref = now_utc or datetime.now(timezone.utc)
     if ref.tzinfo is None:
         ref = ref.replace(tzinfo=timezone.utc)
-    lock_utc = osmosis_lock_utc
+    lock_utc = osmosis_lock_utc if isinstance(osmosis_lock_utc, datetime) else DEFAULT_OSMOSIS_LOCK_UTC
     if lock_utc.tzinfo is None:
         lock_utc = lock_utc.replace(tzinfo=timezone.utc)
     days_left = max(0.0, (lock_utc - ref).total_seconds() / 86400.0)
@@ -64,7 +64,9 @@ def compute_scope_dispatch_weights(
         display_scopes.setdefault(ck, raw_sk)
         small_gap_bonus = 1.0 / (1.0 + 0.15 * max(0, g - 1))
         w = round(urgency * (1.2 + small_gap_bonus), 4)
-        weights[ck] = (w, f"OSMOSIS_GAP={g}(d={days_left:.1f})")
+        prev_entry = weights.get(ck)
+        if prev_entry is None or w > prev_entry[0]:
+            weights[ck] = (w, f"OSMOSIS_GAP={g}(d={days_left:.1f})")
 
     for scope, deficit in (pyramid_deficits or {}).items():
         d = _safe_nonneg_int(deficit, 0)

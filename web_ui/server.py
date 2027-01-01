@@ -310,38 +310,64 @@ class QuantAppContext(TelemetryReaderMixin):
         return False
 
     def _sync_from_external_crypto_heartbeat(self) -> float | None:
+        import math as _hb_math
+        _hb_guard = "P658_WEBUI_HEARTBEAT_FINITE_GUARD"
+        _ = _hb_guard
         hb_path = os.path.join(DATA_DIR, "crypto_bot_heartbeat.json")
+
+        def _finite_nonneg(val: Any) -> float | None:
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                return None
+            if not _hb_math.isfinite(f) or f < 0.0:
+                return None
+            return f
+
         try:
             with open(hb_path, "r", encoding="utf-8") as fh:
                 payload = json.load(fh)
-            eq = float(payload.get("total_equity_usdt") or 0.0)
+            if not isinstance(payload, dict):
+                return None
+            eq = _finite_nonneg(payload.get("total_equity_usdt"))
+            eq_valid = eq is not None and eq > 0.0
             syms = payload.get("symbols") if isinstance(payload.get("symbols"), list) else []
             by_sym = {
                 str((row or {}).get("symbol") or "").upper(): row
                 for row in syms
                 if isinstance(row, dict) and row.get("symbol")
             }
+
+            def _apply_row(bot_obj: Any, row: dict[str, Any]) -> None:
+                pos_raw = row.get("position")
+                try:
+                    pos_f = float(pos_raw if pos_raw is not None else 0.0)
+                except (TypeError, ValueError):
+                    pos_f = float("nan")
+                if _hb_math.isfinite(pos_f):
+                    bot_obj.position = abs(pos_f)
+                side_val = str(row.get("position_side") or "FLAT").strip().upper()
+                if side_val in ("LONG", "SHORT", "FLAT"):
+                    bot_obj.position_side = side_val
+                ep_f = _finite_nonneg(row.get("entry_price") if row.get("entry_price") is not None else 0.0)
+                if ep_f is not None:
+                    bot_obj.entry_price = ep_f
+
             with self._state_lock:
-                if eq > 0:
+                if eq_valid:
                     self.active_bot.balance_usdt = eq
                 cur_sym = str(getattr(self.active_bot, "symbol", "") or "").upper()
                 if cur_sym in by_sym:
-                    s_row = by_sym[cur_sym]
-                    self.active_bot.position = abs(float(s_row.get("position") or 0.0))
-                    self.active_bot.position_side = str(s_row.get("position_side") or "FLAT").upper()
-                    self.active_bot.entry_price = float(s_row.get("entry_price") or 0.0)
+                    _apply_row(self.active_bot, by_sym[cur_sym])
                 mgr = getattr(self, "bot_manager", None)
                 if mgr is not None and hasattr(mgr, "bots") and isinstance(mgr.bots, dict):
                     for b_key, b_obj in mgr.bots.items():
-                        if eq > 0:
+                        if eq_valid:
                             b_obj.balance_usdt = eq
                         b_sym = str(getattr(b_obj, "symbol", b_key) or "").upper()
                         if b_sym in by_sym:
-                            brow = by_sym[b_sym]
-                            b_obj.position = abs(float(brow.get("position") or 0.0))
-                            b_obj.position_side = str(brow.get("position_side") or "FLAT").upper()
-                            b_obj.entry_price = float(brow.get("entry_price") or 0.0)
-            return eq if eq > 0 else None
+                            _apply_row(b_obj, by_sym[b_sym])
+            return eq if eq_valid else None
         except Exception as _silent_exc:
             _logger.debug("sync external heartbeat failed: %s", _silent_exc)
             return None
@@ -2206,21 +2232,39 @@ class AppAPIHandler(ControlRoutesMixin, SimpleHTTPRequestHandler):
 
 QuantRequestHandler = AppAPIHandler
 
+class ExclusiveWebUIThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        import socket as _webui_socket
+        _bind_guard = "P658_WEBUI_EXCLUSIVE_BIND"
+        _ = _bind_guard
+        if os.name == "nt" and hasattr(_webui_socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(_webui_socket.SOL_SOCKET, _webui_socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def run_server(port: int | None = None, host: str | None = None):
     if port is None:
         port = get_int_env("PORT", 8000)
+    try:
+        port_int = int(port)
+    except (TypeError, ValueError):
+        port_int = 8000
+    if not (1 <= port_int <= 65535):
+        port_int = 8000
     bind_host = (host or get_env("HOST", "127.0.0.1") or "127.0.0.1").strip() or "127.0.0.1"
     os.makedirs(STATIC_DIR, exist_ok=True)
-    server_address = (bind_host, port)
-    ThreadingHTTPServer.allow_reuse_address = True
-    ThreadingHTTPServer.daemon_threads = True
-    httpd = ThreadingHTTPServer(server_address, AppAPIHandler)
+    server_address = (bind_host, port_int)
+    httpd = ExclusiveWebUIThreadingHTTPServer(server_address, AppAPIHandler)
     httpd.timeout = 15.0
-    print(f"🚀 [Web UI Server] 服務已在 http://{bind_host}:{port} 啟動！")
+    print(f"🚀 [Web UI Server] 服務已在 http://{bind_host}:{port_int} 啟動！")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\n🛑 伺服器正在優雅關閉...")
+    finally:
         APP_STATE._shutting_down = True
         APP_STATE.stop_bot()
         httpd.server_close()

@@ -316,6 +316,9 @@ class ReconciliationService:
         for ro in (remote_orders or []):
             if not isinstance(ro, dict):
                 continue
+            r_status_ev = str(ro.get("status") or "").strip().lower()
+            if r_status_ev in terminal_remote_statuses:
+                continue
             cid = str(ro.get("clientOrderId") or ro.get("client_order_id") or "")
             if is_exchange_risk_event_order(cid):
                 sym_ev = _normalize_recon_symbol(str(ro.get("symbol") or ""))

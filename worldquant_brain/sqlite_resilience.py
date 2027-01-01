@@ -9,6 +9,7 @@ import random
 import sqlite3
 import time
 from contextlib import contextmanager
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Callable, Iterator, TypeVar
 
@@ -129,12 +130,13 @@ def _configure_connection(
     timeout: float,
     journal_mode: str | None = None,
 ) -> None:
+    _, _, safe_tout = _safe_retry_params(1, 0.0, timeout, default_timeout=15.0)
     is_cloud = bool(db_path and db_path != ":memory:" and _is_cloud_synced_path(db_path))
     mode = (journal_mode or os.getenv("SQLITE_JOURNAL_MODE", "")).strip().upper()
     if not mode:
         mode = "DELETE" if is_cloud else "WAL"
     pragmas = [
-        f"PRAGMA busy_timeout = {int(timeout * 1000)}",
+        f"PRAGMA busy_timeout = {int(safe_tout * 1000)}",
         "PRAGMA synchronous = NORMAL",
         "PRAGMA wal_autocheckpoint = 1000",
         "PRAGMA cache_size = -64000",
@@ -163,17 +165,18 @@ def managed_connection(
 ) -> Iterator[sqlite3.Connection]:
     """Safe SQLite connection with guaranteed close(), retry on lock, and optional BEGIN IMMEDIATE."""
     _p345_tag = "P345_SQLITE_LOCK_RETRY_HARDENING"
-    if db_path and db_path != ":memory:":
-        parent = os.path.dirname(os.path.abspath(db_path))
+    db_str = str(db_path) if db_path is not None else ":memory:"
+    attempts, safe_delay, safe_tout = _safe_retry_params(max_retries, base_delay, timeout, default_timeout=15.0)
+    if db_str and db_str != ":memory:":
+        parent = os.path.dirname(os.path.abspath(db_str))
         if parent:
             os.makedirs(parent, exist_ok=True)
-    attempts = max(1, int(max_retries))
     conn: sqlite3.Connection | None = None
     for attempt in range(attempts):
         cand: sqlite3.Connection | None = None
         try:
-            cand = sqlite3.connect(db_path, timeout=timeout, isolation_level=None)
-            _configure_connection(cand, db_path, timeout, journal_mode=journal_mode)
+            cand = sqlite3.connect(db_str, timeout=safe_tout, isolation_level=None)
+            _configure_connection(cand, db_str, safe_tout, journal_mode=journal_mode)
             cand.execute("BEGIN IMMEDIATE" if immediate_write else "BEGIN")
             conn = cand
             break
@@ -190,7 +193,7 @@ def managed_connection(
                     _logger.debug("sqlite close ignored: %s", _close_exc)
             if not is_transient_sqlite_error(exc) or attempt >= attempts - 1:
                 raise
-            time.sleep(base_delay * (2 ** attempt) + random.uniform(0.0, 0.03))
+            time.sleep(safe_delay * (2 ** attempt) + random.uniform(0.0, 0.03))
     if conn is None:
         raise RuntimeError("managed_connection failed to open SQLite connection")
     try:
@@ -203,7 +206,7 @@ def managed_connection(
                 except sqlite3.OperationalError as exc:
                     if not is_transient_sqlite_error(exc) or c_attempt >= attempts - 1:
                         raise
-                    time.sleep(base_delay * (2 ** c_attempt) + random.uniform(0.0, 0.03))
+                    time.sleep(safe_delay * (2 ** c_attempt) + random.uniform(0.0, 0.03))
     except Exception:
         if conn.in_transaction:
             try:
@@ -347,10 +350,12 @@ def ensure_table_columns(
     expected_columns: dict[str, str],
 ) -> list[str]:
     """Auto-migrate missing columns onto an existing SQLite table without failing on legacy DBs."""
-    if not _SQL_IDENT_RE.match(table_name):
+    if not isinstance(table_name, str) or not _SQL_IDENT_RE.match(table_name):
         raise ValueError(f"Invalid SQLite table name: {table_name!r}")
+    if not isinstance(expected_columns, Mapping):
+        raise ValueError("expected_columns must be a mapping")
     for col_name in expected_columns:
-        if not _SQL_IDENT_RE.match(col_name):
+        if not isinstance(col_name, str) or not _SQL_IDENT_RE.match(col_name):
             raise ValueError(f"Invalid SQLite column name: {col_name!r}")
     cur = conn.execute(f"PRAGMA table_info({table_name})")
     existing = {str(row[1]) for row in cur.fetchall()}
@@ -407,18 +412,18 @@ def open_sqlite_wal(
     base_delay: float = 0.08,
 ) -> sqlite3.Connection:
     """Open a SQLite connection configured with WAL mode, NORMAL sync, and busy_timeout."""
-    db_str = str(db_path)
+    db_str = str(db_path) if db_path is not None else ":memory:"
+    attempts, safe_delay, safe_tout = _safe_retry_params(max_retries, base_delay, timeout, default_timeout=30.0)
     if db_str and db_str != ":memory:":
         parent = os.path.dirname(os.path.abspath(db_str))
         if parent:
             os.makedirs(parent, exist_ok=True)
-    attempts = max(1, int(max_retries))
     for attempt in range(attempts):
         conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(db_str, timeout=timeout)
+            conn = sqlite3.connect(db_str, timeout=safe_tout)
             conn.row_factory = sqlite3.Row
-            _configure_connection(conn, db_str, timeout=timeout)
+            _configure_connection(conn, db_str, timeout=safe_tout)
             return conn
         except sqlite3.OperationalError as exc:
             if conn is not None:
@@ -428,5 +433,5 @@ def open_sqlite_wal(
                     _logger.debug("sqlite close ignored: %s", _close_exc)
             if not is_transient_sqlite_error(exc) or attempt >= attempts - 1:
                 raise
-            time.sleep(base_delay * (2 ** attempt) + random.uniform(0.0, 0.03))
+            time.sleep(safe_delay * (2 ** attempt) + random.uniform(0.0, 0.03))
     raise RuntimeError("open_sqlite_wal exhausted retries")

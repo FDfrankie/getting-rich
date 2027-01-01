@@ -54,6 +54,35 @@ def _parse_content_length(header_val: str | None) -> tuple[int | None, str | Non
     return length, None
 
 
+def _parse_content_length_headers(headers: Any) -> tuple[int | None, str | None]:
+    _body_guard = "P658_WEBHOOK_BODY_AND_CL_GUARD"
+    _ = _body_guard
+    if headers is None:
+        return 0, None
+    if hasattr(headers, "get_all"):
+        all_vals = [str(v or "").strip() for v in (headers.get_all("Content-Length") or []) if str(v or "").strip() != ""]
+        if len(all_vals) > 1 and len(set(all_vals)) > 1:
+            return None, "ambiguous_content_length"
+        first_val = all_vals[0] if all_vals else None
+    else:
+        first_val = headers.get("Content-Length")
+    return _parse_content_length(first_val)
+
+
+def _read_exact_body(rfile: Any, length: int) -> tuple[bytes, str | None, int]:
+    if length <= 0:
+        return b"", None, 200
+    try:
+        raw = rfile.read(length)
+    except (TimeoutError, socket.timeout):
+        return b"", "request_timeout", 408
+    except OSError:
+        return b"", "body_read_error", 400
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) < length:
+        return b"", "incomplete_body", 400
+    return bytes(raw), None, 200
+
+
 def _parse_port(raw_port: str | None, default: int = 8788) -> int:
     try:
         port = int((raw_port or str(default)).strip())
@@ -155,14 +184,17 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
             if not self._is_loopback():
                 self._send_json(403, {"ok": False, "error": "loopback_only"}, cors=True)
                 return
-            length, err = _parse_content_length(self.headers.get("Content-Length"))
-            if err == "invalid_content_length":
+            length, err = _parse_content_length_headers(self.headers)
+            if err in ("invalid_content_length", "ambiguous_content_length"):
                 self._send_json(400, {"ok": False, "error": err}, cors=True)
                 return
             if err == "payload_too_large" or length is None:
                 self._send_json(413, {"ok": False, "error": "payload_too_large"}, cors=True)
                 return
-            raw = self.rfile.read(length) if length > 0 else b""
+            raw, read_err, read_code = _read_exact_body(self.rfile, length)
+            if read_err is not None:
+                self._send_json(read_code, {"ok": False, "error": read_err}, cors=True)
+                return
             try:
                 body = json.loads(raw.decode("utf-8")) if raw else {}
                 if not isinstance(body, dict):
@@ -177,14 +209,17 @@ class LineWebhookHandler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
-        length, err = _parse_content_length(self.headers.get("Content-Length"))
-        if err == "invalid_content_length":
+        length, err = _parse_content_length_headers(self.headers)
+        if err in ("invalid_content_length", "ambiguous_content_length"):
             self._send_json(400, {"ok": False, "error": err})
             return
         if err == "payload_too_large" or length is None:
             self._send_json(413, {"ok": False, "error": "payload_too_large"})
             return
-        raw = self.rfile.read(length) if length > 0 else b""
+        raw, read_err, read_code = _read_exact_body(self.rfile, length)
+        if read_err is not None:
+            self._send_json(read_code, {"ok": False, "error": read_err})
+            return
         sig = str(self.headers.get("X-Line-Signature") or "")
         try:
             code, resp_obj = process_line_webhook_payload(raw, sig, root=BASE_DIR)
@@ -213,9 +248,21 @@ class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
 
 def _probe_local_health(host: str, port: int, timeout_s: float = 1.5) -> bool:
     import urllib.request
+    _ipv6_guard = "P658_WEBHOOK_IPV6_HEALTH_PROBE"
+    _ = _ipv6_guard
     probe_host = "127.0.0.1" if str(host or "").strip() in ("", "0.0.0.0", "::") else str(host).strip()
+    if ":" in probe_host and not (probe_host.startswith("[") and probe_host.endswith("]")):
+        url_host = f"[{probe_host}]"
+    else:
+        url_host = probe_host
     try:
-        with urllib.request.urlopen(f"http://{probe_host}:{port}/health", timeout=timeout_s) as resp:
+        eff_timeout = float(timeout_s)
+        if not math.isfinite(eff_timeout) or eff_timeout <= 0.0:
+            eff_timeout = 1.5
+    except (TypeError, ValueError):
+        eff_timeout = 1.5
+    try:
+        with urllib.request.urlopen(f"http://{url_host}:{port}/health", timeout=eff_timeout) as resp:
             return 200 <= int(getattr(resp, "status", 200)) < 300
     except Exception:
         return False

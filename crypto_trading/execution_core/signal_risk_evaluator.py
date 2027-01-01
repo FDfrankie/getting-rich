@@ -6,6 +6,16 @@ from typing import Any
 from crypto_trading.execution_core.contracts import RebalanceDecision
 
 
+def _safe_finite_float(value: Any, default: float = 0.0) -> float:
+    if value is None or isinstance(value, bool):
+        return float(default)
+    try:
+        fv = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    return fv if math.isfinite(fv) else float(default)
+
+
 def evaluate_rebalance_decision(
     *,
     action: str,
@@ -15,15 +25,19 @@ def evaluate_rebalance_decision(
     mark_price: float,
     reason: str = "",
 ) -> RebalanceDecision:
-    eq = float(equity_usdt) if math.isfinite(float(equity_usdt)) else 0.0
-    px = float(mark_price) if math.isfinite(float(mark_price)) else 0.0
-    cur_w = float(current_weight) if math.isfinite(float(current_weight)) else 0.0
-    tgt_w = float(target_weight) if math.isfinite(float(target_weight)) else 0.0
+    eq = finite_positive(equity_usdt, 0.0)
+    px = finite_positive(mark_price, 0.0)
+    cur_w = _safe_finite_float(current_weight, 0.0)
+    tgt_w = _safe_finite_float(target_weight, 0.0)
     cur_n = cur_w * eq
     tgt_n = tgt_w * eq
     dw = tgt_w - cur_w
-    side = "BUY" if dw > 0.0 else ("SELL" if dw < 0.0 else "")
-    qty = (abs(dw) * eq / px) if px > 0.0 else 0.0
+    qty = (abs(dw) * eq / px) if (eq > 0.0 and px > 0.0) else 0.0
+    if not math.isfinite(qty) or qty <= 0.0:
+        qty = 0.0
+        side = ""
+    else:
+        side = "BUY" if dw > 0.0 else ("SELL" if dw < 0.0 else "")
     return RebalanceDecision(
         action=str(action or "HOLD"),
         side=side,
@@ -35,10 +49,13 @@ def evaluate_rebalance_decision(
 
 
 def finite_positive(value: Any, default: float = 0.0) -> float:
+    fallback = _safe_finite_float(default, 0.0)
+    if fallback < 0.0:
+        fallback = 0.0
     if value is None or isinstance(value, bool):
-        return float(default)
+        return fallback
     try:
         fv = float(value)
     except (TypeError, ValueError):
-        return float(default)
-    return fv if (math.isfinite(fv) and fv > 0.0) else float(default)
+        return fallback
+    return fv if (math.isfinite(fv) and fv > 0.0) else fallback

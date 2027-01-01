@@ -12,6 +12,7 @@ Bitunix 實盤交易撮合對接客戶端 (Bitunix Live Trading REST API Client)
 import hashlib
 import hmac
 import json
+import math
 import os
 import time
 from typing import Any
@@ -117,6 +118,8 @@ class BitunixClient:
             resp.raise_for_status()
             data = resp.json().get("data", {})
             last = float(data["lastPrice"])
+            if not math.isfinite(last) or last <= 0.0:
+                return offline(f"Bitunix ticker non-positive or non-finite lastPrice: {data.get('lastPrice')}")
             bid_raw = data.get("bidPrice")
             ask_raw = data.get("askPrice")
             return {
@@ -154,9 +157,11 @@ class BitunixClient:
             import requests
 
             params = {"marginCoin": "USDT"}
-            qs = "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+            sorted_items = sorted(params.items())
+            qs = "&".join(f"{k}={v}" for k, v in sorted_items)
+            q_digest = "".join(f"{k}{v}" for k, v in sorted_items)
             url = f"{self.base_url}/api/v1/futures/account?{qs}"
-            headers = self._get_headers(query_params=qs)
+            headers = self._get_headers(query_params=q_digest)
             resp = requests.get(url, headers=headers, timeout=5)
             if resp.status_code == 200:
                 payload = resp.json()
@@ -286,17 +291,34 @@ class BitunixClient:
         import math
         from crypto_trading.instruments import get_instrument_spec
 
-        side = side.upper()
-        order_type = order_type.upper()
+        side = str(side or "").strip().upper()
+        if side not in ("BUY", "SELL"):
+            return {
+                "success": False,
+                "mode": "BITUNIX_VALIDATION_REJECTED",
+                "error": "INVALID_SIDE",
+                "message": f"Bitunix 下單方向無效: {side}",
+            }
+        order_type = str(order_type or "").strip().upper()
+        if order_type not in ("MARKET", "LIMIT"):
+            return {
+                "success": False,
+                "mode": "BITUNIX_VALIDATION_REJECTED",
+                "error": "INVALID_ORDER_TYPE",
+                "message": f"Bitunix 委託類型無效: {order_type}",
+            }
         clean_symbol = _format_bitunix_symbol(symbol)
         eff_tif = str(time_in_force or "").strip().upper() or None
-        if eff_tif == "IOC":
+        if order_type == "MARKET" or eff_tif in ("IOC", "FOK"):
             post_only = False
 
-        try:
-            amt_f = float(amount)
-        except (TypeError, ValueError):
+        if isinstance(amount, bool):
             amt_f = float("nan")
+        else:
+            try:
+                amt_f = float(amount)
+            except (TypeError, ValueError, OverflowError):
+                amt_f = float("nan")
         if not math.isfinite(amt_f) or amt_f <= 0.0:
             return {
                 "success": False,
@@ -325,10 +347,13 @@ class BitunixClient:
 
         norm_price: float | None = None
         if order_type == "LIMIT":
-            try:
-                prc_f = float(price) if price is not None else float("nan")
-            except (TypeError, ValueError):
+            if isinstance(price, bool):
                 prc_f = float("nan")
+            else:
+                try:
+                    prc_f = float(price) if price is not None else float("nan")
+                except (TypeError, ValueError, OverflowError):
+                    prc_f = float("nan")
             if not math.isfinite(prc_f) or prc_f <= 0.0:
                 return {
                     "success": False,
@@ -580,11 +605,19 @@ class BitunixClient:
         return self._signed_post("/api/v1/futures/trade/cancel_orders", {"symbol": norm_sym, "orderList": [{"orderId": str(order_id)}]})
 
     def partial_close(self, symbol: str, pct: float = 0.5) -> dict[str, Any]:
-        frac = max(0.01, min(1.0, float(pct)))
+        if isinstance(pct, bool):
+            return {"success": False, "error": "INVALID_PCT", "message": f"Invalid partial_close pct: {pct}"}
+        try:
+            pct_f = float(pct)
+        except (TypeError, ValueError, OverflowError):
+            pct_f = float("nan")
+        if not math.isfinite(pct_f) or pct_f <= 0.0:
+            return {"success": False, "error": "INVALID_PCT", "message": f"Invalid partial_close pct: {pct}"}
+        frac = max(0.01, min(1.0, pct_f))
         norm_sym = _format_bitunix_symbol(symbol)
         positions = self.fetch_positions() or []
         for pos in positions:
-            psym = str(pos.get("symbol") or "").replace("/", "").upper()
+            psym = _format_bitunix_symbol(str(pos.get("symbol") or ""))
             if psym != norm_sym:
                 continue
             qty = abs(float(pos.get("contracts") or pos.get("qty") or pos.get("positionAmt") or 0.0))

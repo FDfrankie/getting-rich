@@ -189,10 +189,48 @@ def _cross_process_file_lock(lock_path: Path, timeout_sec: float = 5.0) -> Itera
             logger.debug("Advisory lock file close skipped: %s", _close_exc)
 
 
+def _auth_safe_int(val: Any, default: int, *, min_val: int | None = None) -> int:
+    if val is None or isinstance(val, bool):
+        out = int(default)
+    else:
+        try:
+            f_val = float(val)
+            out = int(f_val) if math.isfinite(f_val) else int(default)
+        except (TypeError, ValueError):
+            out = int(default)
+    if min_val is not None and out < min_val:
+        out = int(min_val)
+    return out
+
+
+def _auth_safe_float(
+    val: Any,
+    default: float,
+    *,
+    min_val: float | None = None,
+    max_val: float | None = None,
+) -> float:
+    if val is None or isinstance(val, bool):
+        out = float(default)
+    else:
+        try:
+            out = float(val)
+        except (TypeError, ValueError):
+            out = float(default)
+    if not math.isfinite(out):
+        out = float(default)
+    if min_val is not None and out < min_val:
+        out = float(min_val)
+    if max_val is not None and out > max_val:
+        out = float(max_val)
+    return out
+
+
 def _classify_auth_challenge(response) -> str | None:
-    authenticate = response.headers.get("WWW-Authenticate", "").lower()
-    body = (response.text or "").lower()
-    if response.status_code in {401, 403}:
+    hdrs = getattr(response, "headers", None) or {}
+    authenticate = str(hdrs.get("WWW-Authenticate") or "").lower()
+    body = str(getattr(response, "text", "") or "").lower()
+    if getattr(response, "status_code", None) in {401, 403}:
         if "persona" in authenticate or "biometric" in body:
             return "BRAIN_BIOMETRIC_REQUIRED"
         if "cloudflare" in body or "waf" in body or "captcha" in body:
@@ -201,7 +239,9 @@ def _classify_auth_challenge(response) -> str | None:
 
 
 def _parse_retry_after(header_val: str | None, default: float = 2.0, cap: float = 15.0) -> float:
-    if not header_val:
+    default = _auth_safe_float(default, 2.0, min_val=0.1)
+    cap = _auth_safe_float(cap, 15.0, min_val=0.1)
+    if not header_val or isinstance(header_val, bool):
         return default
     raw = str(header_val).strip()
     try:
@@ -266,13 +306,15 @@ class BrainAuthSessionMixin:
         if hasattr(jar, "get_dict"):
             try:
                 return {str(k): str(v) for k, v in jar.get_dict().items() if v is not None}
-            except Exception:
+            except Exception as _ck_exc:
+                logger.debug("Session cookie get_dict skipped: %s", _ck_exc)
                 return {}
         if isinstance(jar, Mapping):
             return {str(k): str(v) for k, v in jar.items() if v is not None}
         try:
             return {str(k): str(v) for k, v in dict(jar).items() if v is not None}
-        except Exception:
+        except Exception as _ck_exc2:
+            logger.debug("Session cookie dict coercion skipped: %s", _ck_exc2)
             return {}
 
     def _clear_session_cookies(self) -> None:
@@ -358,7 +400,8 @@ class BrainAuthSessionMixin:
         try:
             obj = json.loads(state_path.read_text(encoding="utf-8-sig"))
             return obj if isinstance(obj, dict) else {}
-        except Exception:
+        except Exception as _st_exc:
+            logger.debug("Could not read auth state %s: %s", state_path, _st_exc)
             return {}
 
     def _load_auth_state(self) -> dict[str, Any]:
@@ -406,8 +449,8 @@ class BrainAuthSessionMixin:
         today_str = cur.strftime("%Y-%m-%d")
         latest_est_reset = _latest_est_reset_utc(cur)
         cur_est_day = _est_reset_day_key(cur)
-        max_daily = get_int_env("BRAIN_MAX_DAILY_AUTH_ATTEMPTS", 8)
-        cooldown_sec = get_float_env("BRAIN_MIN_AUTH_COOLDOWN_SEC", 120.0)
+        max_daily = _auth_safe_int(get_int_env("BRAIN_MAX_DAILY_AUTH_ATTEMPTS", 8), 8, min_val=1)
+        cooldown_sec = _auth_safe_float(get_float_env("BRAIN_MIN_AUTH_COOLDOWN_SEC", 120.0), 120.0, min_val=0.0, max_val=86400.0)
         lock_p = spath.with_suffix(spath.suffix + ".lock")
         with _cross_process_file_lock(lock_p):
             st = self._read_auth_state(spath)
@@ -445,7 +488,7 @@ class BrainAuthSessionMixin:
                 same_day = str(st.get("utc_date") or "") == today_str
                 if same_day and bio_ts is not None and bio_ts < latest_est_reset:
                     same_day = False
-            attempts = int(st.get("auth_attempts_today") or 0) if same_day else 0
+            attempts = _auth_safe_int(st.get("auth_attempts_today"), 0, min_val=0) if same_day else 0
             if attempts >= max_daily:
                 b_str = next_est_midnight_plus_5m(cur)
                 st["utc_date"] = today_str
@@ -500,7 +543,7 @@ class BrainAuthSessionMixin:
             same_day = (str(st.get("est_reset_date") or "") == cur_est_day) if st.get("est_reset_date") else (prev_date == today_str)
             st["utc_date"] = today_str
             st["est_reset_date"] = cur_est_day
-            st["auth_attempts_today"] = int(st.get("auth_attempts_today") or 0) if same_day else 1
+            st["auth_attempts_today"] = _auth_safe_int(st.get("auth_attempts_today"), 0, min_val=0) if same_day else 1
             st["last_auth_attempt_utc"] = cur.strftime("%Y-%m-%dT%H:%M:%SZ")
             st["updated_at_utc"] = cur.isoformat()
             st["auth_429_blocked_until_utc"] = blocked_until
@@ -598,8 +641,8 @@ class BrainAuthSessionMixin:
 
     def _consume_local_signin_budget(self, *, dry_run: bool = False) -> None:
         """Hard local guard: max 4 POST /authentication calls per EST reset day and >=900s min gap."""
-        max_daily = max(1, get_int_env("BRAIN_MAX_DAILY_SIGNINS", 4))
-        min_gap = max(0.0, get_float_env("BRAIN_MIN_SIGNIN_GAP_SEC", 900.0))
+        max_daily = _auth_safe_int(get_int_env("BRAIN_MAX_DAILY_SIGNINS", 4), 4, min_val=1)
+        min_gap = _auth_safe_float(get_float_env("BRAIN_MIN_SIGNIN_GAP_SEC", 900.0), 900.0, min_val=0.0, max_val=86400.0)
         spath = self._effective_auth_state_file() if hasattr(self, "_effective_auth_state_file") else None
         if spath is None:
             return
@@ -623,15 +666,15 @@ class BrainAuthSessionMixin:
             else:
                 same_day = state.get("signin_utc_date") == today_str
             if same_day and not state.get("signin_est_reset_date"):
-                last_ep_chk = float(state.get("last_signin_epoch", 0.0) or 0.0)
+                last_ep_chk = _auth_safe_float(state.get("last_signin_epoch"), 0.0, min_val=0.0)
                 upd_dt = _parse_utc_iso(state.get("updated_at_utc")) or _parse_utc_iso(state.get("last_signin_utc"))
                 if last_ep_chk > 0.0:
                     if last_ep_chk < latest_est_reset.timestamp():
                         same_day = False
                 elif upd_dt is not None and upd_dt < latest_est_reset:
                     same_day = False
-            cnt = int(state.get("signin_attempts_today", 0) or 0) if same_day else 0
-            last_ep = float(state.get("last_signin_epoch", 0.0) or 0.0)
+            cnt = _auth_safe_int(state.get("signin_attempts_today"), 0, min_val=0) if same_day else 0
+            last_ep = _auth_safe_float(state.get("last_signin_epoch"), 0.0, min_val=0.0)
             if cnt >= max_daily:
                 b_str = next_est_midnight_plus_5m(now_utc)
                 raise AuthDailyLimitError(
@@ -686,7 +729,7 @@ class BrainAuthSessionMixin:
                 try:
                     probe = self.session.get(
                         f"{self.BASE_URL}/users/self",
-                        timeout=min(self.timeout, 15.0),
+                        timeout=min(_auth_safe_float(getattr(self, "timeout", 15.0), 15.0, min_val=0.5), 15.0),
                     )
                     if getattr(probe, "status_code", None) == 200:
                         self._shared_cookies.update(self._extract_session_cookies(self.session))

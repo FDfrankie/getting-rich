@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Sequence
+import math
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 
@@ -50,11 +51,35 @@ AST_CORR_FEATURE_NAMES: tuple[str, ...] = (
 )
 
 
+_P666_SURROGATE_FEATURES_HARDENING = True
+
+
+def _safe_nonneg_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        fv = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(fv):
+        return default
+    return max(0, int(fv))
+
+
+def _safe_log1p(val: Any) -> float:
+    n = _safe_nonneg_int(val, 0)
+    out = float(math.log1p(n))
+    return out if math.isfinite(out) else 0.0
+
+
 @lru_cache(maxsize=32768)
 def _extract_ast_corr_features_cached(s: str) -> tuple[float, ...]:
-    ops = extract_operator_counts(s)
-    fields = extract_data_fields(s)
-    local_vars = extract_local_vars(s)
+    raw_ops = extract_operator_counts(s)
+    ops = {str(k): _safe_nonneg_int(v, 0) for k, v in raw_ops.items()} if isinstance(raw_ops, dict) else {}
+    raw_fields = extract_data_fields(s)
+    fields = [str(f) for f in raw_fields if f] if raw_fields else []
+    raw_local_vars = extract_local_vars(s)
+    local_vars = list(raw_local_vars) if raw_local_vars else []
     op_total = sum(ops.values())
     op_unique = len(ops)
     f_count = len(fields)
@@ -62,14 +87,15 @@ def _extract_ast_corr_features_cached(s: str) -> tuple[float, ...]:
     non_pv_count = len(non_pv)
     ts_ops = sum(v for k, v in ops.items() if k.startswith("ts_"))
     grp_ops = sum(v for k, v in ops.items() if k.startswith("group_"))
-    max_win = extract_non_backfill_max_window(s)
-    skel_len = len(structural_skeleton(s))
-    canon_len = len(canonical_expression(s))
+    max_win = _safe_nonneg_int(extract_non_backfill_max_window(s), 0)
+    skel_len = len(str(structural_skeleton(s) or ""))
+    canon_len = len(str(canonical_expression(s) or ""))
+    depth_val = _safe_nonneg_int(ast_depth(s), 0)
     f_set = set(fields)
     denom_op = float(max(1, op_total))
     denom_f = float(max(1, f_count))
-    return (
-        float(ast_depth(s)),
+    raw_tuple = (
+        float(depth_val),
         float(op_total),
         float(op_unique),
         float(f_count),
@@ -91,15 +117,16 @@ def _extract_ast_corr_features_cached(s: str) -> tuple[float, ...]:
         1.0 if ops.get("quantile", 0) > 0 else 0.0,
         1.0 if ops.get("signed_power", 0) > 0 else 0.0,
         1.0 if (ops.get("bucket", 0) + ops.get("densify", 0)) > 0 else 0.0,
-        float(np.log1p(max(0, max_win))),
+        _safe_log1p(max_win),
         float(non_pv_count) / denom_f,
         float(ts_ops) / denom_op,
         float(grp_ops) / denom_op,
-        float(np.log1p(skel_len)),
-        float(np.log1p(canon_len)),
+        _safe_log1p(skel_len),
+        _safe_log1p(canon_len),
         1.0 if "returns" in f_set else 0.0,
         1.0 if f_set == {"close"} else 0.0,
     )
+    return tuple(v if math.isfinite(v) else 0.0 for v in raw_tuple)
 
 
 def extract_ast_corr_features(expr: str) -> dict[str, float]:
@@ -110,12 +137,13 @@ def extract_ast_corr_features(expr: str) -> dict[str, float]:
     return dict(zip(AST_CORR_FEATURE_NAMES, vals))
 
 
-def build_ast_feature_matrix(exprs: Sequence[str]) -> tuple[np.ndarray, list[str]]:
+def build_ast_feature_matrix(exprs: Iterable[str] | Sequence[str] | None) -> tuple[np.ndarray, list[str]]:
+    expr_list = list(exprs) if exprs is not None else []
     cache: dict[str, tuple[float, ...]] = {}
-    n = len(exprs)
+    n = len(expr_list)
     cols = list(AST_CORR_FEATURE_NAMES)
     mat = np.zeros((n, len(cols)), dtype=np.float32)
-    for i, e in enumerate(exprs):
+    for i, e in enumerate(expr_list):
         key = str(e or "").strip()
         row = cache.get(key)
         if row is None:
@@ -123,4 +151,5 @@ def build_ast_feature_matrix(exprs: Sequence[str]) -> tuple[np.ndarray, list[str
             row = tuple(feats[c] for c in cols)
             cache[key] = row
         mat[i, :] = row
+    np.nan_to_num(mat, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     return mat, cols

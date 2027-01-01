@@ -13,7 +13,7 @@ from worldquant_brain.expr_kernel.ast_nodes import (
     SeqNode,
     UnaryOpNode,
 )
-from worldquant_brain.expr_kernel.parser import FastExprSyntaxError, parse_ast, tokenize_fastexpr
+from worldquant_brain.expr_kernel.parser import FastExprSyntaxError, parse_ast
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,6 @@ def validate_syntax(expr: str) -> SyntaxValidationResult:
     errors = []
     rules = []
     try:
-        tokenize_fastexpr(s)
         parse_ast(s)
     except FastExprSyntaxError as exc:
         errors.append(f"FE10: {exc}")

@@ -21,6 +21,14 @@ except Exception as _reconf_exc:
 
 
 class _FlushingRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    def doRollover(self) -> None:
+        _miner_guard = "P661_MINER_ROLLOVER_AND_LOCK_FALLBACK"
+        _ = _miner_guard
+        try:
+            super().doRollover()
+        except (PermissionError, OSError) as _roll_exc:
+            _logger.debug("Skipped log rollover due to file lock: %s", _roll_exc)
+
     def emit(self, record: logging.LogRecord) -> None:
         super().emit(record)
         if getattr(self, "stream", None) is not None and not getattr(self.stream, "closed", False):
@@ -51,7 +59,13 @@ def configure_brain_miner_runtime_log() -> Path:
         and os.path.normcase(os.path.abspath(getattr(h, "baseFilename", ""))) == norm_target
         for h in root_log.handlers
     ):
-        fh = _FlushingRotatingFileHandler(str(log_path), maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
+        try:
+            fh = _FlushingRotatingFileHandler(str(log_path), maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
+        except OSError:
+            fallback_dir = Path(tempfile.gettempdir()) / "antigravity_quant_runtime"
+            fallback_dir.mkdir(parents=True, exist_ok=True)
+            log_path = fallback_dir / "headless_miner.log"
+            fh = _FlushingRotatingFileHandler(str(log_path), maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
         fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
         root_log.addHandler(fh)
         if root_log.level == logging.NOTSET:
@@ -92,8 +106,13 @@ from worldquant_brain.miner_service import (
 def _acquire_miner_single_instance_lock() -> object | None:
     if os.getenv("PYTEST_CURRENT_TEST"):
         return None
+    import tempfile
     state_dir = Path((os.getenv("QUANT_LOCAL_STATE_DIR") or "").strip() or (r"C:\quant_envs\state" if os.name == "nt" else str(Path.home() / ".antigravity_quant_state")))
-    state_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        state_dir = Path(tempfile.gettempdir()) / "antigravity_quant_state"
+        state_dir.mkdir(parents=True, exist_ok=True)
     lp = state_dir / "brain_miner.lock"
     fh = open(lp, "a+b")
     try:

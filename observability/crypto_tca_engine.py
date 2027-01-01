@@ -15,6 +15,28 @@ from quant_core.io_utils import atomic_write_json
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_DB = Path(r"C:\quant_envs\state\system_state.db")
 _DEFAULT_REPORT = _REPO_ROOT / "data_persistence" / "crypto_tca_report.json"
+_P653_TCA_HARDENING = True
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int, *, min_val: int = 1) -> int:
+    if val is None or isinstance(val, bool):
+        return max(min_val, default)
+    try:
+        f = float(val)
+        out = int(f) if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        out = default
+    return max(min_val, out)
 
 
 def _parse_ts_sec(raw: Any) -> float | None:
@@ -56,29 +78,47 @@ def analyze_crypto_tca(
     post_p557_notional = 0.0
     post_p557_fees = 0.0
 
+    safe_lookback = _safe_int(lookback_orders, 500, min_val=10)
+    safe_taker_bps = max(0.0, _safe_float(taker_baseline_bps, 5.0))
+    safe_churn_window = max(0.0, _safe_float(rapid_churn_window_sec, 600.0))
+
     with closing(sqlite3.connect(f"file:{target_db.as_posix()}?mode=ro", uri=True, timeout=5.0)) as conn:
-        order_rows = conn.execute(
-            """
-            SELECT id, symbol, side, order_type, status, price, amount, cost, fee, reason, timestamp
-            FROM orders
-            ORDER BY id DESC
-            LIMIT ?
-            """,
-            (max(10, int(lookback_orders)),),
-        ).fetchall()
-        trade_rows = conn.execute(
-            """
-            SELECT id, symbol, action, side, price, amount, pnl, pnl_pct, reason, timestamp
-            FROM trade_logs
-            ORDER BY id ASC
-            """
-        ).fetchall()
+        conn.execute("PRAGMA busy_timeout=5000")
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            if r and r[0]
+        }
+        order_rows = (
+            conn.execute(
+                """
+                SELECT id, symbol, side, order_type, status, price, amount, cost, fee, reason, timestamp
+                FROM orders
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (safe_lookback,),
+            ).fetchall()
+            if "orders" in tables
+            else []
+        )
+        trade_rows = (
+            conn.execute(
+                """
+                SELECT id, symbol, action, side, price, amount, pnl, pnl_pct, reason, timestamp
+                FROM trade_logs
+                ORDER BY id ASC
+                """
+            ).fetchall()
+            if "trade_logs" in tables
+            else []
+        )
 
     for _oid, _sym, _side, otype, status, _px, _amt, cost, fee, _rsn, ts in order_rows:
         st_u = str(status or "").upper()
         ot_u = str(otype or "").upper()
-        c_val = float(cost or 0.0)
-        f_val = float(fee or 0.0)
+        c_val = _safe_float(cost, 0.0)
+        f_val = _safe_float(fee, 0.0)
         if "REJECT" in st_u:
             rejected_orders += 1
             continue
@@ -114,12 +154,12 @@ def analyze_crypto_tca(
         sym_s = str(sym or "").upper()
         act_u = str(action or "").upper()
         ts_sec = _parse_ts_sec(ts)
-        px_v = float(px or 0.0)
-        amt_v = float(amt or 0.0)
+        px_v = _safe_float(px, 0.0)
+        amt_v = _safe_float(amt, 0.0)
         if act_u == "OPEN" and ts_sec is not None:
             open_events[sym_s] = (ts_sec, px_v, amt_v, str(rsn or ""))
         elif act_u.startswith("CLOSE"):
-            pnl_v = float(pnl or 0.0) if pnl is not None else 0.0
+            pnl_v = _safe_float(pnl, 0.0)
             st = by_sym_stats[sym_s]
             st["closes"] += 1
             if pnl_v > 0.0:
@@ -128,7 +168,7 @@ def analyze_crypto_tca(
             prev_open = open_events.get(sym_s)
             if prev_open is not None and ts_sec is not None:
                 held_sec = ts_sec - prev_open[0]
-                if 0.0 <= held_sec <= float(rapid_churn_window_sec):
+                if 0.0 <= held_sec <= safe_churn_window:
                     est_rt_fee = (prev_open[1] * prev_open[2] + px_v * amt_v) * (2.0 / 10000.0)
                     rapid_churn_pnl += pnl_v
                     rapid_churn_est_fee += est_rt_fee
@@ -148,7 +188,7 @@ def analyze_crypto_tca(
     total_notional = maker_notional + taker_notional
     total_fees = maker_fees + taker_fees
     avg_fee_bps = (total_fees / total_notional * 10000.0) if total_notional > 0.0 else 0.0
-    baseline_fee_usdt = total_notional * (float(taker_baseline_bps) / 10000.0)
+    baseline_fee_usdt = total_notional * (safe_taker_bps / 10000.0)
     fee_savings_usdt = baseline_fee_usdt - total_fees
     post_avg_bps = (post_p557_fees / post_p557_notional * 10000.0) if post_p557_notional > 0.0 else 0.0
 
@@ -179,7 +219,7 @@ def analyze_crypto_tca(
             "avg_fee_bps": round(post_avg_bps, 3),
         },
         "rapid_churn_audit": {
-            "window_seconds": float(rapid_churn_window_sec),
+            "window_seconds": safe_churn_window,
             "rapid_churn_count": len(rapid_churn_events),
             "total_realized_pnl_usdt": round(rapid_churn_pnl, 4),
             "total_est_maker_fee_drag_usdt": round(rapid_churn_est_fee, 4),
@@ -196,7 +236,7 @@ def analyze_crypto_tca(
         },
     }
     if output_path is not None:
-        atomic_write_json(Path(output_path), report, indent=2, ensure_ascii=False)
+        atomic_write_json(Path(output_path), report, indent=2, ensure_ascii=False, allow_nan=False)
     return report
 
 

@@ -162,6 +162,8 @@ class _Parser:
                     raise FastExprSyntaxError(f"Expected ';' or end of expression, got '{t.value}'", t.pos)
         if not stmts:
             raise FastExprSyntaxError("Empty expression", 0)
+        if isinstance(stmts[-1], AssignNode):
+            raise FastExprSyntaxError("Assignment cannot be the final statement", 0)
         return stmts[0] if len(stmts) == 1 else SeqNode(tuple(stmts))
 
     def _parse_stmt(self) -> ExprNode:
@@ -282,22 +284,28 @@ class _Parser:
             if nxt is not None and nxt.kind == "LPAREN":
                 self._eat()
                 args: List[ExprNode] = []
+                saw_kwarg = False
                 if self._peek() is not None and self._peek().kind != "RPAREN":
                     while True:
                         a0 = self._peek()
                         a1 = self._peek(1)
                         if a0 is not None and a0.kind == "IDENT" and a1 is not None and a1.kind == "EQ":
+                            saw_kwarg = True
                             kw = self._eat().value
                             self._eat()
                             val = self._parse_ternary()
                             args.append(KwArgNode(kw, val))
                         else:
+                            if saw_kwarg:
+                                raise FastExprSyntaxError("Positional argument follows keyword argument", a0.pos if a0 else t.pos)
                             args.append(self._parse_ternary())
                         sep = self._peek()
                         if sep is not None and sep.kind == "COMMA":
                             self._eat()
                             continue
                         break
+                else:
+                    raise FastExprSyntaxError(f"Empty argument list in call '{ident}()'", t.pos)
                 cl = self._peek()
                 if cl is None or cl.kind != "RPAREN":
                     raise FastExprSyntaxError(f"Unclosed call '{ident}('", t.pos)

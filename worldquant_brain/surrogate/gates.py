@@ -5,6 +5,8 @@ from typing import Any, Mapping
 
 from worldquant_brain.surrogate.contracts import NumericGuard
 
+_P665_SURROGATE_GATES_HARDENING = True
+
 
 def normalize_regional_metrics(meta: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
     if not isinstance(meta, Mapping):
@@ -21,12 +23,15 @@ def check_slice_collapse(
     prev_slices: Mapping[str, Any] | None,
     new_slices: Mapping[str, Any] | None,
     *,
-    min_n: int = 15,
+    min_n: int = 10,
     prev_auc_floor: float = 0.55,
     new_auc_floor: float = 0.45,
 ) -> tuple[bool, list[str]]:
     if not isinstance(prev_slices, Mapping) or not isinstance(new_slices, Mapping):
         return False, []
+    eff_min_n = max(1, int(NumericGuard.finite_float(min_n, 10.0)))
+    eff_prev_floor = NumericGuard.finite_float(prev_auc_floor, 0.55)
+    eff_new_floor = NumericGuard.finite_float(new_auc_floor, 0.45)
     collapsed: list[str] = []
     for sk, prev_sm in prev_slices.items():
         if not isinstance(prev_sm, Mapping):
@@ -34,13 +39,20 @@ def check_slice_collapse(
         new_sm = new_slices.get(sk)
         if not isinstance(new_sm, Mapping):
             continue
-        sn = int(NumericGuard.finite_float(new_sm.get("n"), 0.0))
+        sn = max(0, int(NumericGuard.finite_float(new_sm.get("n"), 0.0)))
         p_sauc = prev_sm.get("auc")
         n_sauc = new_sm.get("auc")
-        if sn >= int(min_n) and p_sauc is not None and n_sauc is not None:
-            if NumericGuard.is_finite(p_sauc) and NumericGuard.is_finite(n_sauc):
-                if float(p_sauc) >= float(prev_auc_floor) and float(n_sauc) < float(new_auc_floor):
+        if sn >= eff_min_n and p_sauc is not None and n_sauc is not None:
+            if NumericGuard.is_finite(p_sauc):
+                _p_f = float(p_sauc)
+                if not NumericGuard.is_finite(n_sauc):
+                    if _p_f >= eff_prev_floor:
+                        collapsed.append(str(sk))
+                    continue
+                _n_f = float(n_sauc)
+                if (_p_f >= eff_prev_floor and _n_f < eff_new_floor) or (_n_f < 0.35 and _n_f < (_p_f + 0.10)):
                     collapsed.append(str(sk))
+    collapsed.sort()
     return bool(collapsed), collapsed
 
 
@@ -70,7 +82,11 @@ def evaluate_corr_promotion(
     auc_f = float(corr_auc)
     brier_f = float(corr_brier)
     ece_f = float(corr_ece)
-    if auc_f < 0.65 or ece_f > 0.18:
+    if not (0.0 <= auc_f <= 1.0 and 0.0 <= brier_f <= 1.0 and 0.0 <= ece_f <= 1.0):
+        return CorrGateDecision(False, "out_of_range_metric", False, ())
+    if corr_within_auc is not None and not (0.0 <= float(corr_within_auc) <= 1.0):
+        return CorrGateDecision(False, "out_of_range_within_region_auc", False, ())
+    if auc_f < 0.65 or ece_f > 0.15:
         return CorrGateDecision(False, "below_floor_or_high_ece", False, ())
     if not isinstance(prev_meta, Mapping) or not prev_meta:
         return CorrGateDecision(True, "no_prev_meta", False, ())
@@ -98,8 +114,9 @@ def evaluate_corr_promotion(
     if slice_collapsed:
         return CorrGateDecision(False, f"slice_collapsed:{','.join(collapsed)}", True, tuple(collapsed))
 
+    train_n = max(0, int(NumericGuard.finite_float(corr_train_n, 0.0)))
     fresh_non_regress = (
-        int(corr_train_n) > prev_tr_n
+        train_n > prev_tr_n
         and auc_f >= prev_auc - 0.02
         and no_reg_ece
         and no_reg_brier
@@ -118,7 +135,7 @@ def evaluate_corr_promotion(
         )
     )
     auc_jump_upgrade = (
-        int(corr_train_n) > prev_tr_n
+        train_n > prev_tr_n
         and corr_estimator_kind in ("xgb_raw", "xgb_lr_blend_raw", "xgb_lgb_lr_blend_raw")
         and auc_f >= prev_auc + 0.03
         and ece_f <= 0.10

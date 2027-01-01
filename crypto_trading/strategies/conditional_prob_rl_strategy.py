@@ -14,6 +14,7 @@ Grounded in crypto_quant_kb_v1:
 """
 from __future__ import annotations
 
+import logging
 import math
 from collections import defaultdict
 from dataclasses import dataclass
@@ -21,6 +22,31 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+
+logger = logging.getLogger("ConditionalProbRLStrategy")
+
+
+def _rl_safe_float(
+    val: Any,
+    default: float,
+    *,
+    min_val: float | None = None,
+    max_val: float | None = None,
+) -> float:
+    if isinstance(val, bool) or val is None:
+        out = float(default)
+    else:
+        try:
+            out = float(val)
+        except (TypeError, ValueError):
+            out = float(default)
+    if not math.isfinite(out):
+        out = float(default)
+    if min_val is not None and out < min_val:
+        out = float(min_val)
+    if max_val is not None and out > max_val:
+        out = float(max_val)
+    return out
 
 from crypto_trading.strategies.momentum_breakout import BaseStrategy
 
@@ -130,7 +156,7 @@ class BeliefStateContextualRLPolicy:
         if not np.all(np.isfinite(q)):
             return 0.0, 0.0
         best_idx = int(np.argmax(q))
-        flat_idx = self.actions.index(0.0)
+        flat_idx = self.actions.index(0.0) if 0.0 in self.actions else best_idx
         best_action = self.actions[best_idx]
         conf = float(belief.posterior_confidence)
         if (not math.isfinite(conf) or conf < self.min_posterior_confidence) and best_action != 0.0:
@@ -256,12 +282,42 @@ class ConditionalProbRLStrategy(BaseStrategy):
         return pd.Series(np.nan_to_num(htf_z, nan=0.0, posinf=3.0, neginf=-3.0), index=close.index)
 
     def compute_regime_states(self, df: pd.DataFrame) -> pd.DataFrame:
-        out = df.copy()
-        open_p = pd.to_numeric(out["Open"], errors="coerce") if "Open" in out.columns else pd.to_numeric(out["Close"], errors="coerce").shift(1).bfill()
-        high = pd.to_numeric(out["High"], errors="coerce")
-        low = pd.to_numeric(out["Low"], errors="coerce")
-        close = pd.to_numeric(out["Close"], errors="coerce")
-        vol = pd.to_numeric(out["Volume"], errors="coerce").fillna(0.0)
+        if not isinstance(df, pd.DataFrame):
+            out = pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
+        else:
+            out = df.copy()
+        if out.empty or any(c not in out.columns for c in ("High", "Low", "Close")):
+            n_empty = len(out)
+            out["ATR"] = np.zeros(n_empty, dtype=np.float64)
+            out["ATR_PCT"] = np.full(n_empty, 0.002, dtype=np.float64)
+            out["RSI_14"] = np.full(n_empty, 50.0, dtype=np.float64)
+            out["HTF_TREND_Z"] = np.zeros(n_empty, dtype=np.float64)
+            out["TREND_Z"] = np.zeros(n_empty, dtype=np.float64)
+            out["VOL_REGIME"] = np.zeros(n_empty, dtype=np.float64)
+            out["BODY_RATIO"] = np.zeros(n_empty, dtype=np.float64)
+            out["UPPER_WICK_RATIO"] = np.zeros(n_empty, dtype=np.float64)
+            out["LOWER_WICK_RATIO"] = np.zeros(n_empty, dtype=np.float64)
+            out["VOL_Z"] = np.zeros(n_empty, dtype=np.float64)
+            out["VWAP_DEV_ATR"] = np.zeros(n_empty, dtype=np.float64)
+            out["OFI"] = np.zeros(n_empty, dtype=np.float64)
+            out["CANDLE_PATTERN"] = ["NEUTRAL"] * n_empty
+            out["CUSUM_EVENT"] = np.zeros(n_empty, dtype=bool)
+            out["state_coarse"] = ["CHOP|NEUTRAL"] * n_empty
+            out["state_fine"] = ["CHOP|NEUTRAL|BAL|NORM"] * n_empty
+            return out
+        close = pd.to_numeric(out["Close"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        open_p = (
+            pd.to_numeric(out["Open"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+            if "Open" in out.columns
+            else close.shift(1).bfill()
+        )
+        high = pd.to_numeric(out["High"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        low = pd.to_numeric(out["Low"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        vol = (
+            pd.to_numeric(out["Volume"], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(lower=0.0)
+            if "Volume" in out.columns
+            else pd.Series(0.0, index=out.index, dtype=np.float64)
+        )
 
         prev_c = close.shift(1)
         prev_o = open_p.shift(1)
@@ -307,8 +363,8 @@ class ConditionalProbRLStrategy(BaseStrategy):
                 taker_col = cand
                 break
         if taker_col is not None:
-            t_buy = pd.to_numeric(out[taker_col], errors="coerce").fillna(0.0)
-            ofi_raw = (2.0 * (t_buy / vol.replace(0, np.nan)) - 1.0).fillna(0.0).clip(-1.0, 1.0)
+            t_buy = pd.to_numeric(out[taker_col], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0)
+            ofi_raw = (2.0 * (t_buy / vol.replace(0, np.nan)) - 1.0).replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(-1.0, 1.0)
         else:
             clv = (2.0 * (close - low) / bar_range - 1.0).fillna(0.0).clip(-1.0, 1.0)
             ofi_raw = clv * np.tanh(vol_z.clip(lower=0.0) + 0.5)
@@ -343,14 +399,15 @@ class ConditionalProbRLStrategy(BaseStrategy):
             ),
         )
 
-        log_ret = np.log((close / prev_c.replace(0, np.nan)).clip(lower=1e-9)).fillna(0.0).to_numpy(dtype=np.float64)
-        atr_pct_arr = atr_pct.to_numpy(dtype=np.float64)
+        log_ret = np.log((close / prev_c.replace(0, np.nan)).replace([np.inf, -np.inf], np.nan).clip(lower=1e-9)).replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy(dtype=np.float64)
+        atr_pct_arr = atr_pct.replace([np.inf, -np.inf], np.nan).fillna(0.002).to_numpy(dtype=np.float64)
         cusum_event = np.zeros(len(out), dtype=bool)
         s_pos = 0.0
         s_neg = 0.0
         for idx_i in range(1, len(out)):
-            thresh = max(0.0005, float(atr_pct_arr[idx_i]) * self.cusum_atr_mult)
-            r_i = float(log_ret[idx_i])
+            ap_i = _rl_safe_float(atr_pct_arr[idx_i], 0.002, min_val=0.0)
+            thresh = max(0.0005, ap_i * self.cusum_atr_mult)
+            r_i = _rl_safe_float(log_ret[idx_i], 0.0)
             s_pos = max(0.0, s_pos + r_i)
             s_neg = min(0.0, s_neg + r_i)
             if s_pos >= thresh:
@@ -414,11 +471,17 @@ class ConditionalProbRLStrategy(BaseStrategy):
         short_tp = c0 * (1.0 - tp_dist)
         short_sl = c0 * (1.0 + sl_dist)
 
+        c_eval = float(close[eval_idx])
+        if not math.isfinite(c_eval) or c_eval <= 0.0:
+            return None
+
         win_long = None
         win_short = None
         for k in range(entry_idx + 1, eval_idx + 1):
             hi = float(high[k])
             lo = float(low[k])
+            if not (math.isfinite(hi) and math.isfinite(lo)):
+                continue
             if win_long is None:
                 if lo <= long_sl:
                     win_long = 0.0
@@ -432,7 +495,9 @@ class ConditionalProbRLStrategy(BaseStrategy):
             if win_long is not None and win_short is not None:
                 break
 
-        fwd = (float(close[eval_idx]) - c0) / c0
+        fwd = (c_eval - c0) / c0
+        if not math.isfinite(fwd):
+            return None
         if win_long is None:
             win_long = 1.0 if fwd > fee_rt else 0.0
         if win_short is None:
@@ -447,9 +512,21 @@ class ConditionalProbRLStrategy(BaseStrategy):
         **kwargs: Any,
     ) -> pd.DataFrame:
         out = self.compute_regime_states(df)
-        close = pd.to_numeric(out["Close"], errors="coerce").to_numpy(dtype=np.float64)
-        high = pd.to_numeric(out["High"], errors="coerce").to_numpy(dtype=np.float64)
-        low = pd.to_numeric(out["Low"], errors="coerce").to_numpy(dtype=np.float64)
+        n = len(out)
+        if n == 0 or any(c not in out.columns for c in ("Close", "High", "Low")):
+            out["signal"] = np.zeros(n, dtype=float)
+            out["cond_prob_long"] = np.full(n, 0.5, dtype=float)
+            out["cond_prob_short"] = np.full(n, 0.5, dtype=float)
+            out["cond_ev_long"] = np.zeros(n, dtype=float)
+            out["cond_ev_short"] = np.zeros(n, dtype=float)
+            out["expected_edge"] = np.zeros(n, dtype=float)
+            out["meta_prob"] = np.full(n, 0.5, dtype=float)
+            out["belief_confidence"] = np.zeros(n, dtype=float)
+            out["cost_gate_pass"] = np.zeros(n, dtype=bool)
+            return out
+        close = pd.to_numeric(out["Close"], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=np.float64)
+        high = pd.to_numeric(out["High"], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=np.float64)
+        low = pd.to_numeric(out["Low"], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=np.float64)
         atr_pct = out["ATR_PCT"].to_numpy(dtype=np.float64)
         trend_z = out["TREND_Z"].to_numpy(dtype=np.float64)
         vol_reg = out["VOL_REGIME"].to_numpy(dtype=np.float64)
@@ -497,9 +574,11 @@ class ConditionalProbRLStrategy(BaseStrategy):
         try:
             from crypto_trading.chart_patterns import compute_trader_chart_features
             _ch_rl = compute_trader_chart_features(df, swing_left=4, swing_right=2)
-            _ch_conf_l = _ch_rl["chart_confluence_long"].to_numpy()
-            _ch_conf_s = _ch_rl["chart_confluence_short"].to_numpy()
-        except Exception:
+            if isinstance(_ch_rl, pd.DataFrame) and len(_ch_rl) == n:
+                _ch_conf_l = _ch_rl["chart_confluence_long"].to_numpy()
+                _ch_conf_s = _ch_rl["chart_confluence_short"].to_numpy()
+        except Exception as _ch_exc:
+            logger.debug("compute_trader_chart_features failed in ConditionalProbRLStrategy: %s", _ch_exc)
             _ch_conf_l = None
             _ch_conf_s = None
         pos = 0.0
@@ -567,7 +646,7 @@ class ConditionalProbRLStrategy(BaseStrategy):
                 if past_vec is not None:
                     policy.online_finetune_step(past_vec, fwd_l, saved_prev_pos[i - hl])
 
-            if i < self.min_history_bars or np.isnan(close[i]):
+            if i < self.min_history_bars or (not np.isfinite(close[i])) or close[i] <= 0.0 or (not np.isfinite(atr_pct[i])):
                 signals[i] = 0.0
                 continue
 
@@ -678,10 +757,11 @@ class ConditionalProbRLStrategy(BaseStrategy):
                 elif conf < 0.40 or vol_reg[i] > 1.0:
                     kelly_boost = 0.60
                 if _ch_conf_l is not None and _ch_conf_s is not None:
-                    _cc = float(_ch_conf_l[i] if target_pos > 0 else _ch_conf_s[i])
+                    _cc = _rl_safe_float(_ch_conf_l[i] if target_pos > 0 else _ch_conf_s[i], 0.0, min_val=0.0, max_val=2.0)
                     kelly_boost *= min(1.20, 1.0 + 0.20 * _cc)
                 vol_scale = min(1.0, 0.010 / float(atr_pct[i])) if atr_pct[i] > 0.012 else 1.0
-                target_pos = round(float(np.clip(target_pos * kelly_boost * vol_scale, -1.35, 1.35)), 2)
+                _raw_tp = _rl_safe_float(target_pos * kelly_boost * vol_scale, 0.0)
+                target_pos = round(float(np.clip(_raw_tp, -1.35, 1.35)), 2)
             elif (not _is_new_or_flip) and pos != 0.0 and target_pos != 0.0:
                 target_pos = pos
 
@@ -721,14 +801,14 @@ class ConditionalProbRLStrategy(BaseStrategy):
                 "fee_roundtrip_bps": round(self.fee_roundtrip * 10000.0, 2),
                 "state": fine_states[-1],
                 "candle_pattern": patterns[-1],
-                "ofi": round(float(ofi_arr[-1]), 3),
-                "prob_long": round(float(prob_long_arr[-1]), 4),
-                "prob_short": round(float(prob_short_arr[-1]), 4),
-                "ev_long_bps": round(float(ev_long_arr[-1] * 10000.0), 2),
-                "ev_short_bps": round(float(ev_short_arr[-1] * 10000.0), 2),
-                "belief_confidence": round(float(conf_arr[-1]), 3),
+                "ofi": round(_rl_safe_float(ofi_arr[-1], 0.0), 3),
+                "prob_long": round(_rl_safe_float(prob_long_arr[-1], 0.5), 4),
+                "prob_short": round(_rl_safe_float(prob_short_arr[-1], 0.5), 4),
+                "ev_long_bps": round(_rl_safe_float(ev_long_arr[-1] * 10000.0, 0.0), 2),
+                "ev_short_bps": round(_rl_safe_float(ev_short_arr[-1] * 10000.0, 0.0), 2),
+                "belief_confidence": round(_rl_safe_float(conf_arr[-1], 0.0), 3),
                 "cost_gate_pass": bool(cost_gate_pass[-1]),
                 "rl_updates": policy.updates,
-                "signal": float(signals[-1]),
+                "signal": _rl_safe_float(signals[-1], 0.0),
             }
         return out

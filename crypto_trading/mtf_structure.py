@@ -66,7 +66,7 @@ def normalize_htf_rule(htf_rule: str) -> str:
 
 def extract_utc_timestamps(df: pd.DataFrame) -> pd.DatetimeIndex | None:
     """Return a UTC ``DatetimeIndex`` aligned positionally with ``df`` rows (or ``None``)."""
-    if df is None or len(df) == 0:
+    if not isinstance(df, pd.DataFrame) or len(df) == 0:
         return None
     try:
         if isinstance(df.index, pd.DatetimeIndex):
@@ -74,8 +74,10 @@ def extract_utc_timestamps(df: pd.DataFrame) -> pd.DatetimeIndex | None:
             idx = idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")
             return pd.DatetimeIndex(idx).as_unit("ns")
         if "OpenTime" in df.columns:
-            ot = pd.to_numeric(df["OpenTime"], errors="coerce")
-            mx = float(np.nanmax(np.abs(ot.to_numpy(dtype=np.float64)))) if ot.notna().any() else 0.0
+            ot = pd.to_numeric(df["OpenTime"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+            fin = ot.to_numpy(dtype=np.float64)
+            fin = fin[np.isfinite(fin)]
+            mx = float(np.max(np.abs(fin))) if len(fin) > 0 else 0.0
             unit = "ms" if mx > 1e11 else "s"
             return pd.DatetimeIndex(pd.to_datetime(ot, unit=unit, utc=True, errors="coerce")).as_unit("ns")
         if "Timestamp" in df.columns:
@@ -182,7 +184,7 @@ def build_htf_table(
     low = pd.to_numeric(df["Low"], errors="coerce").to_numpy(dtype=np.float64) if "Low" in df.columns else close.copy()
     open_ = pd.to_numeric(df["Open"], errors="coerce").to_numpy(dtype=np.float64) if "Open" in df.columns else close.copy()
     vol = (
-        pd.to_numeric(df["Volume"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+        pd.to_numeric(df["Volume"], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(lower=0.0).to_numpy(dtype=np.float64)
         if "Volume" in df.columns
         else np.zeros(len(df), dtype=np.float64)
     )
@@ -222,7 +224,8 @@ def build_htf_table(
     sr_low = h_low.rolling(sr_w, min_periods=sr_w).min()
 
     prev_c = h_close.shift(1)
-    tr = pd.concat([(h_high - h_low), (h_high - prev_c).abs(), (h_low - prev_c).abs()], axis=1).max(axis=1)
+    tr = pd.concat([(h_high - h_low).abs(), (h_high - prev_c).abs(), (h_low - prev_c).abs()], axis=1).max(axis=1)
+    tr = tr.replace([np.inf, -np.inf], np.nan)
     a_span = max(2, int(atr_span))
     atr = tr.ewm(alpha=1.0 / a_span, adjust=False, min_periods=a_span).mean()
 
@@ -286,7 +289,7 @@ def build_causal_htf_features(
     empty, or HTF history is still in warmup.
     """
     tgt = df if target is None else target
-    if tgt is None:
+    if not isinstance(tgt, pd.DataFrame):
         return _neutral_frame(pd.RangeIndex(0))
     out = _neutral_frame(tgt.index)
     if len(tgt) == 0:
@@ -358,10 +361,22 @@ def build_causal_htf_features(
 
 
 def _finite(x: Any) -> bool:
+    if isinstance(x, bool) or x is None:
+        return False
     try:
         return math.isfinite(float(x))
     except (TypeError, ValueError):
         return False
+
+
+def _mtf_float(x: Any, default: float) -> float:
+    if isinstance(x, bool) or x is None:
+        return float(default)
+    try:
+        v = float(x)
+        return v if math.isfinite(v) else float(default)
+    except (TypeError, ValueError):
+        return float(default)
 
 
 def compute_mtf_alignment_multiplier(
@@ -433,15 +448,15 @@ def mtf_multiplier_at(features: pd.DataFrame | dict[str, np.ndarray], idx: int, 
     if not bool(_get("htf_ready", False)):
         return 1.0
     raw_tdir = _get("htf_trend_dir", 0)
-    tdir = int(raw_tdir) if _finite(raw_tdir) else 0
+    tdir = int(float(raw_tdir)) if _finite(raw_tdir) else 0
     return compute_mtf_alignment_multiplier(
         direction,
         close,
         htf_trend_dir=tdir,
-        htf_sr_high=float(_get("htf_sr_high", np.nan)),
-        htf_sr_low=float(_get("htf_sr_low", np.nan)),
-        htf_atr=float(_get("htf_atr", np.nan)),
-        htf_rsi=float(_get("htf_rsi", 50.0)),
+        htf_sr_high=_mtf_float(_get("htf_sr_high", np.nan), np.nan),
+        htf_sr_low=_mtf_float(_get("htf_sr_low", np.nan), np.nan),
+        htf_atr=_mtf_float(_get("htf_atr", np.nan), np.nan),
+        htf_rsi=_mtf_float(_get("htf_rsi", 50.0), 50.0),
         htf_bear_div=bool(_get("htf_bear_div", False)),
         htf_bull_div=bool(_get("htf_bull_div", False)),
     )

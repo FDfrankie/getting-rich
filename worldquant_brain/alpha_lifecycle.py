@@ -55,8 +55,10 @@ _ALLOWED: dict[AlphaState, set[AlphaState]] = {
 }
 
 
-def normalize_legacy_state(value: str | None, *, has_official_simulation: bool = False) -> AlphaState:
-    raw = (value or "").strip().upper()
+def normalize_legacy_state(value: Any, *, has_official_simulation: bool = False) -> AlphaState:
+    if isinstance(value, AlphaState):
+        return value
+    raw = ("" if value is None else str(value)).strip().upper()
     if raw == "VERIFIED":
         return AlphaState.BRAIN_COMPLETE if has_official_simulation else AlphaState.LOCAL_VERIFIED
     if raw in {"COMPLETE", "COMPLETED"}:
@@ -77,9 +79,12 @@ def require_transition(current: AlphaState, target: AlphaState) -> None:
 
 
 def is_discovered(alpha: Mapping[str, Any]) -> bool:
+    if not isinstance(alpha, Mapping):
+        return False
+    sim_id = str(alpha.get("brain_simulation_id") or alpha.get("simulation_id") or "").strip()
     state = normalize_legacy_state(
-        str(alpha.get("status") or ""),
-        has_official_simulation=bool(alpha.get("brain_simulation_id") or alpha.get("simulation_id")),
+        alpha.get("status"),
+        has_official_simulation=bool(sim_id),
     )
     return state in DISCOVERED_STATES
 
@@ -91,7 +96,7 @@ class SubmissionEligibility:
 
 
 def _finite_float(value: Any) -> float | None:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     try:
         num = float(value)
@@ -100,10 +105,28 @@ def _finite_float(value: Any) -> float | None:
     return num if math.isfinite(num) else None
 
 
+def _is_check_passed(value: Any) -> bool:
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().upper() in {"PASS", "PASSED"}
+    return False
+
+
+def _has_nonempty_text(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    return bool(value)
+
+
 def submission_eligibility(alpha: Mapping[str, Any]) -> SubmissionEligibility:
     """Evaluate formal submission readiness without using a daily quota."""
+    if not isinstance(alpha, Mapping):
+        return SubmissionEligibility(False, ("INVALID_ALPHA_PAYLOAD",))
     reasons: list[str] = []
-    state = normalize_legacy_state(str(alpha.get("status") or ""), has_official_simulation=True)
+    state = normalize_legacy_state(alpha.get("status"), has_official_simulation=True)
     if state != AlphaState.SUBMISSION_CANDIDATE:
         reasons.append("STATUS_NOT_SUBMISSION_CANDIDATE")
     for key, threshold in (("sharpe", 1.25), ("fitness", 1.0)):
@@ -123,7 +146,7 @@ def submission_eligibility(alpha: Mapping[str, Any]) -> SubmissionEligibility:
     drawdown = _finite_float(alpha.get("drawdown"))
     if drawdown is None or abs(drawdown) >= 0.10:
         reasons.append("DRAWDOWN_GATE_FAILED")
-    if alpha.get("is_check_status") != "PASS":
+    if not _is_check_passed(alpha.get("is_check_status")):
         reasons.append("IS_CHECK_NOT_PASSED")
     corr = _finite_float(alpha.get("self_correlation"))
     if corr is None or abs(corr) >= 0.70:
@@ -137,11 +160,11 @@ def submission_eligibility(alpha: Mapping[str, Any]) -> SubmissionEligibility:
         prod_corr = _finite_float(raw_prod)
         if prod_corr is None or abs(prod_corr) >= 0.70:
             reasons.append("PROD_CORRELATION_GATE_FAILED")
-    if not alpha.get("brain_simulation_id"):
+    if not str(alpha.get("brain_simulation_id") or "").strip():
         reasons.append("SIMULATION_ID_MISSING")
-    if alpha.get("submitted_at") or state == AlphaState.SUBMITTED:
+    if _has_nonempty_text(alpha.get("submitted_at")) or state == AlphaState.SUBMITTED:
         reasons.append("ALREADY_SUBMITTED")
-    if alpha.get("rejection_code"):
+    if _has_nonempty_text(alpha.get("rejection_code")):
         reasons.append("REJECTED")
     return SubmissionEligibility(not reasons, tuple(reasons))
 

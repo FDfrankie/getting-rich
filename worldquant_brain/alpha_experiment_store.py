@@ -1,6 +1,7 @@
 """Durable Alpha experiment and experience-memory store."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -10,6 +11,45 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 from worldquant_brain.sqlite_resilience import ensure_schema_from_ddl
+
+
+def _finite_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _safe_int(value: Any, default: int) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    return int(num) if math.isfinite(num) else default
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Mapping):
+        return {str(k): _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_sanitize_json_value(v) for v in value]
+    return str(value)
+
+
+def _clean_opt_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    s = str(value).strip()
+    return s or None
 
 
 def utc_now() -> str:
@@ -43,7 +83,7 @@ class AlphaExperimentStore:
         return conn
 
     def initialize(self) -> None:
-        with self.connect() as conn:
+        with contextlib.closing(self.connect()) as conn, conn:
             conn.executescript("""
             CREATE TABLE IF NOT EXISTS alpha_experiments (
                 experiment_id TEXT PRIMARY KEY,
@@ -104,7 +144,17 @@ class AlphaExperimentStore:
         normalized = normalize_expression(expression)
         ehash = expression_hash(expression)
         now = utc_now()
-        with self.connect() as conn:
+        clean_source = str(source or "AUTO_MINING").strip() or "AUTO_MINING"
+        clean_priority = _safe_int(priority, 20)
+        clean_features = _sanitize_json_value(operator_features) if isinstance(operator_features, Mapping) else {}
+        if isinstance(data_fields, str):
+            clean_fields = [data_fields.strip()] if data_fields.strip() else []
+        elif isinstance(data_fields, (list, tuple, set)):
+            clean_fields = _sanitize_json_value(list(data_fields))
+        else:
+            clean_fields = []
+        clean_settings = _sanitize_json_value(dict(settings)) if isinstance(settings, Mapping) else {}
+        with contextlib.closing(self.connect()) as conn, conn:
             conn.execute("""
                 INSERT OR IGNORE INTO alpha_experiments (
                     experiment_id, expression_hash, normalized_expression, source, priority,
@@ -112,17 +162,29 @@ class AlphaExperimentStore:
                     simulation_status, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?)
             """, (
-                experiment_id, ehash, normalized, source, int(priority),
-                json.dumps(operator_features or {}, sort_keys=True),
-                json.dumps(data_fields or []), json.dumps(dict(settings or {}), sort_keys=True), now,
+                experiment_id, ehash, normalized, clean_source, clean_priority,
+                json.dumps(clean_features, sort_keys=True, allow_nan=False),
+                json.dumps(clean_fields, allow_nan=False),
+                json.dumps(clean_settings, sort_keys=True, allow_nan=False), now,
             ))
         return {"experiment_id": experiment_id, "expression_hash": ehash, "created_at": now}
 
     def complete_experiment(self, experiment_id: str, result: Mapping[str, Any]) -> None:
-        status = str(result.get("status") or "COMPLETED")
+        payload = result if isinstance(result, Mapping) else {}
+        status = str(payload.get("status") or "COMPLETED").strip().upper() or "COMPLETED"
         success = status in {"COMPLETED", "BRAIN_COMPLETE", "IS_CHECK_PASSED", "SUBMITTED"}
         now = utc_now()
-        with self.connect() as conn:
+        sim_id = _clean_opt_text(payload.get("brain_simulation_id")) or _clean_opt_text(payload.get("simulation_id"))
+        alpha_id = _clean_opt_text(payload.get("brain_alpha_id")) or _clean_opt_text(payload.get("alpha_id"))
+        sharpe = _finite_float(payload.get("sharpe"))
+        fitness = _finite_float(payload.get("fitness"))
+        turnover = _finite_float(payload.get("turnover"))
+        margin = _finite_float(payload.get("margin"))
+        drawdown = _finite_float(payload.get("drawdown"))
+        self_corr = _finite_float(payload.get("self_correlation"))
+        prod_corr = _finite_float(payload.get("production_correlation"))
+        latency = _finite_float(payload.get("simulation_latency_seconds"))
+        with contextlib.closing(self.connect()) as conn, conn:
             row = conn.execute(
                 "SELECT expression_hash, operator_features_json FROM alpha_experiments WHERE experiment_id=?",
                 (experiment_id,),
@@ -137,13 +199,10 @@ class AlphaExperimentStore:
                     failure_code=?, safe_error=?, simulation_latency_seconds=?, completed_at=?
                 WHERE experiment_id=?
             """, (
-                status, result.get("brain_simulation_id") or result.get("simulation_id"),
-                result.get("brain_alpha_id") or result.get("alpha_id"), result.get("sharpe"),
-                result.get("fitness"), result.get("turnover"), result.get("margin"),
-                result.get("drawdown"), result.get("self_correlation"),
-                result.get("production_correlation"), result.get("is_check_status"),
-                result.get("failure_code"), result.get("safe_error"),
-                result.get("simulation_latency_seconds"), now, experiment_id,
+                status, sim_id, alpha_id, sharpe, fitness, turnover, margin, drawdown,
+                self_corr, prod_corr, _clean_opt_text(payload.get("is_check_status")),
+                _clean_opt_text(payload.get("failure_code")), _clean_opt_text(payload.get("safe_error")),
+                latency, now, experiment_id,
             ))
             old = conn.execute(
                 "SELECT * FROM alpha_experience_memory WHERE pattern_hash=?", (row["expression_hash"],)
@@ -151,18 +210,16 @@ class AlphaExperimentStore:
             n_success = (old["success_count"] if old else 0) + int(success)
             n_failure = (old["failure_count"] if old else 0) + int(not success)
             n_obs = n_success + n_failure
+
             def updated_mean(old_mean: float | None, value: Any, count: int) -> float | None:
-                if value is None:
-                    return old_mean
-                try:
-                    fv = float(value)
-                except (TypeError, ValueError):
-                    return old_mean
-                if not math.isfinite(fv):
-                    return old_mean
-                if count <= 1 or old_mean is None or not math.isfinite(float(old_mean)):
+                fv = _finite_float(value)
+                old_fv = _finite_float(old_mean)
+                if fv is None:
+                    return old_fv
+                if count <= 1 or old_fv is None:
                     return fv
-                return float(old_mean) + (fv - float(old_mean)) / count
+                return old_fv + (fv - old_fv) / count
+
             conn.execute("""
                 INSERT INTO alpha_experience_memory (
                     pattern_hash, pattern_type, feature_json, success_count, failure_count,
@@ -179,15 +236,15 @@ class AlphaExperimentStore:
                     last_seen_at=excluded.last_seen_at
             """, (
                 row["expression_hash"], row["operator_features_json"], n_success, n_failure,
-                updated_mean(old["mean_sharpe"] if old else None, result.get("sharpe"), n_obs),
-                updated_mean(old["mean_fitness"] if old else None, result.get("fitness"), n_obs),
-                updated_mean(old["mean_margin"] if old else None, result.get("margin"), n_obs),
-                result.get("failure_code"), old["first_seen_at"] if old else now, now,
+                updated_mean(old["mean_sharpe"] if old else None, sharpe, n_obs),
+                updated_mean(old["mean_fitness"] if old else None, fitness, n_obs),
+                updated_mean(old["mean_margin"] if old else None, margin, n_obs),
+                _clean_opt_text(payload.get("failure_code")), old["first_seen_at"] if old else now, now,
             ))
 
     def export_training_rows(self) -> list[dict[str, Any]]:
         """Rows for a separate BRAIN Alpha meta-model, ordered chronologically."""
-        with self.connect() as conn:
+        with contextlib.closing(self.connect()) as conn:
             rows = conn.execute("""
                 SELECT * FROM alpha_experiments
                 WHERE completed_at IS NOT NULL

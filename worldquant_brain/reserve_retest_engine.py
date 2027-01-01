@@ -8,6 +8,7 @@ import logging
 
 import hashlib
 import json
+import math
 import re
 from datetime import datetime, timezone
 
@@ -29,6 +30,26 @@ DEFAULT_RETEST_MASTER_VAULT = (
     / "BRAIN_官方知識庫與研究紀錄"
     / "consultant_retest_master_vault.json"
 )
+
+
+def _safe_fin_float(raw_val: Any, default: float = 0.0) -> float:
+    if raw_val is None or isinstance(raw_val, bool):
+        return float(default)
+    try:
+        fv = float(raw_val)
+        return fv if math.isfinite(fv) else float(default)
+    except (TypeError, ValueError, OverflowError):
+        return float(default)
+
+
+def _safe_fin_int(raw_val: Any, default: int = 0) -> int:
+    if raw_val is None or isinstance(raw_val, bool):
+        return int(default)
+    try:
+        fv = float(raw_val)
+        return int(fv) if math.isfinite(fv) else int(default)
+    except (TypeError, ValueError, OverflowError):
+        return int(default)
 
 
 def _canonical_skeleton(expr: str) -> str:
@@ -309,13 +330,13 @@ class ReserveRetestEngine:
         mj = Path(master_vault_json) if master_vault_json is not None else DEFAULT_RETEST_MASTER_VAULT
         if mj.exists():
             try:
-                raw_json = json.loads(mj.read_text(encoding="utf-8"))
+                raw_json = json.loads(mj.read_text(encoding="utf-8-sig"))
                 items = raw_json if isinstance(raw_json, list) else (raw_json.get("alphas") or raw_json.get("records") or [])
                 for it in items:
                     if not isinstance(it, Mapping):
                         continue
-                    sh = float(it.get("sharpe") or 0.0)
-                    fit = float(it.get("fitness") or 0.0)
+                    sh = _safe_fin_float(it.get("sharpe"), 0.0)
+                    fit = _safe_fin_float(it.get("fitness"), 0.0)
                     expr = str(it.get("expression") or "").strip()
                     if expr and (sh >= min_sharpe or fit >= min_fitness):
                         sett = dict(it.get("settings") or {}) if isinstance(it.get("settings"), Mapping) else {}
@@ -325,7 +346,7 @@ class ReserveRetestEngine:
                                 "expression": expr,
                                 "sharpe": sh,
                                 "fitness": fit,
-                                "turnover": float(it.get("turnover") or 0.0),
+                                "turnover": _safe_fin_float(it.get("turnover"), 0.0),
                                 "region": _infer_region_from_expression(expr, str(it.get("region") or sett.get("region") or "")),
                                 "settings": sett,
                             }
@@ -387,7 +408,7 @@ class ReserveRetestEngine:
             clean_expr = expr if bool(r.get("preserve_expression")) else _strip_ts_backfill_balanced(expr)
             if not _is_reserve_expr_region_valid(orig_reg, clean_expr):
                 continue
-            if float(r.get("turnover") or 0.0) > 0.22 and not contains_turnover_wrapper(clean_expr):
+            if _safe_fin_float(r.get("turnover"), 0.0) > 0.22 and not contains_turnover_wrapper(clean_expr):
                 clean_expr = _wrap_reserve_last_stmt(clean_expr, "ts_target_tvr_decay({tail}, lambda_min=0, lambda_max=1, target_tvr=0.18)")
             sett = sanitize_regional_sim_settings(
                 {**dict(r.get("settings") or {}), "region": orig_reg, "simulationMode": "FULL"},
@@ -395,7 +416,7 @@ class ReserveRetestEngine:
                 quick_mode=False,
             )
             sett["simulationMode"] = "FULL"
-            _r_dly = int(sett.get("delay") if sett.get("delay") is not None else 1)
+            _r_dly = _safe_fin_int(sett.get("delay"), 1)
             _is_cooled = (orig_reg, _r_dly) in cooled_rd
             _has_ortho = has_outer_orthogonalization_ast(clean_expr)
             _rp_c = get_region_profile(orig_reg)
@@ -409,9 +430,10 @@ class ReserveRetestEngine:
                     continue
                 _cooled_full_kept += 1
             if orig_reg == "USA":
-                sett["truncation"] = min(float(sett.get("truncation") or 0.08), 0.04)
+                _tr_val = _safe_fin_float(sett.get("truncation"), 0.08)
+                sett["truncation"] = min(_tr_val if _tr_val > 0.0 else 0.04, 0.04)
                 if _r_dly != 0:
-                    sett["decay"] = max(int(sett.get("decay") or 0), 6)
+                    sett["decay"] = max(_safe_fin_int(sett.get("decay"), 0), 6)
                 if (
                     not _has_ortho
                     and "CROWDING" not in _unsup_c
@@ -423,7 +445,7 @@ class ReserveRetestEngine:
             _p471_full_bonus = 8.0 if orig_reg == "USA" else 15.0
             if _is_cooled:
                 _p471_full_bonus -= 12.0
-            prio = round(float(r.get("fitness") or 0.0) * 1.5 + float(r.get("sharpe") or 0.0) + _p471_full_bonus, 4)
+            prio = round(_safe_fin_float(r.get("fitness"), 0.0) * 1.5 + _safe_fin_float(r.get("sharpe"), 0.0) + _p471_full_bonus, 4)
             _sett_canon = json.dumps(sett, sort_keys=True)
             jid = _job_id("RESERVE_FULL_RETEST", orig_reg, clean_expr, f"FULL|{_sett_canon}")
             jobs.append((jid, "RESERVE_FULL_RETEST", str(r.get("alpha_id") or ""), orig_reg, "FULL", clean_expr, _sett_canon, prio))

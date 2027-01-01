@@ -32,11 +32,14 @@ def compute_deflated_sharpe_ratio(
     Converts annualized BRAIN Sharpe to per-observation Sharpe (`sharpe / sqrt(annualization)`) before
     computing the non-normal Sharpe variance across `n_obs` bars and `n_trials` independent trials.
     """
-    sr_ann = float(sharpe)
-    sr = sr_ann / math.sqrt(max(1.0, float(annualization)))
-    trials = max(1, int(n_trials))
-    obs = max(30, int(n_obs))
-    sr_var = max(1e-9, 1.0 - float(skew) * sr + ((float(kurt) - 1.0) / 4.0) * (sr ** 2))
+    sr_ann = safe_float(sharpe, 0.0)
+    ann_val = max(1.0, safe_float(annualization, 252.0))
+    sr = sr_ann / math.sqrt(ann_val)
+    trials = max(1, safe_int(n_trials, 1))
+    obs = max(30, safe_int(n_obs, 1260))
+    skew_val = safe_float(skew, 0.0)
+    kurt_val = safe_float(kurt, 3.0)
+    sr_var = max(1e-9, 1.0 - skew_val * sr + ((kurt_val - 1.0) / 4.0) * (sr ** 2))
     sr_std = math.sqrt(sr_var / max(1, obs - 1))
     if trials <= 1:
         expected_max_sr = 0.0
@@ -48,7 +51,7 @@ def compute_deflated_sharpe_ratio(
     dsr_prob = _NORM_DIST.cdf(z_score)
     return {
         "dsr_prob": round(float(dsr_prob), 6),
-        "expected_max_sr": round(float(expected_max_sr * math.sqrt(max(1.0, float(annualization)))), 6),
+        "expected_max_sr": round(float(expected_max_sr * math.sqrt(ann_val)), 6),
         "sr_std": round(float(sr_std), 6),
         "z_score": round(float(z_score), 6),
     }
@@ -82,9 +85,9 @@ def resolve_effective_daily_submission_cap(
     default_cap = 4 if is_cons else 2
     if base_cap is None:
         env_max = os.getenv("BRAIN_MAX_DAILY_SUBMISSIONS", "").strip()
-        cap = int(env_max) if env_max else default_cap
+        cap = safe_int(env_max, default_cap) if env_max else default_cap
     else:
-        cap = int(base_cap)
+        cap = safe_int(base_cap, default_cap)
     cap = max(0, cap)
     rollout_raw = os.getenv("BRAIN_ROLLOUT_DAILY_CAP", "").strip()
     if rollout_raw:
@@ -98,8 +101,8 @@ def resolve_effective_daily_submission_cap(
 
 
 def resolve_effective_power_pool_daily_quota(override: int | None = None) -> int:
-    if override is not None:
-        return max(0, int(override))
+    if override is not None and not isinstance(override, bool):
+        return max(0, safe_int(override, 2))
     raw = os.getenv("BRAIN_POWER_POOL_DAILY_QUOTA", "").strip()
     if raw:
         try:
@@ -110,8 +113,8 @@ def resolve_effective_power_pool_daily_quota(override: int | None = None) -> int
 
 
 def resolve_effective_superalpha_daily_quota(override: int | None = None) -> int:
-    if override is not None:
-        return max(0, int(override))
+    if override is not None and not isinstance(override, bool):
+        return max(0, safe_int(override, 1))
     raw = os.getenv("BRAIN_SUPERALPHA_DAILY_QUOTA", "").strip()
     if raw:
         try:
@@ -443,7 +446,13 @@ def evaluate_atom_submission(record: Mapping[str, Any]) -> dict[str, Any]:
     raw_ds = record.get("datasets_used") or record.get("datasets") or (
         [record["dataset_id"]] if record.get("dataset_id") else []
     )
-    datasets = {str(d).strip().lower() for d in raw_ds if str(d).strip()}
+    if isinstance(raw_ds, str):
+        raw_ds_iter = [raw_ds]
+    elif isinstance(raw_ds, (list, tuple, set, frozenset)):
+        raw_ds_iter = list(raw_ds)
+    else:
+        raw_ds_iter = []
+    datasets = {str(d).strip().lower() for d in raw_ds_iter if str(d).strip()}
     if len(datasets) > 1:
         reasons.append("ATOM_MULTIPLE_DATASETS")
     if not datasets:
@@ -688,11 +697,7 @@ def evaluate_pre_submission(
             reasons.append("GLB_SUBREGION_SHARPE_MISSING")
         else:
             for sub_reg in ("AMER", "APAC", "EMEA"):
-                raw_sub = sub_map.get(sub_reg)
-                try:
-                    sub_val = float(raw_sub) if raw_sub is not None else None
-                except (TypeError, ValueError):
-                    sub_val = None
+                sub_val = _number(sub_map, sub_reg)
                 if sub_val is None or sub_val < p.minimum_glb_subregion_sharpe:
                     reasons.append("GLB_SUBREGION_SHARPE_NOT_PASSED")
                     break
@@ -771,6 +776,7 @@ def guarded_submit(
     gate = evaluate_pre_submission(record, policy=policy, automatic=automatic)
     if not gate.eligible:
         return {"success": False, "status": "BLOCKED", "error": "PRE_SUBMISSION_GATE_FAILED", "gate": gate.to_dict()}
-    response = dict(submit_fn(gate.alpha_id))
+    raw_resp = submit_fn(gate.alpha_id)
+    response = dict(raw_resp) if isinstance(raw_resp, Mapping) else {"raw": raw_resp}
     accepted = bool(response.get("success")) or str(response.get("status") or "").upper() in {"SUBMITTED", "SUCCESS"}
     return {"success": accepted, "status": "SUBMITTED" if accepted else "SUBMISSION_FAILED", "brain_alpha_id": gate.alpha_id, "simulation_id": gate.simulation_id, "gate": gate.to_dict(), "raw_response": response}

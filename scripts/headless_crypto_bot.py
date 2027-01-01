@@ -52,12 +52,25 @@ from typing import Any
 
 
 class _FlushingRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    def doRollover(self) -> None:
+        _log_guard = "P662_CRYPTO_BOT_ROLLOVER_GUARD"
+        _ = _log_guard
+        try:
+            super().doRollover()
+        except (PermissionError, OSError):
+            pass
+
     def emit(self, record: logging.LogRecord) -> None:
         super().emit(record)
-        self.flush()
+        if getattr(self, "stream", None) is not None and not getattr(self.stream, "closed", False):
+            try:
+                self.flush()
+            except OSError:
+                pass
 
 
 def configure_crypto_bot_logger(log_path: str | Path | None = None) -> logging.Logger:
+    import tempfile
     log = logging.getLogger("HeadlessCryptoBot")
     log.setLevel(logging.INFO)
     log.propagate = False
@@ -67,14 +80,33 @@ def configure_crypto_bot_logger(log_path: str | Path | None = None) -> logging.L
         if log_path is None:
             return log
     target = Path(log_path) if log_path else (_resolve_runtime_log_dir() / "headless_crypto_bot.log")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if not any(isinstance(h, logging.handlers.RotatingFileHandler) and Path(getattr(h, "baseFilename", "")) == target for h in log.handlers):
-        handler = _FlushingRotatingFileHandler(
-            str(target),
-            maxBytes=5 * 1024 * 1024,
-            backupCount=3,
-            encoding="utf-8",
-        )
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        target = Path(tempfile.gettempdir()) / "antigravity_quant_runtime" / "headless_crypto_bot.log"
+        target.parent.mkdir(parents=True, exist_ok=True)
+    norm_target = os.path.normcase(os.path.abspath(str(target)))
+    if not any(
+        isinstance(h, logging.handlers.RotatingFileHandler)
+        and os.path.normcase(os.path.abspath(getattr(h, "baseFilename", ""))) == norm_target
+        for h in log.handlers
+    ):
+        try:
+            handler = _FlushingRotatingFileHandler(
+                str(target),
+                maxBytes=5 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
+            )
+        except OSError:
+            fallback = Path(tempfile.gettempdir()) / "antigravity_quant_runtime" / "headless_crypto_bot.log"
+            fallback.parent.mkdir(parents=True, exist_ok=True)
+            handler = _FlushingRotatingFileHandler(
+                str(fallback),
+                maxBytes=5 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
+            )
         handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
         log.addHandler(handler)
     return log
@@ -203,26 +235,50 @@ def evaluate_microstructure_entry_guard(
     min_cooldown_sec: float = 180.0,
 ) -> tuple[bool, str]:
     """P60 (V107-V108 A69/A77/A84): Block fee-bleeding churn and adverse funding-carry entries."""
-    if not (math.isfinite(float(seconds_since_last_close)) and math.isfinite(float(min_cooldown_sec))):
+    _entry_guard = "P662_MICROSTRUCTURE_ENTRY_FAIL_CLOSED"
+    _ = _entry_guard
+
+    def _to_finite(val: Any) -> float | None:
+        if isinstance(val, bool) or val is None:
+            return None
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return None
+        return f if math.isfinite(f) else None
+
+    sec_since = _to_finite(seconds_since_last_close)
+    min_cd = _to_finite(min_cooldown_sec)
+    if sec_since is None or min_cd is None or min_cd < 0.0:
         return False, "NON_FINITE_COOLDOWN"
-    if float(seconds_since_last_close) < float(min_cooldown_sec):
-        return False, f"COOLDOWN_ACTIVE:{float(seconds_since_last_close):.0f}s<{float(min_cooldown_sec):.0f}s"
-    if not (math.isfinite(float(expected_edge_bps)) and math.isfinite(float(round_trip_fee_bps)) and math.isfinite(float(min_edge_to_fee_ratio))):
+    if sec_since < min_cd:
+        return False, f"COOLDOWN_ACTIVE:{sec_since:.0f}s<{min_cd:.0f}s"
+
+    edge_v = _to_finite(expected_edge_bps)
+    fee_v = _to_finite(round_trip_fee_bps)
+    ratio_v = _to_finite(min_edge_to_fee_ratio)
+    if edge_v is None or fee_v is None or ratio_v is None or fee_v < 0.0 or ratio_v < 0.0:
         return False, "NON_FINITE_EDGE_OR_FEE"
-    min_req_bps = max(0.0, float(round_trip_fee_bps) * float(min_edge_to_fee_ratio))
-    if float(expected_edge_bps) < min_req_bps:
-        return False, f"EDGE_BELOW_FEE_FLOOR:{float(expected_edge_bps):.1f}bps<{min_req_bps:.1f}bps"
-    if not (math.isfinite(float(funding_rate_8h)) and math.isfinite(float(max_adverse_funding_8h))):
+    min_req_bps = max(0.0, fee_v * ratio_v)
+    if edge_v < min_req_bps:
+        return False, f"EDGE_BELOW_FEE_FLOOR:{edge_v:.1f}bps<{min_req_bps:.1f}bps"
+
+    fund_v = _to_finite(funding_rate_8h)
+    max_adv = _to_finite(max_adverse_funding_8h)
+    if fund_v is None or max_adv is None or max_adv < 0.0:
         return False, "NON_FINITE_FUNDING_RATE"
+
     side_u = str(proposed_side or "").strip().upper()
     if side_u == "BUY":
         side_u = "LONG"
     elif side_u == "SELL":
         side_u = "SHORT"
-    if side_u == "LONG" and float(funding_rate_8h) > float(max_adverse_funding_8h):
-        return False, f"ADVERSE_LONG_FUNDING:{float(funding_rate_8h):.5f}"
-    if side_u == "SHORT" and float(funding_rate_8h) < -float(max_adverse_funding_8h):
-        return False, f"ADVERSE_SHORT_FUNDING:{float(funding_rate_8h):.5f}"
+    if side_u not in ("LONG", "SHORT"):
+        return False, f"INVALID_SIDE:{side_u or 'EMPTY'}"
+    if side_u == "LONG" and fund_v > max_adv:
+        return False, f"ADVERSE_LONG_FUNDING:{fund_v:.5f}"
+    if side_u == "SHORT" and fund_v < -max_adv:
+        return False, f"ADVERSE_SHORT_FUNDING:{fund_v:.5f}"
     return True, "OK"
 
 

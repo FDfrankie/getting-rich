@@ -31,16 +31,18 @@ class InstrumentSpec:
         return self.min_quantity
 
     def round_price(self, price: float) -> float:
-        p = _finite_float(price, 0.0)
-        if self.tick_size <= 0.0:
+        p = max(0.0, _finite_float(price, 0.0))
+        tick = _finite_float(self.tick_size, 0.0)
+        if tick <= 0.0:
             return p
-        return round(round(p / self.tick_size) * self.tick_size, 10)
+        return round(round(p / tick) * tick, 10)
 
     def round_qty(self, qty: float) -> float:
         q = max(0.0, _finite_float(qty, 0.0))
-        if self.step_size <= 0.0:
+        step = _finite_float(self.step_size, 0.0)
+        if step <= 0.0:
             return q
-        return round(math.floor((q + 1e-12) / self.step_size) * self.step_size, 10)
+        return round(math.floor((q + 1e-12) / step) * step, 10)
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,10 @@ class OrderIntent:
     tag: str = ""
 
     def __post_init__(self) -> None:
+        sym = str(self.symbol or "").strip()
+        if not sym:
+            raise ValueError(f"OrderIntent symbol must be non-empty, got {self.symbol!r}")
+        object.__setattr__(self, "symbol", sym)
         s = str(self.side or "").strip().upper()
         if s not in ("BUY", "SELL"):
             raise ValueError(f"Invalid order side: {self.side!r}")
@@ -85,6 +91,7 @@ class OrderState:
         self.target_qty = max(0.0, _finite_float(self.target_qty, 0.0))
         self.filled_qty = max(0.0, _finite_float(self.filled_qty, 0.0))
         self.status = str(self.status or "NEW").strip().upper()
+        self.created_at = max(0.0, _finite_float(self.created_at, 0.0))
         if self.remaining_qty is None:
             if self.status in ("FILLED", "CANCELLED", "EXPIRED"):
                 self.remaining_qty = 0.0
@@ -106,15 +113,25 @@ class RebalanceDecision:
     def __post_init__(self) -> None:
         act = str(self.action or "HOLD").strip().upper()
         object.__setattr__(self, "action", act)
+        sd = str(self.side or "").strip().upper()
+        object.__setattr__(self, "side", sd)
         for fld in ("qty", "target_notional", "current_notional"):
             v = getattr(self, fld)
-            if not math.isfinite(float(v)):
+            if isinstance(v, bool):
+                raise ValueError(f"RebalanceDecision.{fld} must be finite numeric, got {v!r}")
+            try:
+                fv = float(v)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"RebalanceDecision.{fld} must be finite numeric, got {v!r}") from exc
+            if not math.isfinite(fv):
                 raise ValueError(f"RebalanceDecision.{fld} must be finite, got {v!r}")
+            if fld == "qty" and fv < 0.0:
+                raise ValueError(f"RebalanceDecision.qty must be >= 0, got {v!r}")
+            object.__setattr__(self, fld, fv)
         if act == "SOFT_UNWIND":
             cur = float(self.current_notional)
             if abs(cur) > 1e-12:
                 expected_side = "SELL" if cur > 0.0 else "BUY"
-                sd = str(self.side or "").strip().upper()
                 if sd and sd != expected_side:
                     raise ValueError(f"SOFT_UNWIND side mismatch: current={cur}, side={sd}")
 
@@ -129,7 +146,8 @@ class CancelResult:
 
 class BoundedEventLog(Generic[T]):
     def __init__(self, maxlen: int = 1000) -> None:
-        self._buf: Deque[T] = deque(maxlen=max(1, int(maxlen)))
+        lim = int(_finite_float(maxlen, 1000.0))
+        self._buf: Deque[T] = deque(maxlen=max(1, lim))
 
     def append(self, item: T) -> None:
         self._buf.append(item)

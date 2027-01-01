@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 import random
 import sqlite3
@@ -20,7 +21,33 @@ from worldquant_brain.superalpha_optimizer import get_superalpha_family_weights
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_EVAL_OUT = _REPO_ROOT / "data_persistence" / "marginal_usd_allocator_eval_p585.json"
 _DEFAULT_BLENDED_OUT = _REPO_ROOT / "data_persistence" / "marginal_usd_allocator_eval_p586.json"
-_BLENDED_CACHE: dict[str, tuple[float, dict[str, float]]] = {}
+_logger = logging.getLogger(__name__)
+_P654_MUA_HARDENING = True
+_BLENDED_CACHE: dict[str, tuple[tuple[int, int], dict[str, float]]] = {}
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int = 0, *, min_val: int | None = None) -> int:
+    if val is None or isinstance(val, bool):
+        out = default
+    else:
+        try:
+            f = float(val)
+            out = int(f) if math.isfinite(f) else default
+        except (TypeError, ValueError):
+            out = default
+    if min_val is not None:
+        out = max(min_val, out)
+    return out
 
 
 def load_cached_blended_marginal_multipliers(root: str | Path | None = None) -> dict[str, float]:
@@ -29,18 +56,24 @@ def load_cached_blended_marginal_multipliers(root: str | Path | None = None) -> 
     if not fp.is_file():
         return {}
     try:
-        mt = fp.stat().st_mtime
-        key = str(fp)
+        st = fp.stat()
+        mt_key = (st.st_mtime_ns, st.st_size)
+        key = str(fp.resolve())
         hit = _BLENDED_CACHE.get(key)
-        if hit is not None and hit[0] == mt:
+        if hit is not None and hit[0] == mt_key:
             return dict(hit[1])
-        raw = json.loads(fp.read_text(encoding="utf-8"))
+        raw = json.loads(fp.read_text(encoding="utf-8-sig"))
         mults = raw.get("blended_multipliers") if isinstance(raw, Mapping) else None
         if isinstance(mults, Mapping):
-            parsed = {str(k).upper(): float(v) for k, v in mults.items() if v is not None}
-            _BLENDED_CACHE[key] = (mt, parsed)
+            parsed: dict[str, float] = {}
+            for k, v in mults.items():
+                fv = _safe_float(v, float("nan"))
+                if math.isfinite(fv):
+                    parsed[str(k).upper()] = fv
+            _BLENDED_CACHE[key] = (mt_key, parsed)
             return dict(parsed)
-    except Exception:
+    except Exception as _load_exc:
+        _logger.debug("load_cached_blended_marginal_multipliers skipped for %s: %s", fp, _load_exc)
         return {}
     return {}
 
@@ -68,38 +101,41 @@ def compute_blended_marginal_prior_multipliers(
         if superalpha_family_weights is not None
         else get_superalpha_family_weights(sim_path=superalpha_sim_path)
     )
+    safe_lo = max(0.05, _safe_float(lo_clamp, 0.80))
+    safe_hi = max(safe_lo, _safe_float(hi_clamp, 1.30))
     sa_lookup: dict[str, float] = {}
     for k, v in eff_sa_raw.items():
-        if v is None:
-            continue
-        sa_lookup[str(k).strip().upper()] = float(v)
-    sb = max(0.0, min(0.65, float(superalpha_blend)))
-    raw_scores = [max(0.0, float(a.get("expected_marginal_usd_score") or 0.0)) for a in arms]
+        fv = _safe_float(v, float("nan"))
+        if math.isfinite(fv):
+            sa_lookup[str(k).strip().upper()] = fv
+    sb = max(0.0, min(0.65, _safe_float(superalpha_blend, 0.35)))
+    raw_scores = [max(0.0, _safe_float(a.get("expected_marginal_usd_score"), 0.0)) for a in arms]
     med_s = sorted(raw_scores)[len(raw_scores) // 2] if raw_scores else 0.01
     denom = max(1e-6, med_s)
-    alpha = max(0.0, min(0.5, float(blend_alpha)))
-    exp_set = {(r.upper(), int(d), c.lower()) for r, d, c in expert_gaps}
+    alpha = max(0.0, min(0.5, _safe_float(blend_alpha, 0.25)))
+    exp_set = {(str(r).upper(), _safe_int(d, 0), str(c).lower()) for r, d, c in expert_gaps}
     blended_map: dict[str, float] = {}
     for arm in arms:
         reg = str(arm.get("region") or "").upper()
         if reg in _LOCKED_GOLD_REGIONS:
             continue
-        dly = int(arm.get("delay") if arm.get("delay") is not None else 1)
+        dly = _safe_int(arm.get("delay"), 1)
         cat = str(arm.get("category") or "other").lower()
-        sc = max(0.0, float(arm.get("expected_marginal_usd_score") or 0.0))
+        sc = max(0.0, _safe_float(arm.get("expected_marginal_usd_score"), 0.0))
         norm_tilt = max(0.25, min(2.25, sc / denom))
         mult = (1.0 - alpha) * 1.0 + alpha * norm_tilt
         arm_k = f"{reg}|D{dly}|{cat}"
         sa_w = sa_lookup.get(arm_k.upper())
         if sa_w is not None:
-            sa_clamped = max(float(lo_clamp), min(float(hi_clamp), float(sa_w)))
+            sa_clamped = max(safe_lo, min(safe_hi, sa_w))
             mult = (1.0 - sb) * mult + sb * sa_clamped
-        mult = max(float(lo_clamp), min(float(hi_clamp), mult))
+        mult = max(safe_lo, min(safe_hi, mult))
         if (reg, dly, cat) in exp_set:
             mult = max(1.15, mult)
         blended_map[arm_k] = round(mult, 4)
     for k_raw, sa_val in eff_sa_raw.items():
-        if sa_val is None:
+        sa_fv = _safe_float(sa_val, float("nan"))
+        if not math.isfinite(sa_fv):
             continue
         parts = str(k_raw).split("|")
         if len(parts) != 3:
@@ -114,7 +150,7 @@ def compute_blended_marginal_prior_multipliers(
         cg = parts[2].strip().lower()
         gk = f"{rg}|D{dg}|{cg}"
         if gk not in blended_map:
-            sa_clamped = max(float(lo_clamp), min(float(hi_clamp), float(sa_val)))
+            sa_clamped = max(safe_lo, min(safe_hi, sa_fv))
             if (rg, dg, cg) in exp_set:
                 sa_clamped = max(1.15, sa_clamped)
             blended_map[gk] = round(sa_clamped, 4)
@@ -125,8 +161,9 @@ def compute_blended_marginal_prior_multipliers(
         else:
             blended_map[gk] = round(max(1.15, blended_map[gk]), 4)
 
-    v_static = float((eval_res.get("counterfactual_replay") or {}).get("static_mean_emv_per_sim") or (eval_res.get("counterfactual_replay") or {}).get("static_mean_emv") or 0.0)
-    v_bandit = float((eval_res.get("counterfactual_replay") or {}).get("bandit_top_quartile_mean_emv_per_sim") or (eval_res.get("counterfactual_replay") or {}).get("bandit_top_q_mean_emv") or 0.0)
+    _cf = eval_res.get("counterfactual_replay") if isinstance(eval_res.get("counterfactual_replay"), Mapping) else {}
+    v_static = _safe_float(_cf.get("static_mean_emv_per_sim") if _cf.get("static_mean_emv_per_sim") is not None else _cf.get("static_mean_emv"), 0.0)
+    v_bandit = _safe_float(_cf.get("bandit_top_quartile_mean_emv_per_sim") if _cf.get("bandit_top_quartile_mean_emv_per_sim") is not None else _cf.get("bandit_top_q_mean_emv"), 0.0)
     blended_emv_est = round((1.0 - alpha) * v_static + alpha * v_bandit, 6)
     eval_res["blend_alpha"] = round(alpha, 4)
     eval_res["superalpha_weights_applied"] = bool(sa_lookup)
@@ -140,7 +177,7 @@ def compute_blended_marginal_prior_multipliers(
     }
     eval_res["updated_at_utc"] = datetime.now(timezone.utc).isoformat()
     out_p = Path(output_path) if output_path else _DEFAULT_BLENDED_OUT
-    atomic_write_json(out_p, eval_res, indent=2, ensure_ascii=False)
+    atomic_write_json(out_p, eval_res, indent=2, ensure_ascii=False, allow_nan=False)
     return eval_res
 
 
@@ -301,49 +338,57 @@ def evaluate_marginal_usd_bandit(
     rows: list[tuple[str, int, str, bool, bool, bool]] = []
     uri = f"file:{v_path.as_posix()}?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+        conn.execute("PRAGMA busy_timeout=5000")
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            if r and r[0]
+        }
         seen_sub_ids: set[str] = set()
         sub_map: dict[tuple[str, int, str], int] = defaultdict(int)
-        for aid, reg, dly, cat in conn.execute("SELECT alpha_id, region, delay, pyramid_category FROM brain_daily_submissions"):
-            seen_sub_ids.add(str(aid or ""))
-            sub_map[(str(reg or "USA").upper(), int(dly if dly is not None else 1), str(cat or "other").lower())] += 1
+        if "brain_daily_submissions" in tables:
+            for aid, reg, dly, cat in conn.execute("SELECT alpha_id, region, delay, pyramid_category FROM brain_daily_submissions"):
+                seen_sub_ids.add(str(aid or ""))
+                sub_map[(str(reg or "USA").upper(), _safe_int(dly, 1), str(cat or "other").lower())] += 1
         try:
-            for aid, expr, sj in conn.execute(
-                "SELECT p.alpha_id, p.expression, q.settings_json "
-                "FROM brain_candidate_pool p "
-                "LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id "
-                "WHERE UPPER(COALESCE(p.status, '')) = 'SUBMITTED'"
-            ):
-                a_s = str(aid or "")
-                if a_s in seen_sub_ids:
-                    continue
-                seen_sub_ids.add(a_s)
-                reg, dly = _parse_region_delay(sj)
-                cat = _infer_arm_category("", str(expr or ""))
-                sub_map[(reg, dly, cat)] += 1
+            if "brain_candidate_pool" in tables and "qualified_alpha_archive" in tables:
+                for aid, expr, sj in conn.execute(
+                    "SELECT p.alpha_id, p.expression, q.settings_json "
+                    "FROM brain_candidate_pool p "
+                    "LEFT JOIN qualified_alpha_archive q ON p.alpha_id = q.alpha_id "
+                    "WHERE UPPER(COALESCE(p.status, '')) = 'SUBMITTED'"
+                ):
+                    a_s = str(aid or "")
+                    if a_s in seen_sub_ids:
+                        continue
+                    seen_sub_ids.add(a_s)
+                    reg, dly = _parse_region_delay(sj)
+                    cat = _infer_arm_category("", str(expr or ""))
+                    sub_map[(reg, dly, cat)] += 1
         except sqlite3.Error as _union_exc:
-            import logging as _mua_lg
-            _mua_lg.getLogger(__name__).debug("submitted union query skipped: %s", _union_exc)
+            _logger.debug("submitted union query skipped: %s", _union_exc)
         for k, cnt in sub_map.items():
             bandit.arms[k]["submitted"] = float(cnt)
 
-        cur = conn.execute(
-            """
-            SELECT settings_json, dataset_id, expression, outcome, reason
-            FROM funnel_reference_db
-            ORDER BY updated_at ASC
-            """
-        )
-        for sj, ds_id, expr, outcome, reason in cur:
-            reg, dly = _parse_region_delay(sj)
-            cat = _infer_arm_category(str(ds_id or ""), str(expr or ""))
-            out_u = str(outcome or "").upper()
-            rsn_u = str(reason or "").upper()
-            acc = out_u in ("PASSED", "SUBMITTED")
-            c_fail = ("CORR" in out_u) or ("PROD_CORRELATION" in rsn_u) or ("SELF_CORRELATION" in rsn_u)
-            sub = out_u == "SUBMITTED"
-            rows.append((reg, dly, cat, acc, c_fail, sub))
+        if "funnel_reference_db" in tables:
+            cur = conn.execute(
+                """
+                SELECT settings_json, dataset_id, expression, outcome, reason
+                FROM funnel_reference_db
+                ORDER BY updated_at ASC
+                """
+            )
+            for sj, ds_id, expr, outcome, reason in cur:
+                reg, dly = _parse_region_delay(sj)
+                cat = _infer_arm_category(str(ds_id or ""), str(expr or ""))
+                out_u = str(outcome or "").upper()
+                rsn_u = str(reason or "").upper()
+                acc = out_u in ("PASSED", "SUBMITTED")
+                c_fail = ("CORR" in out_u) or ("PROD_CORRELATION" in rsn_u) or ("SELF_CORRELATION" in rsn_u)
+                sub = out_u == "SUBMITTED"
+                rows.append((reg, dly, cat, acc, c_fail, sub))
 
-    split = max(1, int(len(rows) * 0.7))
+    split = max(1, int(len(rows) * 0.7)) if rows else 0
     tr_accepts = sum(1 for r in rows[:split] if r[3])
     emp_rate = max(0.002, min(0.10, tr_accepts / float(max(1, split))))
     bandit.prior_alpha = round(emp_rate * 50.0, 4)
@@ -395,7 +440,7 @@ def evaluate_marginal_usd_bandit(
         "all_arms_ucb": final_ranking,
         "elapsed_seconds": round(time.monotonic() - t0, 2),
     }
-    atomic_write_json(out_p, report, indent=2, ensure_ascii=False)
+    atomic_write_json(out_p, report, indent=2, ensure_ascii=False, allow_nan=False)
     return report
 
 

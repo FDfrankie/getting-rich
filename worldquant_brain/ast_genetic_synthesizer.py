@@ -35,6 +35,31 @@ from worldquant_brain.shared_constants import NON_FIELD_TOKENS
 from worldquant_brain.superalpha_optimizer import load_cached_superalpha_sim
 
 _logger = logging.getLogger(__name__)
+_P656_AST_GENETIC_HARDENING = True
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int = 0, *, min_val: int | None = None) -> int:
+    if val is None or isinstance(val, bool):
+        out = default
+    else:
+        try:
+            f = float(val)
+            out = int(f) if math.isfinite(f) else default
+        except (TypeError, ValueError):
+            out = default
+    if min_val is not None:
+        out = max(min_val, out)
+    return out
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_BATCH_OUT = _REPO_ROOT / "ai_tuned_alphas" / "ai_tuned_batch_20261227_usa_d0_genetic_p585.json"
@@ -273,8 +298,8 @@ def _dominates(a: Mapping[str, Any], b: Mapping[str, Any], keys: Sequence[str]) 
     ge_all = True
     gt_one = False
     for k in keys:
-        va = float(a[k])
-        vb = float(b[k])
+        va = _safe_float(a.get(k), 0.0)
+        vb = _safe_float(b.get(k), 0.0)
         if va < vb - 1e-12:
             ge_all = False
             break
@@ -289,23 +314,31 @@ def select_pareto_frontier(
     objective_keys: Sequence[str] = ("pass_prob", "ortho_score", "novelty_score", "low_to_score"),
     limit: int = 60,
 ) -> list[dict[str, Any]]:
-    remaining = list(candidates)
+    safe_limit = _safe_int(limit, 60, min_val=0)
+    if safe_limit <= 0:
+        return []
+    remaining = [c for c in candidates if isinstance(c, Mapping)]
     selected: list[dict[str, Any]] = []
-    while remaining and len(selected) < limit:
+    while remaining and len(selected) < safe_limit:
         front_idx: list[int] = []
         for i, ci in enumerate(remaining):
             if not any(_dominates(remaining[j], ci, objective_keys) for j in range(len(remaining)) if j != i):
                 front_idx.append(i)
+        if not front_idx:
+            break
         front = [remaining[i] for i in front_idx]
         front.sort(
             key=lambda c: (
-                1 if (c["region"] == "USA" and int(c["delay"]) == 0) else 0,
-                float(c["pass_prob"]) * float(c["ortho_score"]) * (0.6 + 0.4 * float(c["novelty_score"])) * float(c.get("advisor_arm_weight") or 1.0),
+                1 if (str(c.get("region") or "").upper() == "USA" and _safe_int(c.get("delay"), 1) == 0) else 0,
+                _safe_float(c.get("pass_prob"), 0.0)
+                * _safe_float(c.get("ortho_score"), 0.0)
+                * (0.6 + 0.4 * _safe_float(c.get("novelty_score"), 0.0))
+                * _safe_float(c.get("advisor_arm_weight"), 1.0),
             ),
             reverse=True,
         )
         for item in front:
-            if len(selected) >= limit:
+            if len(selected) >= safe_limit:
                 break
             selected.append(item)
         idx_set = set(front_idx)
@@ -348,6 +381,7 @@ def load_targeted_parent_seeds(
     uri = f"file:{vault_db_path.as_posix()}?mode=ro"
     rows: list[tuple[Any, ...]] = []
     with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+        conn.execute("PRAGMA busy_timeout=5000")
         tables = {
             str(r[0])
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
@@ -600,9 +634,9 @@ def run_ast_genetic_synthesis(
         else (cached_sim.get("family_weights") or {})
     )
     eff_arm_weights: dict[str, float] = {
-        str(k).strip().upper(): float(v)
+        str(k).strip().upper(): fv
         for k, v in raw_arm_weights.items()
-        if v is not None
+        if math.isfinite(fv := _safe_float(v, float("nan")))
     }
 
     buckets = load_clean_genetic_seeds(v_path)
@@ -650,10 +684,11 @@ def run_ast_genetic_synthesis(
                     p_expr = str(prev_item.get("expression") or "")
                     p_sett = prev_item.get("settings") if isinstance(prev_item.get("settings"), Mapping) else {}
                     p_reg = str(p_sett.get("region") or "USA").strip().upper()
-                    p_dly = int(p_sett.get("delay") if p_sett.get("delay") is not None else 1)
+                    p_dly = _safe_int(p_sett.get("delay"), 1)
                     if p_expr:
                         seen_norms.add((p_reg, p_dly, re.sub(r"\s+", "", p_expr.lower())))
-        except Exception:
+        except Exception as _roll_exc:
+            _logger.debug("rolling batch read skipped for %s: %s", out_batch, _roll_exc)
             existing_rolling_candidates = []
     raw_pool: list[dict[str, Any]] = []
     seed_counts = {f"{r}|D{d}": len(lst) for (r, d), lst in sorted(buckets.items())}

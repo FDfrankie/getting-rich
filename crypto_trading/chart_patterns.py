@@ -14,6 +14,7 @@ bar j = k + R):
 """
 from __future__ import annotations
 
+import math
 import numpy as np
 import pandas as pd
 
@@ -25,19 +26,20 @@ def compute_wilder_atr(
     span: int = 14,
 ) -> np.ndarray:
     """Standard Wilder ATR matching exchange charting platforms (strictly causal)."""
-    h = pd.Series(high, dtype="float64")
-    l = pd.Series(low, dtype="float64")
-    c = pd.Series(close, dtype="float64")
+    h = pd.Series(high, dtype="float64").replace([np.inf, -np.inf], np.nan)
+    l = pd.Series(low, dtype="float64").replace([np.inf, -np.inf], np.nan)
+    c = pd.Series(close, dtype="float64").replace([np.inf, -np.inf], np.nan)
     prev = c.shift(1)
     tr = pd.concat([(h - l).abs(), (h - prev).abs(), (l - prev).abs()], axis=1).max(axis=1)
+    tr = tr.replace([np.inf, -np.inf], np.nan)
     a = tr.ewm(alpha=1.0 / float(max(2, span)), adjust=False, min_periods=max(2, span)).mean()
     causal_warmup = tr.expanding(min_periods=1).mean()
-    return a.fillna(causal_warmup).fillna(0.0).to_numpy(dtype=np.float64)
+    return a.fillna(causal_warmup).replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy(dtype=np.float64)
 
 
 def compute_wilder_rsi(close: np.ndarray, span: int = 14) -> np.ndarray:
-    c = pd.Series(close, dtype="float64")
-    delta = c.diff()
+    c = pd.Series(close, dtype="float64").replace([np.inf, -np.inf], np.nan)
+    delta = c.diff().replace([np.inf, -np.inf], np.nan)
     gain = delta.clip(lower=0.0)
     loss = (-delta).clip(lower=0.0)
     alpha = 1.0 / float(max(2, span))
@@ -47,7 +49,7 @@ def compute_wilder_rsi(close: np.ndarray, span: int = 14) -> np.ndarray:
     rsi = 100.0 - 100.0 / (1.0 + rs)
     rsi = rsi.where(~((avg_l == 0.0) & (avg_g > 0.0)), 100.0)
     rsi = rsi.where(~((avg_l == 0.0) & (avg_g == 0.0)), 50.0)
-    return rsi.fillna(50.0).to_numpy(dtype=np.float64)
+    return rsi.replace([np.inf, -np.inf], np.nan).fillna(50.0).to_numpy(dtype=np.float64)
 
 
 def extract_causal_pivots(
@@ -86,7 +88,7 @@ def _cluster_sr_level(
     want_support: bool,
 ) -> tuple[float, int]:
     """Select the strongest horizontal S/R level clustered within 0.45*ATR."""
-    if not pivots or atr <= 0.0:
+    if not pivots or (not math.isfinite(atr)) or atr <= 0.0 or (not math.isfinite(ref_price)):
         return (np.nan, 0)
     band = max(0.45 * atr, ref_price * 0.0015)
     cands = [p for p in pivots if (p[2] <= ref_price + 0.15 * atr if want_support else p[2] >= ref_price - 0.15 * atr)]
@@ -195,6 +197,8 @@ def compute_trader_chart_features(
     retest_memory_bars: int = 10,
 ) -> pd.DataFrame:
     """Compute strictly causal trader chart-drawing signals aligned to ``df.index``."""
+    if not isinstance(df, pd.DataFrame):
+        df = pd.DataFrame()
     n = len(df)
     idx = df.index if n > 0 else pd.RangeIndex(0)
     cols: dict[str, np.ndarray] = {
@@ -237,14 +241,14 @@ def compute_trader_chart_features(
     if n < 10 or "Close" not in df.columns:
         return pd.DataFrame(cols, index=idx)
 
-    close = pd.to_numeric(df["Close"], errors="coerce").to_numpy(dtype=np.float64)
-    high = pd.to_numeric(df["High"], errors="coerce").to_numpy(dtype=np.float64) if "High" in df.columns else close.copy()
-    low = pd.to_numeric(df["Low"], errors="coerce").to_numpy(dtype=np.float64) if "Low" in df.columns else close.copy()
-    open_ = pd.to_numeric(df["Open"], errors="coerce").to_numpy(dtype=np.float64) if "Open" in df.columns else close.copy()
-    vol = pd.to_numeric(df["Volume"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64) if "Volume" in df.columns else np.ones(n, dtype=np.float64)
+    close = pd.to_numeric(df["Close"], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=np.float64)
+    high = pd.to_numeric(df["High"], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=np.float64) if "High" in df.columns else close.copy()
+    low = pd.to_numeric(df["Low"], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=np.float64) if "Low" in df.columns else close.copy()
+    open_ = pd.to_numeric(df["Open"], errors="coerce").replace([np.inf, -np.inf], np.nan).to_numpy(dtype=np.float64) if "Open" in df.columns else close.copy()
+    vol = pd.to_numeric(df["Volume"], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(lower=0.0).to_numpy(dtype=np.float64) if "Volume" in df.columns else np.ones(n, dtype=np.float64)
 
     if "TakerBuyBaseVol" in df.columns:
-        tbv = pd.to_numeric(df["TakerBuyBaseVol"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+        tbv = pd.to_numeric(df["TakerBuyBaseVol"], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(lower=0.0).to_numpy(dtype=np.float64)
         bar_delta = 2.0 * tbv - vol
     else:
         rng = np.maximum(high - low, 1e-9)
@@ -350,8 +354,13 @@ def compute_trader_chart_features(
                     cols["cvd_bull_div"][j] = True
             if (j - c2_j) <= div_lookback and (k2 - k1) >= 4 and abs(l2 - l1) <= 0.45 * a:
                 mid_highs = [ph[2] for ph in active_highs if k1 < ph[1] < k2]
-                neckline = max(mid_highs) if mid_highs else float(np.max(high[k1 : k2 + 1]))
-                if neckline >= max(l1, l2) + 0.8 * a and c_prev <= neckline and c > neckline + 0.08 * a and v_rel >= 1.05:
+                if mid_highs:
+                    neckline = max(mid_highs)
+                else:
+                    _seg_h = high[k1 : k2 + 1]
+                    _fin_h = _seg_h[np.isfinite(_seg_h)]
+                    neckline = float(np.max(_fin_h)) if len(_fin_h) > 0 else np.nan
+                if np.isfinite(neckline) and neckline >= max(l1, l2) + 0.8 * a and c_prev <= neckline and c > neckline + 0.08 * a and v_rel >= 1.05:
                     cols["double_bottom_long"][j] = True
         if len(active_highs) >= 2:
             _, k1, h1 = active_highs[-2]
@@ -363,8 +372,13 @@ def compute_trader_chart_features(
                     cols["cvd_bear_div"][j] = True
             if (j - c2_j) <= div_lookback and (k2 - k1) >= 4 and abs(h2 - h1) <= 0.45 * a:
                 mid_lows = [pl[2] for pl in active_lows if k1 < pl[1] < k2]
-                neckline = min(mid_lows) if mid_lows else float(np.min(low[k1 : k2 + 1]))
-                if neckline <= min(h1, h2) - 0.8 * a and c_prev >= neckline and c < neckline - 0.08 * a and v_rel >= 1.05:
+                if mid_lows:
+                    neckline = min(mid_lows)
+                else:
+                    _seg_l = low[k1 : k2 + 1]
+                    _fin_l = _seg_l[np.isfinite(_seg_l)]
+                    neckline = float(np.min(_fin_l)) if len(_fin_l) > 0 else np.nan
+                if np.isfinite(neckline) and neckline <= min(h1, h2) - 0.8 * a and c_prev >= neckline and c < neckline - 0.08 * a and v_rel >= 1.05:
                     cols["double_top_short"][j] = True
 
         p_sup, p_res = _nearest_psych_round_levels(c)

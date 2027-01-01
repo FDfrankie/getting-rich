@@ -23,6 +23,39 @@ _BARS_PER_YEAR: dict[str, float] = {
 }
 
 
+_P635_VOL_TARGET_TSMOM_HARDENING = True
+
+
+def _safe_vt_float(val: Any, default: float, lo: float, hi: float | None = None) -> float:
+    out = default
+    if val is not None and not isinstance(val, bool):
+        try:
+            f = float(val)
+            if math.isfinite(f):
+                out = f
+        except (TypeError, ValueError):
+            out = default
+    out = max(lo, out)
+    if hi is not None:
+        out = min(hi, out)
+    return out
+
+
+def _safe_vt_int(val: Any, default: int, lo: int, hi: int | None = None) -> int:
+    out = default
+    if val is not None and not isinstance(val, bool):
+        try:
+            f = float(val)
+            if math.isfinite(f):
+                out = int(f)
+        except (TypeError, ValueError, OverflowError):
+            out = default
+    out = max(lo, out)
+    if hi is not None:
+        out = min(hi, out)
+    return out
+
+
 class VolTargetTSMOMStrategy(BaseStrategy):
     def __init__(
         self,
@@ -50,33 +83,38 @@ class VolTargetTSMOMStrategy(BaseStrategy):
         self.timeframe = str(timeframe or "4h").strip().lower()
         self.preferred_timeframe = self.timeframe
         self.name = f"vol_target_tsmom_{self.timeframe}"
-        self.lookback_bars = max(5, int(lookback_bars))
-        self.vol_window_bars = max(10, int(vol_window_bars))
-        self.target_ann_vol = max(0.05, min(1.0, float(target_ann_vol)))
-        self.max_leverage_scale = max(0.1, min(2.0, float(max_leverage_scale)))
-        self.min_momentum_abs = max(0.0, float(min_momentum_abs))
-        self.rebalance_deadband = max(0.0, min(0.5, float(rebalance_deadband)))
-        self.max_stop_loss_pct = max(0.008, min(0.015, float(max_stop_loss_pct)))
+        self.lookback_bars = _safe_vt_int(lookback_bars, 240, 5)
+        self.vol_window_bars = _safe_vt_int(vol_window_bars, 90, 10)
+        self.target_ann_vol = _safe_vt_float(target_ann_vol, 0.25, 0.05, 1.0)
+        self.max_leverage_scale = _safe_vt_float(max_leverage_scale, 1.0, 0.1, 2.0)
+        self.min_momentum_abs = _safe_vt_float(min_momentum_abs, 0.01, 0.0)
+        self.rebalance_deadband = _safe_vt_float(rebalance_deadband, 0.05, 0.0, 0.5)
+        self.max_stop_loss_pct = _safe_vt_float(max_stop_loss_pct, 0.015, 0.008, 0.015)
         _ve_raw = str(vol_estimator if vol_estimator is not None else _os.getenv("CRYPTO_VT_VOL_ESTIMATOR", "yz")).strip().lower()
         self.vol_estimator = _ve_raw if _ve_raw in ("c2c", "gk", "yz") else "yz"
-        _fl_raw = fast_lookback_bars if fast_lookback_bars is not None else int(_os.getenv("CRYPTO_VT_FAST_LOOKBACK_BARS", "24") or 24)
-        self.fast_lookback_bars = max(4, min(self.lookback_bars, int(_fl_raw)))
-        _ct_th = counter_trend_threshold if counter_trend_threshold is not None else float(_os.getenv("CRYPTO_VT_COUNTER_TREND_THRESHOLD", "0.015") or 0.015)
-        self.counter_trend_threshold = max(0.002, min(0.20, float(_ct_th)))
-        _hr_th = hard_reversal_threshold if hard_reversal_threshold is not None else float(_os.getenv("CRYPTO_VT_HARD_REVERSAL_THRESHOLD", "0.040") or 0.040)
-        self.hard_reversal_threshold = max(self.counter_trend_threshold, min(0.30, float(_hr_th)))
-        _ct_sc = counter_trend_scale if counter_trend_scale is not None else float(_os.getenv("CRYPTO_VT_COUNTER_TREND_SCALE", "0.35") or 0.35)
-        self.counter_trend_scale = max(0.0, min(1.0, float(_ct_sc)))
-        _ct_vm = counter_trend_vol_mult if counter_trend_vol_mult is not None else float(_os.getenv("CRYPTO_VT_COUNTER_TREND_VOL_MULT", "0.95") or 0.95)
-        self.counter_trend_vol_mult = max(0.25, min(5.0, float(_ct_vm)))
-        _hr_vm = hard_reversal_vol_mult if hard_reversal_vol_mult is not None else float(_os.getenv("CRYPTO_VT_HARD_REVERSAL_VOL_MULT", "1.85") or 1.85)
-        self.hard_reversal_vol_mult = max(self.counter_trend_vol_mult, min(8.0, float(_hr_vm)))
+        _fl_src = fast_lookback_bars if fast_lookback_bars is not None else (_os.getenv("CRYPTO_VT_FAST_LOOKBACK_BARS", "24") or "24")
+        self.fast_lookback_bars = _safe_vt_int(_fl_src, 24, 4, self.lookback_bars)
+        _ct_src = counter_trend_threshold if counter_trend_threshold is not None else (_os.getenv("CRYPTO_VT_COUNTER_TREND_THRESHOLD", "0.015") or "0.015")
+        self.counter_trend_threshold = _safe_vt_float(_ct_src, 0.015, 0.002, 0.20)
+        _hr_src = hard_reversal_threshold if hard_reversal_threshold is not None else (_os.getenv("CRYPTO_VT_HARD_REVERSAL_THRESHOLD", "0.040") or "0.040")
+        self.hard_reversal_threshold = _safe_vt_float(_hr_src, 0.040, self.counter_trend_threshold, 0.30)
+        _cs_src = counter_trend_scale if counter_trend_scale is not None else (_os.getenv("CRYPTO_VT_COUNTER_TREND_SCALE", "0.35") or "0.35")
+        self.counter_trend_scale = _safe_vt_float(_cs_src, 0.35, 0.0, 1.0)
+        _cv_src = counter_trend_vol_mult if counter_trend_vol_mult is not None else (_os.getenv("CRYPTO_VT_COUNTER_TREND_VOL_MULT", "0.95") or "0.95")
+        self.counter_trend_vol_mult = _safe_vt_float(_cv_src, 0.95, 0.25, 5.0)
+        _hv_src = hard_reversal_vol_mult if hard_reversal_vol_mult is not None else (_os.getenv("CRYPTO_VT_HARD_REVERSAL_VOL_MULT", "1.85") or "1.85")
+        self.hard_reversal_vol_mult = _safe_vt_float(_hv_src, 1.85, self.counter_trend_vol_mult, 8.0)
         self.decouple_vol_sizing = bool(decouple_vol_sizing)
         self.multi_horizon = bool(multi_horizon)
-        self.horizon_ratios = tuple(max(0.05, min(2.0, float(r))) for r in horizon_ratios) if horizon_ratios else (0.20, 0.50, 1.0)
-        _hw = tuple(max(0.0, float(w)) for w in horizon_weights) if horizon_weights else (0.20, 0.35, 0.45)
-        _hw_sum = sum(_hw)
-        self.horizon_weights = tuple(w / _hw_sum for w in _hw) if _hw_sum > 1e-12 else (1.0 / len(self.horizon_ratios),) * len(self.horizon_ratios)
+        _hr_list = [_safe_vt_float(r, 1.0, 0.05, 2.0) for r in horizon_ratios] if horizon_ratios else [0.20, 0.50, 1.0]
+        self.horizon_ratios = tuple(_hr_list) if _hr_list else (0.20, 0.50, 1.0)
+        _hw_raw = [_safe_vt_float(w, 0.0, 0.0, 1e6) for w in horizon_weights] if horizon_weights else []
+        if len(_hw_raw) != len(self.horizon_ratios):
+            _hw = tuple(1.0 / len(self.horizon_ratios) for _ in self.horizon_ratios)
+        else:
+            _hw_sum = sum(_hw_raw)
+            _hw = tuple(w / _hw_sum for w in _hw_raw) if (math.isfinite(_hw_sum) and _hw_sum > 1e-12) else tuple(1.0 / len(self.horizon_ratios) for _ in self.horizon_ratios)
+        self.horizon_weights = _hw
         self.enable_pyramiding = False
 
     def generate_signals(
@@ -107,6 +145,7 @@ class VolTargetTSMOMStrategy(BaseStrategy):
             return out
 
         close = pd.to_numeric(out[close_col], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        close = close.where(close > 0.0, np.nan)
         ret = close.pct_change().replace([np.inf, -np.inf], np.nan)
         mom_ret = close.pct_change(self.lookback_bars).replace([np.inf, -np.inf], np.nan)
 
@@ -116,10 +155,13 @@ class VolTargetTSMOMStrategy(BaseStrategy):
         _high_c = "High" if "High" in out.columns else ("high" if "high" in out.columns else "")
         _low_c = "Low" if "Low" in out.columns else ("low" if "low" in out.columns else "")
         if self.vol_estimator in ("gk", "yz") and _open_col and _high_c and _low_c:
-            _o_s = pd.to_numeric(out[_open_col], errors="coerce").replace([0.0, np.inf, -np.inf], np.nan)
-            _h_s = pd.to_numeric(out[_high_c], errors="coerce").replace([0.0, np.inf, -np.inf], np.nan)
-            _l_s = pd.to_numeric(out[_low_c], errors="coerce").replace([0.0, np.inf, -np.inf], np.nan)
-            _c_s = close.replace([0.0, np.inf, -np.inf], np.nan)
+            _o_s = pd.to_numeric(out[_open_col], errors="coerce").replace([np.inf, -np.inf], np.nan)
+            _o_s = _o_s.where(_o_s > 0.0, np.nan)
+            _h_s = pd.to_numeric(out[_high_c], errors="coerce").replace([np.inf, -np.inf], np.nan)
+            _h_s = _h_s.where(_h_s > 0.0, np.nan)
+            _l_s = pd.to_numeric(out[_low_c], errors="coerce").replace([np.inf, -np.inf], np.nan)
+            _l_s = _l_s.where(_l_s > 0.0, np.nan)
+            _c_s = close.where(close > 0.0, np.nan)
             if self.vol_estimator == "gk":
                 _v_gk = 0.5 * (np.log(_h_s / _l_s) ** 2) - (2.0 * math.log(2.0) - 1.0) * (np.log(_c_s / _o_s) ** 2)
                 ann_vol = np.sqrt(_v_gk.rolling(self.vol_window_bars, min_periods=min_p).mean().clip(lower=1e-10) * ann_bars)

@@ -119,6 +119,31 @@ CORR_CONGESTION_CODES: frozenset[str] = frozenset({
 
 _p374_marker = "P374_PRESCREEN_CORR_CONGESTION_BREAKER"
 _P432_PRESCREEN_LADDER_AND_ZERO_WINDOW_GUARD = True
+_P635_THROUGHPUT_AND_PRESCREEN_HARDENING = True
+
+
+def _safe_p635_float(val: Any, default: float, minimum: float) -> float:
+    if val is None or isinstance(val, bool):
+        return max(minimum, default)
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return max(minimum, default)
+    if not math.isfinite(f):
+        return max(minimum, default)
+    return max(minimum, f)
+
+
+def _safe_p635_int(val: Any, default: int, minimum: int) -> int:
+    if val is None or isinstance(val, bool):
+        return max(minimum, default)
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return max(minimum, default)
+    if not math.isfinite(f):
+        return max(minimum, default)
+    return max(minimum, int(f))
 
 INSTANT_BLOCK_CODES: frozenset[str] = frozenset({
     "LOW_ASI_JPN_SHARPE",
@@ -154,10 +179,10 @@ class FeedbackCircuitBreaker:
         corr_block_threshold: int = 5,
     ) -> None:
         self.feedback_path = Path(feedback_path) if feedback_path else _resolve_default_feedback_path()
-        self.ttl_seconds = max(10.0, float(ttl_seconds))
-        self.block_threshold = max(1, int(block_threshold))
-        self.instant_block_threshold = max(1, int(instant_block_threshold))
-        self.corr_block_threshold = max(1, int(corr_block_threshold))
+        self.ttl_seconds = _safe_p635_float(ttl_seconds, 180.0, 10.0)
+        self.block_threshold = _safe_p635_int(block_threshold, 3, 1)
+        self.instant_block_threshold = _safe_p635_int(instant_block_threshold, 2, 1)
+        self.corr_block_threshold = _safe_p635_int(corr_block_threshold, 5, 1)
         self._lock = threading.RLock()
         self._last_load_ts: float = 0.0
         self._last_mtime: float = -1.0
@@ -182,7 +207,7 @@ class FeedbackCircuitBreaker:
                 mtime = self.feedback_path.stat().st_mtime
                 if not force and mtime == self._last_mtime:
                     return False
-                data = json.loads(self.feedback_path.read_text(encoding="utf-8"))
+                data = json.loads(self.feedback_path.read_text(encoding="utf-8-sig"))
             except Exception:
                 return False
 
@@ -194,9 +219,11 @@ class FeedbackCircuitBreaker:
                 for rec in items:
                     if not isinstance(rec, Mapping):
                         continue
+                    settings_obj = rec.get("settings")
+                    settings_reg = settings_obj.get("region") if isinstance(settings_obj, Mapping) else ""
                     reg = str(
                         rec.get("region")
-                        or (rec.get("settings") or {}).get("region")
+                        or settings_reg
                         or ""
                     ).strip().upper()
                     ds = _canonical_dataset_id(str(rec.get("dataset_id") or ""))
@@ -217,6 +244,8 @@ class FeedbackCircuitBreaker:
                     )
                     if isinstance(codes_raw, str):
                         codes_raw = [codes_raw]
+                    elif not isinstance(codes_raw, (list, tuple, set, frozenset)):
+                        codes_raw = []
                     raw_reason = str(rec.get("raw_reason") or "").upper()
                     matched_codes: set[str] = set()
                     matched_corr: set[str] = set()
@@ -289,6 +318,10 @@ class FeedbackCircuitBreaker:
                 return 1.0
             if (reg_u, ds_l) in self._blocked_reasons:
                 return 0.05
+            if "_x_" in ds_l:
+                for part in ds_l.split("_x_"):
+                    if (reg_u, part.strip()) in self._blocked_reasons:
+                        return 0.05
             ctr = self._ds_code_counts.get((reg_u, ds_l))
             c_ctr = self._ds_corr_counts.get((reg_u, ds_l))
             total_fatal = sum(ctr.values()) if ctr else 0
@@ -373,7 +406,8 @@ class PreFlightAlphaScreener:
                 "IS_LADDER_SHARPE",
                 "CONCENTRATED_WEIGHT",
             }
-        for c in failed_checks:
+        items = [failed_checks] if isinstance(failed_checks, str) else failed_checks
+        for c in items:
             cu = str(c or "").strip().upper()
             if cu in fatal_set:
                 return True
@@ -393,9 +427,12 @@ class DailySimBudgetPacer:
         if not raw:
             return max(minimum, default)
         try:
-            return max(minimum, int(raw))
-        except (TypeError, ValueError):
-            return max(minimum, default)
+            f = float(raw)
+            if math.isfinite(f):
+                return max(minimum, int(f))
+        except (TypeError, ValueError, OverflowError):
+            pass
+        return max(minimum, default)
 
     @staticmethod
     def _safe_int_arg(val: Any, default: int, minimum: int) -> int:

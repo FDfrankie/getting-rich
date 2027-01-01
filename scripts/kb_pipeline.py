@@ -20,6 +20,7 @@ import gzip
 import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -135,6 +136,31 @@ def get_local_index_path() -> Path:
     return get_local_state_dir() / "kb_search_index.sqlite"
 
 
+_P652_KB_PIPELINE_HARDENING = True
+
+
+def _safe_int(
+    val: Any,
+    default: int,
+    *,
+    min_val: int | None = None,
+    max_val: int | None = None,
+) -> int:
+    if val is None or isinstance(val, bool):
+        out = default
+    else:
+        try:
+            f = float(val)
+            out = int(f) if math.isfinite(f) else default
+        except (TypeError, ValueError):
+            out = default
+    if min_val is not None:
+        out = max(min_val, out)
+    if max_val is not None:
+        out = min(max_val, out)
+    return out
+
+
 def _write_utf8_lf(path: Path, text: str) -> None:
     atomic_write_text(path, text, fsync=True)
 
@@ -180,7 +206,7 @@ def _ingest_unified_kb_shards(
             dig = json.loads(digest_path.read_text(encoding="utf-8-sig"))
             if isinstance(dig, dict):
                 st = dig.get("meta") if isinstance(dig.get("meta"), dict) else (dig.get("state") or {})
-                info["digest_total_unique_records"] = int(st.get("total_unique_records") or 0)
+                info["digest_total_unique_records"] = _safe_int(st.get("total_unique_records"), 0, min_val=0)
                 _dg_ver = st.get("last_wave") or st.get("last_legacy_version") or "master"
                 summary_body = json.dumps(
                     {"meta": st, "taxonomy_stats": dig.get("taxonomy_stats")},
@@ -208,7 +234,9 @@ def _ingest_unified_kb_shards(
                         continue
                     try:
                         rec = json.loads(line)
-                    except Exception:
+                    except Exception as _line_exc:
+                        _logger.debug("unified KB shard %s malformed JSONL line skipped: %s", sp.name, _line_exc)
+                        info["malformed_lines"] = int(info.get("malformed_lines", 0)) + 1
                         continue
                     if not isinstance(rec, dict):
                         continue
@@ -267,7 +295,8 @@ def _load_verified_catalog_fields() -> frozenset[str]:
                     for f in (info.get("sample") or []):
                         if isinstance(f, dict) and f.get("id"):
                             fields.add(str(f["id"]).strip().lower())
-        except Exception:
+        except Exception as _cat_exc:
+            _logger.debug("catalog file %s read skipped: %s", p, _cat_exc)
             continue
 
     try:
@@ -493,37 +522,47 @@ def _build_local_fts5_index(
     if preserve_existing and sqlite_path.exists():
         shutil.copyfile(sqlite_path, tmp_path)
 
-    conn = sqlite3.connect(str(tmp_path))
     try:
-        conn.execute("PRAGMA journal_mode=TRUNCATE;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        _ensure_fts_schema(conn)
+        conn = sqlite3.connect(str(tmp_path))
+        try:
+            conn.execute("PRAGMA journal_mode=TRUNCATE;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            _ensure_fts_schema(conn)
 
-        seen: set[str] = set()
-        if preserve_existing:
+            seen: set[str] = set()
+            if preserve_existing:
+                try:
+                    seen = {str(r[0]) for r in conn.execute("SELECT content_hash FROM kb_docs").fetchall() if r[0]}
+                except Exception as _seen_exc:
+                    _logger.debug("existing content_hash read skipped for %s: %s", tmp_path, _seen_exc)
+                    seen = set()
+            batch: list[tuple[str, str, str, str, str, str, str]] = []
+            for source_kb, section_key, title, tags, formula, body in docs:
+                h = hashlib.sha256(f"{source_kb}|{title.lower()}|{body[:200].lower()}".encode("utf-8")).hexdigest()[:24]
+                if h in seen:
+                    continue
+                seen.add(h)
+                batch.append((source_kb, section_key, title, tags, formula, body, h))
+
+            conn.executemany(
+                "INSERT OR IGNORE INTO kb_docs (source_kb, section_key, title, tags, formula, body, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                batch,
+            )
+            conn.execute("INSERT INTO kb_fts(kb_fts) VALUES('rebuild')")
+            counts = dict(conn.execute("SELECT source_kb, COUNT(*) FROM kb_docs WHERE source_kb IN ('brain', 'crypto') GROUP BY source_kb").fetchall())
+            conn.commit()
+        finally:
+            conn.close()
+
+        os.replace(tmp_path, sqlite_path)
+    except Exception:
+        for _sidecar in (tmp_path, Path(f"{tmp_path}-journal"), Path(f"{tmp_path}-wal"), Path(f"{tmp_path}-shm")):
             try:
-                seen = {str(r[0]) for r in conn.execute("SELECT content_hash FROM kb_docs").fetchall() if r[0]}
-            except Exception:
-                seen = set()
-        batch: list[tuple[str, str, str, str, str, str, str]] = []
-        for source_kb, section_key, title, tags, formula, body in docs:
-            h = hashlib.sha256(f"{source_kb}|{title.lower()}|{body[:200].lower()}".encode("utf-8")).hexdigest()[:24]
-            if h in seen:
-                continue
-            seen.add(h)
-            batch.append((source_kb, section_key, title, tags, formula, body, h))
-
-        conn.executemany(
-            "INSERT OR IGNORE INTO kb_docs (source_kb, section_key, title, tags, formula, body, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            batch,
-        )
-        conn.execute("INSERT INTO kb_fts(kb_fts) VALUES('rebuild')")
-        counts = dict(conn.execute("SELECT source_kb, COUNT(*) FROM kb_docs WHERE source_kb IN ('brain', 'crypto') GROUP BY source_kb").fetchall())
-        conn.commit()
-    finally:
-        conn.close()
-
-    os.replace(tmp_path, sqlite_path)
+                if _sidecar.exists():
+                    _sidecar.unlink()
+            except OSError as _rm_exc:
+                _logger.debug("cleanup temp FTS artifact %s failed: %s", _sidecar, _rm_exc)
+        raise
     brain_cnt = int(counts.get("brain", 0))
     crypto_cnt = int(counts.get("crypto", 0))
     return {"total_indexed_docs": brain_cnt + crypto_cnt, "brain_indexed_docs": brain_cnt, "crypto_indexed_docs": crypto_cnt}
@@ -1401,13 +1440,14 @@ def search_kb(
     theme: str = "",
     index_path: Path | None = None,
 ) -> list[dict[str, Any]]:
-    db_path = index_path or get_local_index_path()
+    db_path = Path(index_path) if index_path is not None else get_local_index_path()
     if not db_path.exists():
         raise FileNotFoundError(
             f"Local KB FTS5 index not found at {db_path}. "
             "Run `python scripts/kb_pipeline.py compile` and `python scripts/kb_pipeline.py index` first."
         )
     clean_theme = str(theme or "").strip()
+    norm_kb = str(kb or "all").strip().lower()
     fts_and = _sanitize_fts_query(query, use_or=False)
     if not fts_and and not clean_theme:
         return []
@@ -1416,12 +1456,12 @@ def search_kb(
     conn = _connect_ro(db_path)
     conn.row_factory = sqlite3.Row
     try:
-        cap = max(1, min(int(top), 50))
+        cap = _safe_int(top, 8, min_val=1, max_val=50)
         clauses: list[str] = []
         base_params: list[Any] = []
-        if kb != "all" and kb in VALID_KBS:
+        if norm_kb != "all" and norm_kb in VALID_KBS:
             clauses.append("d.source_kb = ?")
-            base_params.append(kb)
+            base_params.append(norm_kb)
         if clean_theme:
             clauses.append("d.section_key = ?")
             base_params.append(clean_theme)
@@ -1470,13 +1510,14 @@ def search_kb(
 
 
 def list_kb_sections(kb: str = "all", index_path: Path | None = None) -> list[dict[str, Any]]:
-    db_path = index_path or get_local_index_path()
+    db_path = Path(index_path) if index_path is not None else get_local_index_path()
     if not db_path.exists():
         return []
+    norm_kb = str(kb or "all").strip().lower()
     conn = _connect_ro(db_path)
     try:
-        where_kb = "WHERE source_kb = ?" if (kb != "all" and kb in VALID_KBS) else ""
-        params = (kb,) if where_kb else ()
+        where_kb = "WHERE source_kb = ?" if (norm_kb != "all" and norm_kb in VALID_KBS) else ""
+        params = (norm_kb,) if where_kb else ()
         rows = conn.execute(
             f"SELECT source_kb, section_key, COUNT(*) AS cnt FROM kb_docs {where_kb} GROUP BY source_kb, section_key ORDER BY cnt DESC",
             params,
@@ -1487,7 +1528,7 @@ def list_kb_sections(kb: str = "all", index_path: Path | None = None) -> list[di
 
 
 def get_index_stats(index_path: Path | None = None) -> dict[str, Any]:
-    db_path = index_path or get_local_index_path()
+    db_path = Path(index_path) if index_path is not None else get_local_index_path()
     if not db_path.exists():
         return {"exists": False, "path": str(db_path)}
     conn = _connect_ro(db_path)

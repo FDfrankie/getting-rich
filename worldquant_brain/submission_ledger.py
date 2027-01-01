@@ -99,7 +99,7 @@ def read_quota_snapshot(
                             su = str(stype or "REGULAR").strip().upper()
                             if su == "SUPERALPHA" or "SUPER" in su:
                                 sa_cnt += int(cnt)
-                            elif su in ("POWER_POOL_PURE", "PP_PURE"):
+                            elif su in ("POWER_POOL_PURE", "POWER_POOL", "PP_PURE"):
                                 pp_cnt += int(cnt)
                             else:
                                 reg_cnt += int(cnt)
