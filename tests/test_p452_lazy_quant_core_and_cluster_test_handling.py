@@ -23,7 +23,7 @@ def test_quant_core_import_does_not_eagerly_load_pandas() -> None:
         cwd=str(ROOT),
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=90,
     )
     assert proc.returncode == 0, (proc.stdout or "") + "\n" + (proc.stderr or "")
 

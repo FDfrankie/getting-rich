@@ -143,7 +143,128 @@ def test_p616_crypto_bot_signal_cache_guard_and_cost_barrier() -> None:
         signal_dir=-1.0,
         slippage_bps=1.0,
     )["allowed"] is True
-    src = Path(__file__).resolve().parents[1].joinpath("crypto_trading", "bot_runner.py").read_text(encoding="utf-8")
-    assert "_strat_cache_key" in src
     assert math.isfinite(1.0)
-    _ = (pd.DataFrame, CryptoTradingBot, pytest.raises)
+
+
+def test_p616_bot_runner_strat_cache_respects_sig_idx_pos() -> None:
+    from datetime import timedelta
+
+    class _CountingStrategy:
+        min_history_bars = 100
+        bypass_external_regime_filter = True
+        requires_derivatives = False
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+            self.calls += 1
+            out = df.copy()
+            out["signal"] = 0
+            out["atr"] = 1.0
+            out["target_weight"] = 0.0
+            return out
+
+    class _StubLoader:
+        def __init__(self, df: pd.DataFrame) -> None:
+            self.df = df
+
+        def fetch_ohlcv(self, limit: int = 100, timeframe: str = "4h", allow_synthetic: bool = False) -> pd.DataFrame:
+            return self.df.copy()
+
+    now_utc = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    idx_live = pd.DatetimeIndex([now_utc - timedelta(hours=4 * i) for i in range(4, -1, -1)])
+    df_live = pd.DataFrame(
+        {
+            "Open": [100.0, 101.0, 102.0, 103.0, 104.0],
+            "High": [101.0, 102.0, 103.0, 104.0, 105.0],
+            "Low": [99.0, 100.0, 101.0, 102.0, 103.0],
+            "Close": [100.5, 101.5, 102.5, 103.5, 104.5],
+            "Volume": [10.0, 10.0, 10.0, 10.0, 10.0],
+        },
+        index=idx_live,
+    )
+    strat = _CountingStrategy()
+    ldr = _StubLoader(df_live)
+    bot = CryptoTradingBot(symbol="ETH/USDT", strategy=strat, exec_timeframe="4h")
+    bot.loader = ldr
+    bot._fetch_live_mark_price = lambda px: float(px)
+
+    bot.step()
+    assert strat.calls == 1
+    assert bot.last_price == pytest.approx(104.5)
+
+    ldr.df.iloc[-1, ldr.df.columns.get_loc("Close")] = 106.0
+    bot.step()
+    assert strat.calls == 1
+    assert bot.last_price == pytest.approx(106.0)
+
+    idx_closed = pd.DatetimeIndex([now_utc - timedelta(hours=4 * i) for i in range(10, 5, -1)])
+    df_closed = df_live.copy()
+    df_closed.index = idx_closed
+    ldr.df = df_closed
+    bot._cached_exec_df = None
+    bot._cached_exec_full_ts = 0.0
+    bot.step()
+    assert strat.calls == 2
+
+    ldr.df.iloc[-1, ldr.df.columns.get_loc("Close")] = 109.0
+    bot.step()
+    assert strat.calls == 3
+
+
+def test_p616_pool_loader_stats_and_prune_turnover_floor_hash_parity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    import sqlite3
+    from datetime import timedelta
+
+    pool_dir = tmp_path / "ai_tuned_alphas"
+    pool_dir.mkdir(parents=True, exist_ok=True)
+    expr = "rank(close - open)"
+    batch_file = pool_dir / "ai_tuned_batch_20270101_test.json"
+    batch_file.write_text(
+        json.dumps(
+            {
+                "batch_id": "test_b1",
+                "candidates": [
+                    {
+                        "expression": expr,
+                        "settings": {
+                            "region": "USA",
+                            "universe": "TOP3000",
+                            "delay": 1,
+                            "decay": 0,
+                            "neutralization": "SUBINDUSTRY",
+                            "truncation": 0.08,
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    vault_db = tmp_path / "alpha_vault.db"
+    con = sqlite3.connect(str(vault_db))
+    try:
+        con.execute("CREATE TABLE ai_tuned_ingest_history (candidate_hash TEXT PRIMARY KEY, batch_id TEXT, dispatched_at_utc TEXT)")
+        expected_hash = _candidate_hash("USA", expr, 4, "SUBINDUSTRY", 0.08)
+        con.execute("INSERT INTO ai_tuned_ingest_history VALUES (?, 'test_b1', '2027-01-01T00:00:00Z')", (expected_hash,))
+        con.commit()
+    finally:
+        con.close()
+
+    st = get_ai_tuned_pool_stats(vault_db, pool_dir=pool_dir)
+    assert st["total_valid"] == 1
+    assert st["pending"] == 0
+
+    monkeypatch.setenv("BRAIN_ALLOW_AI_POOL_PRUNE", "1")
+    pruned = prune_dispatched_ai_tuned_batches(
+        vault_db,
+        pool_dir=pool_dir,
+        max_age_days=1,
+        now_utc=datetime.now(timezone.utc) + timedelta(days=5),
+    )
+    assert len(pruned) == 1

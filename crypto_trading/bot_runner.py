@@ -3186,17 +3186,34 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
 
         _tf_sec_sig_map = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600, "12h": 43200, "1d": 86400}
         _tf_sec_sig = int(_tf_sec_sig_map.get(str(_tf_exec).strip().lower(), 0))
+        _sig_idx_pos = -1
+        if _tf_sec_sig >= 3600 and df_exec is not None and len(df_exec) >= 2:
+            try:
+                _lb_ts_raw = df_exec.index[-1]
+                _lb_dt = _lb_ts_raw.to_pydatetime() if hasattr(_lb_ts_raw, "to_pydatetime") else (
+                    _lb_ts_raw if isinstance(_lb_ts_raw, datetime) else datetime.fromisoformat(str(_lb_ts_raw).replace("Z", "+00:00"))
+                )
+                if _lb_dt.tzinfo is None:
+                    _lb_dt = _lb_dt.replace(tzinfo=timezone.utc)
+                else:
+                    _lb_dt = _lb_dt.astimezone(timezone.utc)
+                _bar_age_sec = (datetime.now(timezone.utc) - _lb_dt).total_seconds()
+                if 0.0 <= _bar_age_sec < float(_tf_sec_sig):
+                    _sig_idx_pos = -2
+            except Exception as _cb_exc:
+                _logger.debug("closed-bar detection skipped for %s: %s", self.symbol, _cb_exc)
         _strat_cache_key: tuple[Any, ...] | None = None
         if _tf_sec_sig >= 3600 and df_exec is not None and len(df_exec) >= 3 and "Close" in df_exec.columns:
             try:
-                _btc_k = str(btc_df.index[-2]) if (btc_df is not None and len(btc_df) >= 2) else ""
+                _btc_k = str(btc_df.index[_sig_idx_pos]) if (btc_df is not None and len(btc_df) >= 2) else ""
                 _dvol_k = round(float(dvol_z), 3) if dvol_z is not None else None
                 _strat_cache_key = (
                     str(_tf_exec),
                     id(self.strategy),
+                    int(_sig_idx_pos),
                     int(len(df_exec)),
-                    str(df_exec.index[-2]),
-                    round(float(df_exec["Close"].iloc[-2]), 6),
+                    str(df_exec.index[_sig_idx_pos]),
+                    round(float(df_exec["Close"].iloc[_sig_idx_pos]), 6),
                     _btc_k,
                     _dvol_k,
                 )
@@ -3229,22 +3246,8 @@ class CryptoTradingBot(PaperBrokerMixin, PositionLifecycleMixin):
                 self._cached_strat_key = _strat_cache_key
                 self._cached_strat_df = df_strat
         _live_bar_raw = df_exec.iloc[-1] if (df_exec is not None and len(df_exec) > 0) else df_strat.iloc[-1]
-        _sig_idx_pos = -1
-        if _tf_sec_sig >= 3600 and len(df_strat) >= 2:
-            try:
-                _lb_ts_raw = df_strat.index[-1]
-                _lb_dt = _lb_ts_raw.to_pydatetime() if hasattr(_lb_ts_raw, "to_pydatetime") else (
-                    _lb_ts_raw if isinstance(_lb_ts_raw, datetime) else datetime.fromisoformat(str(_lb_ts_raw).replace("Z", "+00:00"))
-                )
-                if _lb_dt.tzinfo is None:
-                    _lb_dt = _lb_dt.replace(tzinfo=timezone.utc)
-                else:
-                    _lb_dt = _lb_dt.astimezone(timezone.utc)
-                _bar_age_sec = (datetime.now(timezone.utc) - _lb_dt).total_seconds()
-                if 0.0 <= _bar_age_sec < float(_tf_sec_sig):
-                    _sig_idx_pos = -2
-            except Exception as _cb_exc:
-                _logger.debug("closed-bar detection skipped for %s: %s", self.symbol, _cb_exc)
+        if len(df_strat) < 2:
+            _sig_idx_pos = -1
         curr = df_strat.iloc[_sig_idx_pos]
         _closed_bar_px = float(_live_bar_raw["Close"])
         current_price = self._fetch_live_mark_price(_closed_bar_px)
