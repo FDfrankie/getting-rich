@@ -15,12 +15,15 @@ REGIME_PRIOR_BUDGETS: dict[str, dict[str, float]] = {
 }
 
 
+_P672_REGIME_ALLOC_GUARD = True
+
+
 def _finite_float(val: Any, default: float) -> float:
     if val is None or isinstance(val, bool):
         return default
     try:
         out = float(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return out if math.isfinite(out) else default
 
@@ -174,8 +177,10 @@ def allocate_regime_sleeve_budgets(
     enable_sleeve_c: bool = True,
 ) -> dict[str, Any]:
     rm = regime_metrics if isinstance(regime_metrics, Mapping) else {}
-    reg = str(rm.get("regime") or "TRANSITION").upper()
-    prior = dict(REGIME_PRIOR_BUDGETS.get(reg, REGIME_PRIOR_BUDGETS["TRANSITION"]))
+    reg = str(rm.get("regime") or "TRANSITION").strip().upper()
+    if reg not in REGIME_PRIOR_BUDGETS:
+        reg = "TRANSITION"
+    prior = dict(REGIME_PRIOR_BUDGETS[reg])
     if not enable_sleeve_b:
         prior["sleeve_b_squeeze"] = 0.0
     if not enable_sleeve_c:
@@ -186,25 +191,26 @@ def allocate_regime_sleeve_budgets(
     rp_weights = dict(prior)
     shrink_used = 0.0
     if isinstance(sleeve_returns_df, pd.DataFrame) and len(sleeve_returns_df) >= 30:
+        dedup_sleeves = sleeve_returns_df.loc[:, ~sleeve_returns_df.columns.duplicated()]
         cols = [
             c
             for c in prior.keys()
-            if c in sleeve_returns_df.columns
+            if c in dedup_sleeves.columns
             and (enable_sleeve_b or c != "sleeve_b_squeeze")
             and (enable_sleeve_c or c != "sleeve_c_neutral")
         ]
         if len(cols) >= 2:
             sub = (
-                sleeve_returns_df[cols]
+                dedup_sleeves[cols]
                 .apply(pd.to_numeric, errors="coerce")
                 .replace([np.inf, -np.inf], np.nan)
                 .dropna()
             )
             if len(sub) >= 20:
                 sigma, shrink_used = compute_ledoit_wolf_shrinkage_cov(sub, bars_per_year=365.0, ewma_halflife=60)
-                diag_v = np.maximum(np.diag(sigma), 1e-6)
+                diag_v = np.maximum(np.nan_to_num(np.diag(sigma), nan=0.16, posinf=0.16, neginf=1e-6), 1e-6)
                 std_v = np.sqrt(diag_v)
-                corr_m = np.clip(sigma / np.outer(std_v, std_v), -1.0, 1.0)
+                corr_m = np.clip(np.nan_to_num(sigma / np.outer(std_v, std_v), nan=0.0, posinf=1.0, neginf=-1.0), -1.0, 1.0)
                 raw_rp = np.zeros(len(cols), dtype=float)
                 for i in range(len(cols)):
                     pos_c = sum(max(0.0, float(corr_m[i, j])) for j in range(len(cols)) if j != i)
@@ -285,15 +291,20 @@ def net_cross_sleeve_target_weights(
                 continue
             try:
                 wf = float(w_raw)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             if not math.isfinite(wf):
                 continue
             contrib = b * wf
             if not math.isfinite(contrib):
                 continue
-            gross_before += abs(contrib)
-            net_map[str(sym)] += contrib
+            sym_key = str(sym)
+            next_net = net_map[sym_key] + contrib
+            next_gross = gross_before + abs(contrib)
+            if not (math.isfinite(next_net) and math.isfinite(next_gross)):
+                continue
+            gross_before = next_gross
+            net_map[sym_key] = next_net
 
     target_vol_f = max(0.0, _finite_float(target_portfolio_vol, 0.32))
     bars_f = max(1.0, _finite_float(bars_per_year, 365.0))
@@ -304,9 +315,10 @@ def net_cross_sleeve_target_weights(
     exp_vol = 0.0
     scale = 1.0
     if isinstance(returns_df, pd.DataFrame) and not returns_df.empty:
-        common_cols = [s for s in all_syms if s in returns_df.columns]
-        if len(common_cols) >= 1 and len(returns_df) >= 15:
-            sigma, _ = compute_ledoit_wolf_shrinkage_cov(returns_df[common_cols], bars_per_year=bars_f)
+        dedup_ret = returns_df.loc[:, ~returns_df.columns.duplicated()]
+        common_cols = [s for s in all_syms if s in dedup_ret.columns]
+        if len(common_cols) >= 1 and len(dedup_ret) >= 15:
+            sigma, _ = compute_ledoit_wolf_shrinkage_cov(dedup_ret[common_cols], bars_per_year=bars_f)
             w_sub = np.array([net_map[s] for s in common_cols], dtype=float)
             p_var = float(w_sub @ sigma @ w_sub)
             exp_vol = math.sqrt(max(p_var, 0.0)) if math.isfinite(p_var) else 0.0
@@ -317,8 +329,11 @@ def net_cross_sleeve_target_weights(
 
     scaled_vec = w_vec * scale
     eff_port_vol = exp_vol * scale
+    if not (np.all(np.isfinite(scaled_vec)) and math.isfinite(eff_port_vol)):
+        scaled_vec = np.zeros_like(w_vec)
+        eff_port_vol = 0.0
     gross_scaled = float(np.sum(np.abs(scaled_vec)))
-    if max_gross_f <= 0.0:
+    if max_gross_f <= 0.0 or not math.isfinite(gross_scaled):
         scaled_vec = np.zeros_like(scaled_vec)
         eff_port_vol = 0.0
         gross_scaled = 0.0
@@ -334,8 +349,18 @@ def net_cross_sleeve_target_weights(
         gross_scaled = float(np.sum(np.abs(scaled_vec)))
 
     gross_after_raw = float(np.sum(np.abs(w_vec)))
-    savings_pct = ((gross_before - gross_after_raw) / gross_before * 100.0) if gross_before > 1e-12 else 0.0
-    final_weights = {s: round(float(wv), 6) for s, wv in zip(all_syms, scaled_vec) if abs(wv) > 1e-6}
+    if not math.isfinite(gross_after_raw):
+        gross_after_raw = 0.0
+    savings_pct = (
+        ((gross_before - gross_after_raw) / gross_before * 100.0)
+        if math.isfinite(gross_before) and gross_before > 1e-12
+        else 0.0
+    )
+    final_weights = {
+        s: round(float(wv), 6)
+        for s, wv in zip(all_syms, scaled_vec)
+        if math.isfinite(float(wv)) and abs(wv) > 1e-6
+    }
     return {
         "net_weights": final_weights,
         "gross_before_netting": round(float(gross_before), 6),

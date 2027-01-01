@@ -11,6 +11,7 @@ from pathlib import Path
 import sqlite3
 import threading
 from typing import Any, Mapping
+from urllib.parse import quote as _url_quote
 
 from quant_core.io_utils import atomic_write_json
 
@@ -38,6 +39,7 @@ def _compact_symbol(raw: str) -> str:
 
 
 _P652_CFE_JSON_SANITIZE_AND_GUARD = True
+_P679_CFE_SAFE_INT_AND_SQLITE_URI_GUARD = True
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -46,8 +48,47 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
     try:
         f = float(val)
         return f if math.isfinite(f) else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
+
+
+def _safe_int(val: Any, default: int = 0, *, minimum: int | None = None) -> int:
+    if val is None or isinstance(val, bool):
+        res = default
+    else:
+        try:
+            f = float(val)
+            res = int(f) if math.isfinite(f) else default
+        except (TypeError, ValueError, OverflowError):
+            res = default
+    return max(minimum, res) if minimum is not None else res
+
+
+def _sqlite_ro_uri(db_path: Path) -> str:
+    return f"file:{_url_quote(db_path.resolve().as_posix(), safe='/: '.strip())}?mode=ro"
+
+
+def _persist_retrain_attempt(
+    meta_path: Path,
+    prev_meta: Mapping[str, Any],
+    last_attempt_rows: int,
+    last_attempt_utc: str,
+) -> None:
+    if not (meta_path.is_file() and prev_meta):
+        return
+    try:
+        meta_upd = dict(prev_meta)
+        meta_upd["last_retrain_attempt_total_rows"] = last_attempt_rows
+        meta_upd["last_retrain_attempt_utc"] = last_attempt_utc
+        atomic_write_json(
+            meta_path,
+            _sanitize_json_payload(meta_upd),
+            indent=2,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    except Exception as exc:
+        _logger.debug("last_retrain_attempt metadata write skipped: %s", exc)
 
 
 def _sanitize_json_payload(obj: Any) -> Any:
@@ -66,7 +107,7 @@ def _count_funnel_rows(db_path: Path) -> int:
     if not db_path.is_file():
         return 0
     try:
-        with closing(sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=10.0)) as conn:
+        with closing(sqlite3.connect(_sqlite_ro_uri(db_path), uri=True, timeout=10.0)) as conn:
             conn.execute("PRAGMA busy_timeout=10000")
             row = conn.execute(
                 "SELECT COUNT(*) FROM funnel_reference_db WHERE expression IS NOT NULL AND expression != ''"
@@ -120,7 +161,7 @@ def _read_crypto_live_stats_with_hygiene(state_dir: Path) -> tuple[str, dict[str
         if not db_p.is_file():
             continue
         try:
-            with closing(sqlite3.connect(f"file:{db_p.as_posix()}?mode=ro", uri=True, timeout=10.0)) as conn:
+            with closing(sqlite3.connect(_sqlite_ro_uri(db_p), uri=True, timeout=10.0)) as conn:
                 conn.execute("PRAGMA busy_timeout=10000")
                 tbls = {
                     str(r[0])
@@ -238,7 +279,7 @@ def run_brain_feedback_cycle(
     prev_meta = _read_json_dict(meta_path)
     prev_state = _read_json_dict(state_path)
     prev_brain_state = prev_state.get("brain") if isinstance(prev_state.get("brain"), Mapping) else {}
-    prev_rows = int(prev_meta.get("train_rows") or 0) + int(prev_meta.get("val_rows") or 0)
+    prev_rows = _safe_int(prev_meta.get("train_rows"), 0, minimum=0) + _safe_int(prev_meta.get("val_rows"), 0, minimum=0)
     new_rows = max(0, total_rows - prev_rows)
     model_missing = not pkl_path.is_file()
     prev_corr_auc = _safe_float(prev_meta.get("corr_auc"), 0.0)
@@ -251,7 +292,7 @@ def run_brain_feedback_cycle(
     for _sk, _sv in prev_slices.items():
         if not isinstance(_sv, Mapping):
             continue
-        _sn = int(_sv.get("n") or 0)
+        _sn = _safe_int(_sv.get("n"), 0, minimum=0)
         _spr = _safe_float(_sv.get("pos_rate"), 0.0)
         _spos = int(round(_sn * _spr))
         _sauc = _sv.get("auc")
@@ -267,8 +308,8 @@ def run_brain_feedback_cycle(
         or has_inverted_slice
     )
     last_attempt_rows = max(
-        int(prev_brain_state.get("last_retrain_attempt_total_rows") or 0),
-        int(prev_meta.get("last_retrain_attempt_total_rows") or 0),
+        _safe_int(prev_brain_state.get("last_retrain_attempt_total_rows"), 0, minimum=0),
+        _safe_int(prev_meta.get("last_retrain_attempt_total_rows"), 0, minimum=0),
     )
     last_attempt_utc = str(
         prev_brain_state.get("last_retrain_attempt_utc")
@@ -276,7 +317,7 @@ def run_brain_feedback_cycle(
         or ""
     )
     already_attempted_at_rows = bool(last_attempt_rows > 0 and total_rows <= last_attempt_rows)
-    _corr_deg_cooldown_sec = max(0, int(os.getenv("BRAIN_CORR_DEGRADED_RETRAIN_COOLDOWN_SEC", "1800") or 1800))
+    _corr_deg_cooldown_sec = _safe_int(os.getenv("BRAIN_CORR_DEGRADED_RETRAIN_COOLDOWN_SEC", "1800"), 1800, minimum=0)
     _corr_deg_cooling = False
     if corr_degraded and last_attempt_utc and _corr_deg_cooldown_sec > 0:
         try:
@@ -296,8 +337,8 @@ def run_brain_feedback_cycle(
             or (
                 (not already_attempted_at_rows)
                 and (
-                    ((corr_degraded and (not _corr_deg_cooling)) and new_rows >= max(1, min(20, int(min_new_rows))))
-                    or new_rows >= max(1, int(min_new_rows))
+                    ((corr_degraded and (not _corr_deg_cooling)) and new_rows >= min(20, _safe_int(min_new_rows, 80, minimum=1)))
+                    or new_rows >= _safe_int(min_new_rows, 80, minimum=1)
                 )
             )
         )
@@ -330,40 +371,19 @@ def run_brain_feedback_cycle(
                     calibrator_kind = str(model_summary.get("calibrator_kind") or (model_summary.get("corr_calibration") or {}).get("calibrator_kind") or calibrator_kind)
                     estimator_kind = str(model_summary.get("estimator_kind") or estimator_kind)
                 else:
-                    if meta_path.is_file() and prev_meta:
-                        try:
-                            _meta_upd = dict(prev_meta)
-                            _meta_upd["last_retrain_attempt_total_rows"] = last_attempt_rows
-                            _meta_upd["last_retrain_attempt_utc"] = last_attempt_utc
-                            atomic_write_json(meta_path, _meta_upd, indent=2, ensure_ascii=False, allow_nan=False)
-                        except Exception as _mu_exc:
-                            _logger.debug("last_retrain_attempt metadata write skipped: %s", _mu_exc)
+                    _persist_retrain_attempt(meta_path, prev_meta, last_attempt_rows, last_attempt_utc)
                     if not model_summary:
                         model_summary = res
             else:
                 last_attempt_rows = total_rows
                 last_attempt_utc = datetime.now(timezone.utc).isoformat()
                 train_error = str(res.get("error") or res.get("reason") or "RETRAIN_NOT_OK")
-                if meta_path.is_file() and prev_meta:
-                    try:
-                        _meta_upd = dict(prev_meta)
-                        _meta_upd["last_retrain_attempt_total_rows"] = last_attempt_rows
-                        _meta_upd["last_retrain_attempt_utc"] = last_attempt_utc
-                        atomic_write_json(meta_path, _meta_upd, indent=2, ensure_ascii=False, allow_nan=False)
-                    except Exception as _mu_exc:
-                        _logger.debug("last_retrain_attempt metadata write skipped: %s", _mu_exc)
+                _persist_retrain_attempt(meta_path, prev_meta, last_attempt_rows, last_attempt_utc)
         except Exception as _tr_exc:
             last_attempt_rows = total_rows
             last_attempt_utc = datetime.now(timezone.utc).isoformat()
             train_error = f"{type(_tr_exc).__name__}: {_tr_exc}"
-            if meta_path.is_file() and prev_meta:
-                try:
-                    _meta_upd = dict(prev_meta)
-                    _meta_upd["last_retrain_attempt_total_rows"] = last_attempt_rows
-                    _meta_upd["last_retrain_attempt_utc"] = last_attempt_utc
-                    atomic_write_json(meta_path, _meta_upd, indent=2, ensure_ascii=False, allow_nan=False)
-                except Exception as _mu_exc:
-                    _logger.debug("last_retrain_attempt metadata write skipped: %s", _mu_exc)
+            _persist_retrain_attempt(meta_path, prev_meta, last_attempt_rows, last_attempt_utc)
             _logger.warning("train_brain_surrogate_models failed; keeping prev_meta: %s", train_error)
 
     prior_shift_refreshed = False
@@ -550,13 +570,9 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path, *, min_boost_prof
             ns = _normalize_symbol(str(p.get("symbol") or ""))
             if ns:
                 active_syms.add(ns)
-                raw_tr = p.get("full_trades")
-                if raw_tr is not None and not isinstance(raw_tr, bool):
-                    try:
-                        tr_i = int(raw_tr)
-                        profile_trades_by_sym[ns] = max(profile_trades_by_sym.get(ns, 0), tr_i)
-                    except (TypeError, ValueError) as _exc_l415:
-                        _logger.debug("Suppressed %s at continuous_feedback_engine.py:415: %s", type(_exc_l415).__name__, _exc_l415)
+                tr_i = _safe_int(p.get("full_trades"), -1)
+                if tr_i >= 0:
+                    profile_trades_by_sym[ns] = max(profile_trades_by_sym.get(ns, 0), tr_i)
 
     rp_weights = _symbol_weights_from_risk_parity(rp_data)
     port_sharpe = _safe_float(rp_data.get("portfolio_sharpe"), 0.0)
@@ -580,7 +596,7 @@ def run_crypto_feedback_cycle(base_dir: Path, state_dir: Path, *, min_boost_prof
                 low_sample_blocked.append(nsym)
         st = live_stats.get(nsym)
         if st:
-            tc = int(st.get("trades_count") or 0)
+            tc = _safe_int(st.get("trades_count"), 0, minimum=0)
             net = _safe_float(st.get("net_pnl_usdt"), 0.0)
             pf = _safe_float(st.get("profit_factor"), 0.0)
             wr = _safe_float(st.get("win_rate"), 0.0)
@@ -646,7 +662,7 @@ def load_symbol_feedback_multiplier(symbol: str, *, state_path: Path | None = No
                 else:
                     try:
                         raw_vol_scale = float(raw_vol_obj)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         raw_vol_scale = 1.0
                     if not math.isfinite(raw_vol_scale):
                         vol_scale = 1.0
@@ -725,7 +741,7 @@ def run_continuous_feedback_cycle(
                 _evq_usa_d0_pend = 0
                 _evq_eur_d1_pend = 0
                 if _evq_p.is_file():
-                    _ec = _sq_evq.connect(f"file:{_evq_p.as_posix()}?mode=ro", uri=True, timeout=3.0)
+                    _ec = _sq_evq.connect(_sqlite_ro_uri(_evq_p), uri=True, timeout=3.0)
                     try:
                         _evq_pend = int(_ec.execute("SELECT COUNT(*) FROM ev_priority_queue WHERE status = 'PENDING'").fetchone()[0] or 0)
                         _evq_usa_d0_pend = int(
@@ -921,7 +937,7 @@ def run_continuous_feedback_cycle(
                     _osm_pnl: dict[str, list[float]] = {}
                     _v_db_osm = st_dir / "alpha_vault.db"
                     if _v_db_osm.is_file():
-                        _conn_osm = _sq_osm.connect(f"file:{_v_db_osm.as_posix()}?mode=ro", uri=True, timeout=10.0)
+                        _conn_osm = _sq_osm.connect(_sqlite_ro_uri(_v_db_osm), uri=True, timeout=10.0)
                         try:
                             _rows_osm = _conn_osm.execute(
                                 "SELECT c.alpha_id, c.region, c.delay, c.pnl_diffs_json, q.sharpe, q.fitness, q.turnover "

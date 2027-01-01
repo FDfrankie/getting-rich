@@ -12,12 +12,15 @@ _logger = logging.getLogger(__name__)
 DEFAULT_DUST_NOTIONAL_USDT: float = 5.0
 
 
+_P674_RISK_ALLOCATOR_OVERFLOW_AND_MAPPING_GUARD = True
+
+
 def _safe_finite_float(val: Any, default: float) -> float:
     if val is None or isinstance(val, bool):
         return default
     try:
         out = float(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return out if math.isfinite(out) else default
 
@@ -38,7 +41,7 @@ def compute_conformal_var_leverage_cap(
     _cvar_vals = []
     _p403_cvar_marker = "P403_RISK_ALLOCATOR_STR_SERIES_GUARD"
     _p414_cvar_marker = "P414_RISK_ALLOCATOR_CVAR_BYTEARRAY_AND_VOL_RATIO_GUARD"
-    if returns_series is not None and not isinstance(returns_series, (str, bytes, bytearray)):
+    if returns_series is not None and not isinstance(returns_series, (str, bytes, bytearray, Mapping)):
         try:
             for _item in returns_series:
                 if _is_finite_number(_item):
@@ -111,7 +114,7 @@ def _is_finite_number(val: Any) -> bool:
         return False
     try:
         return math.isfinite(float(val))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
@@ -119,7 +122,11 @@ def _parse_bool_flag(val: Any) -> bool:
     if isinstance(val, bool):
         return val
     if isinstance(val, (int, float)):
-        return math.isfinite(float(val)) and float(val) != 0.0
+        try:
+            fv = float(val)
+        except OverflowError:
+            return False
+        return math.isfinite(fv) and fv != 0.0
     if isinstance(val, str):
         return val.strip().lower() in {"1", "true", "yes", "on"}
     return False
@@ -271,7 +278,7 @@ class PortfolioRiskAllocator:
             return
         try:
             val = float(new_equity_usdt)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return
         if not math.isfinite(val):
             return
@@ -589,7 +596,7 @@ def compute_wasserstein_cvar_cap(
     alpha_f = min(1.0, float(alpha))
     vals_list: list[float] = []
     _p414_wass_marker = "P414_RISK_ALLOCATOR_WASS_ALPHA_CLAMP_AND_SUM_GUARD"
-    if returns_series is not None and not isinstance(returns_series, (str, bytes, bytearray)):
+    if returns_series is not None and not isinstance(returns_series, (str, bytes, bytearray, Mapping)):
         try:
             _wass_iter = iter(returns_series)
         except TypeError:
@@ -599,7 +606,7 @@ def compute_wasserstein_cvar_cap(
                 continue
             try:
                 fx = float(x)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             if math.isfinite(fx):
                 vals_list.append(side_sign * fx)

@@ -132,8 +132,12 @@ class ArtifactRegistry:
         quarantine_move: bool = True,
     ) -> Tuple[bool, str]:
         _p401_gov_guard = "P401_GOVERNANCE_ISFILE_AND_OSERROR_GUARD"
-        if not artifact_path or not os.path.isfile(artifact_path):
+        if not isinstance(artifact_path, (str, os.PathLike)):
             return False, "ARTIFACT_NOT_FOUND"
+        artifact_str = os.fspath(artifact_path)
+        if not isinstance(artifact_str, str) or not artifact_str.strip() or not os.path.isfile(artifact_str):
+            return False, "ARTIFACT_NOT_FOUND"
+        artifact_path = artifact_str
 
         def _transfer(src: str, dst: str) -> None:
             if os.path.abspath(src) == os.path.abspath(dst):
@@ -141,10 +145,16 @@ class ArtifactRegistry:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             (shutil.move if quarantine_move else shutil.copy2)(src, dst)
 
-        if not manifest_path or not os.path.isfile(manifest_path):
+        manifest_str: Optional[str] = None
+        if isinstance(manifest_path, (str, os.PathLike)):
+            cand_m = os.fspath(manifest_path)
+            if isinstance(cand_m, str) and cand_m.strip():
+                manifest_str = cand_m
+        if not manifest_str or not os.path.isfile(manifest_str):
             dest = os.path.join(self.legacy_unverified_dir, os.path.basename(artifact_path))
             _transfer(artifact_path, dest)
             return False, f"QUARANTINED_TO_{dest}"
+        manifest_path = manifest_str
 
         try:
             with open(manifest_path, "r", encoding="utf-8") as f:
@@ -162,15 +172,21 @@ class ArtifactRegistry:
             _transfer(artifact_path, dest)
             return False, f"WEIGHTS_ONLY_REQUIRED_QUARANTINED_TO_{dest}"
 
-        actual_sha = compute_file_sha256(artifact_path)
+        try:
+            actual_sha = compute_file_sha256(artifact_path)
+        except OSError:
+            return False, "ARTIFACT_READ_ERROR"
         if not _safe_sha256_match(actual_sha, manifest.weights_sha256):
             dest = os.path.join(self.legacy_unverified_dir, f"tampered_{os.path.basename(artifact_path)}")
             _transfer(artifact_path, dest)
             return False, f"SHA256_MISMATCH_QUARANTINED_TO_{dest}"
 
         if str(manifest.framework or "").strip().lower() == "pytorch":
-            with open(artifact_path, "rb") as _fh:
-                _head = _fh.read(4)
+            try:
+                with open(artifact_path, "rb") as _fh:
+                    _head = _fh.read(4)
+            except OSError:
+                return False, "ARTIFACT_READ_ERROR"
             _is_torch_binary = (
                 _head[:2] == b"PK"
                 or _head[:1] == b"\x80"
@@ -335,10 +351,34 @@ def validate_model_manifest(
     expected_hash = manifest.get("weights_sha256") or manifest.get("artifact_sha256") or manifest.get("sha256")
     if not expected_hash:
         return ManifestDecision(False, "ARTIFACT_HASH_MISSING", "no model hash", manifest)
-    actual_hash = sha256_file(model)
+    try:
+        actual_hash = sha256_file(model)
+    except OSError as exc:
+        return ManifestDecision(False, "ARTIFACT_READ_ERROR", type(exc).__name__, manifest)
     if not _safe_sha256_match(actual_hash, expected_hash):
         return ManifestDecision(False, "ARTIFACT_HASH_MISMATCH", actual_hash, manifest)
     return ManifestDecision(True, "APPROVED", "manifest and artifact verified", manifest)
+
+
+_P672_GOV_GATE_GUARD = True
+
+
+def _strict_gate_float(raw: Any, default: float) -> float:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise TypeError("boolean metric not allowed")
+    return float(raw)
+
+
+def _is_truthy_live_flag(raw: Any) -> bool:
+    if raw is True:
+        return True
+    if isinstance(raw, str):
+        return raw.strip().lower() in {"true", "1", "yes", "on"}
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return math.isfinite(float(raw)) and float(raw) != 0.0
+    return False
 
 
 def validate_multi_sleeve_promotion_gate(
@@ -352,23 +392,53 @@ def validate_multi_sleeve_promotion_gate(
 ) -> dict[str, Any]:
     reasons: list[str] = []
     if not isinstance(metrics, dict):
-        return {"approved": False, "mode": "SHADOW_ONLY", "reasons": ["INVALID_METRICS_PAYLOAD"]}
+        return {
+            "approved": False,
+            "mode": "SHADOW_ONLY",
+            "live_order_entry_approved": False,
+            "reasons": ["INVALID_METRICS_PAYLOAD"],
+        }
     try:
-        sh2 = float(metrics.get("sharpe_2x", 0.0) or 0.0)
-        pbo = float(metrics.get("cscv_pbo", 1.0) if metrics.get("cscv_pbo") is not None else 1.0)
-        corr = abs(float(metrics.get("corr_vs_trend", 1.0) if metrics.get("corr_vs_trend") is not None else 1.0))
-        dsr = float(metrics.get("dsr_2x", metrics.get("dsr", 0.0)) or 0.0)
-    except (TypeError, ValueError):
-        return {"approved": False, "mode": "SHADOW_ONLY", "reasons": ["NON_NUMERIC_METRICS"]}
-    if not (math.isfinite(sh2) and sh2 > float(min_sharpe_2x)):
-        reasons.append(f"SHARPE_2X_LOW({sh2:.3f}<={min_sharpe_2x:.2f})")
-    if not (math.isfinite(pbo) and pbo < float(max_cscv_pbo)):
-        reasons.append(f"CSCV_PBO_HIGH({pbo:.3f}>={max_cscv_pbo:.2f})")
-    if not (math.isfinite(corr) and corr < float(max_abs_corr)):
-        reasons.append(f"CORR_TOO_HIGH({corr:.3f}>={max_abs_corr:.2f})")
-    if not (math.isfinite(dsr) and dsr > float(min_dsr)):
-        reasons.append(f"DSR_LOW({dsr:.3f}<={min_dsr:.2f})")
-    if require_testnet_only and metrics.get("live_order_entry_approved") is True:
+        min_sh2_f = _strict_gate_float(min_sharpe_2x, 0.60)
+        max_pbo_f = _strict_gate_float(max_cscv_pbo, 0.25)
+        max_corr_f = _strict_gate_float(max_abs_corr, 0.25)
+        min_dsr_f = _strict_gate_float(min_dsr, 0.50)
+    except (TypeError, ValueError, OverflowError):
+        return {
+            "approved": False,
+            "mode": "SHADOW_ONLY",
+            "live_order_entry_approved": False,
+            "reasons": ["INVALID_GATE_THRESHOLDS"],
+        }
+    if not all(math.isfinite(x) for x in (min_sh2_f, max_pbo_f, max_corr_f, min_dsr_f)):
+        return {
+            "approved": False,
+            "mode": "SHADOW_ONLY",
+            "live_order_entry_approved": False,
+            "reasons": ["INVALID_GATE_THRESHOLDS"],
+        }
+    try:
+        sh2 = _strict_gate_float(metrics.get("sharpe_2x"), 0.0)
+        pbo = _strict_gate_float(metrics.get("cscv_pbo"), 1.0)
+        corr = abs(_strict_gate_float(metrics.get("corr_vs_trend"), 1.0))
+        raw_dsr = metrics.get("dsr_2x") if metrics.get("dsr_2x") is not None else metrics.get("dsr")
+        dsr = _strict_gate_float(raw_dsr, 0.0)
+    except (TypeError, ValueError, OverflowError):
+        return {
+            "approved": False,
+            "mode": "SHADOW_ONLY",
+            "live_order_entry_approved": False,
+            "reasons": ["NON_NUMERIC_METRICS"],
+        }
+    if not (math.isfinite(sh2) and sh2 > min_sh2_f):
+        reasons.append(f"SHARPE_2X_LOW({sh2:.3f}<={min_sh2_f:.2f})")
+    if not (math.isfinite(pbo) and 0.0 <= pbo < max_pbo_f):
+        reasons.append(f"CSCV_PBO_HIGH({pbo:.3f}>={max_pbo_f:.2f})")
+    if not (math.isfinite(corr) and corr < max_corr_f):
+        reasons.append(f"CORR_TOO_HIGH({corr:.3f}>={max_corr_f:.2f})")
+    if not (math.isfinite(dsr) and dsr > min_dsr_f):
+        reasons.append(f"DSR_LOW({dsr:.3f}<={min_dsr_f:.2f})")
+    if require_testnet_only and _is_truthy_live_flag(metrics.get("live_order_entry_approved")):
         reasons.append("LIVE_ORDER_ENTRY_MUST_REMAIN_FALSE")
     approved = len(reasons) == 0
     return {

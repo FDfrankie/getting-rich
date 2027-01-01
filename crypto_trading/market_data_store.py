@@ -37,20 +37,26 @@ EXTRA_COLS: tuple[str, ...] = (
 )
 
 
+_MIN_VALID_OPENTIME_MS = -9_000_000_000_000
+_MAX_VALID_OPENTIME_MS = 9_000_000_000_000
+
+
 def backfill_timestamps(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty or "OpenTime" not in df.columns:
         return df
     out = df.copy()
     if "Timestamp" not in out.columns:
         ot_num = pd.to_numeric(out["OpenTime"], errors="coerce").replace([float("inf"), float("-inf")], pd.NA)
-        out["Timestamp"] = pd.to_datetime(ot_num, unit="ms", utc=True).dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
+        ot_safe = ot_num.where((ot_num >= _MIN_VALID_OPENTIME_MS) & (ot_num <= _MAX_VALID_OPENTIME_MS), pd.NA)
+        out["Timestamp"] = pd.to_datetime(ot_safe, unit="ms", utc=True, errors="coerce").dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
         return out
     ts_str = out["Timestamp"].astype(str).str.strip()
     ts_blank = out["Timestamp"].isna() | ts_str.isin(["", "nan", "NaN", "None", "NaT"])
     if bool(ts_blank.any()):
         ot_num = pd.to_numeric(out.loc[ts_blank, "OpenTime"], errors="coerce").replace([float("inf"), float("-inf")], pd.NA)
+        ot_safe = ot_num.where((ot_num >= _MIN_VALID_OPENTIME_MS) & (ot_num <= _MAX_VALID_OPENTIME_MS), pd.NA)
         out["Timestamp"] = out["Timestamp"].astype("object")
-        out.loc[ts_blank, "Timestamp"] = pd.to_datetime(ot_num, unit="ms", utc=True).dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
+        out.loc[ts_blank, "Timestamp"] = pd.to_datetime(ot_safe, unit="ms", utc=True, errors="coerce").dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
     return out
 
 
@@ -58,9 +64,10 @@ def normalize_ohlcv_df(df: pd.DataFrame, *, columns: Sequence[str] | None = None
     target_cols = tuple(columns) if columns else OHLCV_CANONICAL_COLS
     out = df.copy()
     if "OpenTime" in out.columns:
-        out["OpenTime"] = pd.to_numeric(out["OpenTime"], errors="coerce").replace([float("inf"), float("-inf")], pd.NA)
-        out = out.dropna(subset=["OpenTime"])
-        out["OpenTime"] = out["OpenTime"].astype("int64")
+        ot_num = pd.to_numeric(out["OpenTime"], errors="coerce").replace([float("inf"), float("-inf")], pd.NA)
+        valid_mask = ot_num.notna() & (ot_num >= _MIN_VALID_OPENTIME_MS) & (ot_num <= _MAX_VALID_OPENTIME_MS)
+        out = out.loc[valid_mask].copy()
+        out["OpenTime"] = ot_num.loc[valid_mask].astype("int64")
         out = out.drop_duplicates(subset=["OpenTime"], keep="last").sort_values("OpenTime").reset_index(drop=True)
     out = backfill_timestamps(out)
     for col in target_cols:
@@ -104,17 +111,18 @@ def load_ohlcv_cached(
         try:
             _tf = float(ttl_sec)
             eff_ttl = max(0.0, _tf) if math.isfinite(_tf) else 15.0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             eff_ttl = 15.0
     try:
         st = csv_p.stat()
         file_sig = (int(st.st_mtime_ns), int(st.st_size))
     except OSError:
         file_sig = (-1, -1)
-    with _CACHE_LOCK:
-        hit = _OHLCV_MEM_CACHE.get(key)
-        if hit is not None and hit[1] == file_sig and (now - hit[0]) <= eff_ttl:
-            return hit[2].copy(deep=True)
+    if eff_ttl > 0.0 and file_sig != (-1, -1):
+        with _CACHE_LOCK:
+            hit = _OHLCV_MEM_CACHE.get(key)
+            if hit is not None and hit[1] == file_sig and (now - hit[0]) <= eff_ttl:
+                return hit[2].copy(deep=True)
     df = load_ohlcv(csv_p, normalize=norm_flag)
     with _CACHE_LOCK:
         if len(_OHLCV_MEM_CACHE) > 256:
@@ -130,7 +138,14 @@ def save_ohlcv(path: Path | str, df: pd.DataFrame, *, columns: Sequence[str] | N
     tmp_csv = csv_p.with_suffix(csv_p.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         out.to_csv(tmp_csv, index=False, lineterminator="\n")
-        os.replace(tmp_csv, csv_p)
+        for _attempt in range(5):
+            try:
+                os.replace(tmp_csv, csv_p)
+                break
+            except PermissionError:
+                if _attempt >= 4:
+                    raise
+                time.sleep(0.05 * (2 ** _attempt))
         _invalidate_ohlcv_cache(csv_p)
     except Exception:
         try:
@@ -151,7 +166,10 @@ def merge_and_save_ohlcv(
         return 0
     df_new = pd.DataFrame(list(new_rows))
     cols_keep = list(df_old.columns) if len(df_old.columns) else list(OHLCV_CANONICAL_COLS)
-    merged = pd.concat([df_old, df_new.reindex(columns=cols_keep)], ignore_index=True)
+    if df_old.empty:
+        merged = df_new.reindex(columns=cols_keep)
+    else:
+        merged = pd.concat([df_old, df_new.reindex(columns=cols_keep)], ignore_index=True)
     save_ohlcv(path, merged, columns=cols_keep)
     return len(new_rows)
 
@@ -173,11 +191,15 @@ def validate_cache_dir(
     for f in files:
         try:
             df = pd.read_csv(f)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
             issues.append({"file": f.name, "error": str(exc)})
             continue
         missing_cols = [c for c in OHLCV_CANONICAL_COLS if c not in df.columns]
-        ts_nan = int(df["Timestamp"].isna().sum()) if "Timestamp" in df.columns else -1
+        if "Timestamp" in df.columns:
+            _ts_s = df["Timestamp"].astype(str).str.strip()
+            ts_nan = int((df["Timestamp"].isna() | _ts_s.isin(["", "nan", "NaN", "None", "NaT"])).sum())
+        else:
+            ts_nan = -1
         ot_mono = bool(df["OpenTime"].is_monotonic_increasing) if "OpenTime" in df.columns else False
         ot_unique = bool(df["OpenTime"].is_unique) if "OpenTime" in df.columns else False
         extra_nans = {c: int(df[c].isna().sum()) for c in EXTRA_COLS if c in df.columns and int(df[c].isna().sum()) > 0}

@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import threading
 from typing import Any, Mapping
 
 _logger = logging.getLogger(__name__)
@@ -19,6 +20,33 @@ _WINDOW_ARG_RE = re.compile(
     r"\b(?:ts_delta|ts_mean|ts_std_dev|ts_sum|ts_zscore|ts_rank|ts_decay_linear|ts_delay|ts_av_diff|ts_scale|ts_skewness|ts_arg_max|ts_arg_min|ts_corr|ts_covariance|ts_regression)\s*\([^;()]+,\s*(\d+)\s*(?:,|\))",
     re.IGNORECASE,
 )
+_GBR_WINDOW_ARG_RE = re.compile(
+    r"\b(?:ts_delta|ts_mean|ts_std_dev|ts_sum|ts_zscore|ts_rank|ts_decay_linear|ts_av_diff|ts_scale|ts_skewness|ts_arg_max|ts_arg_min|ts_corr|ts_covariance|ts_regression)\s*\([^;()]+,\s*(\d+)\s*(?:,|\))",
+    re.IGNORECASE,
+)
+_TS_WINDOW_OPS: tuple[str, ...] = (
+    "ts_delta",
+    "ts_mean",
+    "ts_std_dev",
+    "ts_sum",
+    "ts_zscore",
+    "ts_rank",
+    "ts_decay_linear",
+    "ts_delay",
+    "ts_av_diff",
+    "ts_scale",
+    "ts_skewness",
+    "ts_arg_max",
+    "ts_arg_min",
+    "ts_corr",
+    "ts_covariance",
+    "ts_regression",
+)
+_TS_TWO_ARG_WINDOW_OPS: frozenset[str] = frozenset({
+    "ts_corr",
+    "ts_covariance",
+    "ts_regression",
+})
 
 _NORM_OPS: frozenset[str] = frozenset({
     "rank",
@@ -107,17 +135,20 @@ _DEFAULT_FEEDBACK_PATH = Path(__file__).resolve().parents[1] / "data_persistence
 
 
 def extract_core_fields(expression: str) -> frozenset[str]:
-    from worldquant_brain.expr_kernel import extract_data_fields as _ek_fields, try_parse_ast as _ek_try_parse
     s = str(expression or "")
-    parsed, _ = _ek_try_parse(s)
-    if parsed is not None:
-        ek_norm = [str(t).strip().lower() for t in _ek_fields(s)]
-        ek_f = [t for t in ek_norm if t not in _NON_FIELD_LOWER and not t.isdigit() and len(t) >= 3]
-        if ek_f:
-            return frozenset(ek_f)
-        ek_pv = [t for t in ek_norm if t in _BASE_PV_FIELDS]
-        if ek_pv:
-            return frozenset(ek_pv)
+    try:
+        from worldquant_brain.expr_kernel import extract_data_fields as _ek_fields, try_parse_ast as _ek_try_parse
+        parsed, _ = _ek_try_parse(s)
+        if parsed is not None:
+            ek_norm = [str(t).strip().lower() for t in _ek_fields(s)]
+            ek_f = [t for t in ek_norm if t not in _NON_FIELD_LOWER and not t.isdigit() and len(t) >= 3]
+            if ek_f:
+                return frozenset(ek_f)
+            ek_pv = [t for t in ek_norm if t in _BASE_PV_FIELDS]
+            if ek_pv:
+                return frozenset(ek_pv)
+    except Exception as _ek_exc:
+        _logger.debug("extract_core_fields expr_kernel fallback: %s", _ek_exc)
     low = s.lower()
     raw_toks = _TOKEN_RE.findall(low)
     core = {t for t in raw_toks if t not in _NON_FIELD_LOWER and not t.isdigit() and len(t) >= 3}
@@ -134,7 +165,7 @@ def _extract_delay(settings: Mapping[str, Any] | None) -> int:
         return 1
     try:
         return int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 1
 
 
@@ -146,7 +177,7 @@ def _extract_decay(settings: Mapping[str, Any] | None) -> int:
         return 0
     try:
         return int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -158,9 +189,9 @@ def _extract_truncation(settings: Mapping[str, Any] | None) -> float:
         return 0.05
     try:
         val = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.05
-    if math.isnan(val) or val < 0.0:
+    if not math.isfinite(val) or val < 0.0:
         return 0.05
     return val
 
@@ -176,89 +207,129 @@ class PreSimSevenGateGuard:
         self.vault_path = Path(vault_path) if vault_path is not None else None
         self.feedback_path = Path(feedback_path) if feedback_path is not None else None
         self.prod_corr_crowd_min_count = max(1, int(prod_corr_crowd_min_count))
-        self._sig: tuple[float, float] = (-1.0, -1.0)
+        self._lock = threading.RLock()
+        self._vault_sig: tuple[int, int] = (-1, -1)
+        self._feedback_sig: tuple[int, int] = (-1, -1)
+        self._vault_self_fields: dict[tuple[str, int], set[str]] = {}
+        self._feedback_self_fields: dict[tuple[str, int], set[str]] = {}
+        self._feedback_prod_counts: dict[tuple[str, int], Counter[str]] = {}
         self.self_corr_fields: dict[tuple[str, int], set[str]] = {}
         self.prod_corr_crowded_fields: dict[tuple[str, int], set[str]] = {}
         self.prod_corr_heavy_fields: dict[tuple[str, int], set[str]] = {}
         self._reload_if_needed()
 
-    def _file_mtime(self, p: Path | None) -> float:
-        if p is None or not p.is_file():
-            return 0.0
+    def _file_sig(self, p: Path | None) -> tuple[int, int]:
+        if p is None:
+            return (0, 0)
         try:
-            return float(p.stat().st_mtime)
+            st = p.stat()
+            return (int(st.st_mtime_ns), int(st.st_size))
         except OSError:
-            return 0.0
+            return (0, 0)
 
     def _reload_if_needed(self) -> None:
-        sig = (self._file_mtime(self.vault_path), self._file_mtime(self.feedback_path))
-        if sig == self._sig:
-            return
-        self._sig = sig
-        self_fields: dict[tuple[str, int], set[str]] = {}
-        prod_counts: dict[tuple[str, int], Counter[str]] = {}
+        with self._lock:
+            v_sig = self._file_sig(self.vault_path)
+            fb_sig = self._file_sig(self.feedback_path)
+            if v_sig == self._vault_sig and fb_sig == self._feedback_sig:
+                return
 
-        if self.vault_path is not None and self.vault_path.is_file():
-            try:
-                v_raw = json.loads(self.vault_path.read_text(encoding="utf-8-sig"))
-                sub_rows = v_raw.get("submitted") if isinstance(v_raw, dict) else []
-                if isinstance(sub_rows, list):
-                    for item in sub_rows:
-                        if not isinstance(item, Mapping):
-                            continue
-                        expr = str(item.get("expression") or "").strip()
-                        sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
-                        reg = str(sett.get("region") or item.get("region") or "USA").strip().upper()
-                        dly = _extract_delay(sett)
-                        core = extract_core_fields(expr)
-                        if core:
-                            self_fields.setdefault((reg, dly), set()).update(core)
-            except Exception as exc:
-                _logger.debug("PreSimSevenGateGuard vault load skipped: %s", exc)
+            changed = False
+            if v_sig != self._vault_sig:
+                if self.vault_path is None or v_sig == (0, 0):
+                    self._vault_self_fields = {}
+                    self._vault_sig = v_sig
+                    changed = True
+                else:
+                    try:
+                        v_raw = json.loads(self.vault_path.read_text(encoding="utf-8-sig"))
+                        if not isinstance(v_raw, dict):
+                            raise ValueError("vault_root_not_dict")
+                        parsed_vault: dict[tuple[str, int], set[str]] = {}
+                        sub_rows = v_raw.get("submitted")
+                        if isinstance(sub_rows, list):
+                            for item in sub_rows:
+                                if not isinstance(item, Mapping):
+                                    continue
+                                expr = str(item.get("expression") or "").strip()
+                                sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
+                                reg = str(sett.get("region") or item.get("region") or "USA").strip().upper() or "USA"
+                                dly = _extract_delay(sett)
+                                core = extract_core_fields(expr)
+                                if core:
+                                    parsed_vault.setdefault((reg, dly), set()).update(core)
+                        self._vault_self_fields = parsed_vault
+                        self._vault_sig = v_sig
+                        changed = True
+                    except Exception as exc:
+                        _logger.debug("PreSimSevenGateGuard vault load skipped: %s", exc)
 
-        if self.feedback_path is not None and self.feedback_path.is_file():
-            try:
-                fb_raw = json.loads(self.feedback_path.read_text(encoding="utf-8-sig"))
-                rec_rows = fb_raw.get("recent_failures") if isinstance(fb_raw, dict) else []
-                if isinstance(rec_rows, list):
-                    for item in rec_rows:
-                        if not isinstance(item, Mapping):
-                            continue
-                        expr = str(item.get("expression") or "").strip()
-                        sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
-                        reg = str(item.get("region") or sett.get("region") or "USA").strip().upper()
-                        dly = _extract_delay(sett)
-                        codes_raw = item.get("failed_codes") or item.get("failure_codes") or []
-                        if isinstance(codes_raw, str):
-                            codes_iter = [codes_raw]
-                        elif isinstance(codes_raw, (list, tuple, set, frozenset)):
-                            codes_iter = list(codes_raw)
-                        else:
-                            codes_iter = []
-                        codes = {str(c or "").strip().upper() for c in codes_iter if str(c or "").strip()}
-                        raw_rsn = str(item.get("raw_reason") or "").upper()
-                        core = extract_core_fields(expr)
-                        non_base_core = frozenset(core - _BASE_PV_FIELDS)
-                        if not non_base_core:
-                            continue
-                        if "SELF_CORRELATION" in codes or "SELF_CORR" in raw_rsn:
-                            self_fields.setdefault((reg, dly), set()).update(non_base_core)
-                        if "PROD_CORRELATION" in codes or "PROD_CORR" in raw_rsn or "CLUSTER_TEST" in codes or "CLUSTER_TEST=FAIL" in raw_rsn:
-                            cnt = prod_counts.setdefault((reg, dly), Counter())
-                            for fld in non_base_core:
-                                cnt[fld] += 1
-            except Exception as exc:
-                _logger.debug("PreSimSevenGateGuard feedback load skipped: %s", exc)
+            if fb_sig != self._feedback_sig:
+                if self.feedback_path is None or fb_sig == (0, 0):
+                    self._feedback_self_fields = {}
+                    self._feedback_prod_counts = {}
+                    self._feedback_sig = fb_sig
+                    changed = True
+                else:
+                    try:
+                        fb_raw = json.loads(self.feedback_path.read_text(encoding="utf-8-sig"))
+                        if not isinstance(fb_raw, dict):
+                            raise ValueError("feedback_root_not_dict")
+                        parsed_fb_self: dict[tuple[str, int], set[str]] = {}
+                        parsed_prod_counts: dict[tuple[str, int], Counter[str]] = {}
+                        rec_rows = fb_raw.get("recent_failures")
+                        if isinstance(rec_rows, list):
+                            for item in rec_rows:
+                                if not isinstance(item, Mapping):
+                                    continue
+                                expr = str(item.get("expression") or "").strip()
+                                sett = item.get("settings") if isinstance(item.get("settings"), Mapping) else {}
+                                reg = str(item.get("region") or sett.get("region") or "USA").strip().upper() or "USA"
+                                dly = _extract_delay(sett)
+                                codes_raw = item.get("failed_codes") or item.get("failure_codes") or []
+                                if isinstance(codes_raw, str):
+                                    codes_iter = [codes_raw]
+                                elif isinstance(codes_raw, (list, tuple, set, frozenset)):
+                                    codes_iter = list(codes_raw)
+                                else:
+                                    codes_iter = []
+                                codes = {str(c or "").strip().upper() for c in codes_iter if str(c or "").strip()}
+                                raw_rsn = str(item.get("raw_reason") or "").upper()
+                                core = extract_core_fields(expr)
+                                non_base_core = frozenset(core - _BASE_PV_FIELDS)
+                                if not non_base_core:
+                                    continue
+                                if "SELF_CORRELATION" in codes or "SELF_CORR" in raw_rsn:
+                                    parsed_fb_self.setdefault((reg, dly), set()).update(non_base_core)
+                                if "PROD_CORRELATION" in codes or "PROD_CORR" in raw_rsn or "CLUSTER_TEST" in codes or "CLUSTER_TEST=FAIL" in raw_rsn:
+                                    cnt = parsed_prod_counts.setdefault((reg, dly), Counter())
+                                    for fld in non_base_core:
+                                        cnt[fld] += 1
+                        self._feedback_self_fields = parsed_fb_self
+                        self._feedback_prod_counts = parsed_prod_counts
+                        self._feedback_sig = fb_sig
+                        changed = True
+                    except Exception as exc:
+                        _logger.debug("PreSimSevenGateGuard feedback load skipped: %s", exc)
 
-        self.self_corr_fields = self_fields
-        self.prod_corr_crowded_fields = {
-            rk: {fld for fld, c in cnt.items() if c >= self.prod_corr_crowd_min_count}
-            for rk, cnt in prod_counts.items()
-        }
-        self.prod_corr_heavy_fields = {
-            rk: {fld for fld, c in cnt.items() if c >= 5}
-            for rk, cnt in prod_counts.items()
-        }
+            if not changed:
+                return
+
+            merged_self: dict[tuple[str, int], set[str]] = {}
+            for rk, flds in self._vault_self_fields.items():
+                merged_self.setdefault(rk, set()).update(flds)
+            for rk, flds in self._feedback_self_fields.items():
+                merged_self.setdefault(rk, set()).update(flds)
+
+            self.self_corr_fields = merged_self
+            self.prod_corr_crowded_fields = {
+                rk: {fld for fld, c in cnt.items() if c >= self.prod_corr_crowd_min_count}
+                for rk, cnt in self._feedback_prod_counts.items()
+            }
+            self.prod_corr_heavy_fields = {
+                rk: {fld for fld, c in cnt.items() if c >= 5}
+                for rk, cnt in self._feedback_prod_counts.items()
+            }
 
     def evaluate(self, expression: str, settings: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self._reload_if_needed()
@@ -355,32 +426,22 @@ class PreSimSevenGateGuard:
             }
 
         windows = [int(w) for w in _WINDOW_ARG_RE.findall(expr) if int(w) > 0]
-        for _w_op in (
-            "ts_delta", "ts_mean", "ts_std_dev", "ts_sum", "ts_zscore", "ts_rank",
-            "ts_decay_linear", "ts_delay", "ts_av_diff", "ts_scale", "ts_skewness",
-            "ts_arg_max", "ts_arg_min", "ts_corr", "ts_covariance", "ts_regression",
-        ):
+        gbr_windows: list[int] = []
+        for _w_op in _TS_WINDOW_OPS:
+            _w_idx = 2 if _w_op in _TS_TWO_ARG_WINDOW_OPS else 1
             for _w_call in _extract_func_calls(expr, _w_op):
                 _w_args = _split_top_args(_w_call)
-                _w_idx = 2 if _w_op in ("ts_corr", "ts_covariance", "ts_regression") else 1
                 _w_tok = _w_args[_w_idx].strip() if len(_w_args) > _w_idx else ""
                 if _w_tok.isdigit():
                     _wv = int(_w_tok)
-                    if _wv > 0 and _wv not in windows:
-                        windows.append(_wv)
+                    if _wv > 0:
+                        if _wv not in windows:
+                            windows.append(_wv)
+                        if _w_op != "ts_delay":
+                            gbr_windows.append(_wv)
         if reg == "GBR" and windows:
-            gbr_windows = []
-            for _w_op in (
-                "ts_delta", "ts_mean", "ts_std_dev", "ts_sum", "ts_zscore", "ts_rank",
-                "ts_decay_linear", "ts_av_diff", "ts_scale", "ts_skewness",
-                "ts_arg_max", "ts_arg_min", "ts_corr", "ts_covariance", "ts_regression",
-            ):
-                for _w_call in _extract_func_calls(expr, _w_op):
-                    _w_args = _split_top_args(_w_call)
-                    _w_idx = 2 if _w_op in ("ts_corr", "ts_covariance", "ts_regression") else 1
-                    _w_tok = _w_args[_w_idx].strip() if len(_w_args) > _w_idx else ""
-                    if _w_tok.isdigit() and int(_w_tok) > 0:
-                        gbr_windows.append(int(_w_tok))
+            if not gbr_windows:
+                gbr_windows = [int(w) for w in _GBR_WINDOW_ARG_RE.findall(expr) if int(w) > 0]
             if gbr_windows and max(gbr_windows) < 63:
                 return {
                     "passed": False,
@@ -406,12 +467,14 @@ class PreSimSevenGateGuard:
 
 
 _SHARED_GUARD: PreSimSevenGateGuard | None = None
+_SHARED_GUARD_LOCK = threading.RLock()
 
 
 def get_default_pre_sim_guard() -> PreSimSevenGateGuard:
     global _SHARED_GUARD
     if os.getenv("PYTEST_CURRENT_TEST"):
         return PreSimSevenGateGuard(vault_path=None, feedback_path=None)
-    if _SHARED_GUARD is None:
-        _SHARED_GUARD = PreSimSevenGateGuard()
-    return _SHARED_GUARD
+    with _SHARED_GUARD_LOCK:
+        if _SHARED_GUARD is None:
+            _SHARED_GUARD = PreSimSevenGateGuard()
+        return _SHARED_GUARD

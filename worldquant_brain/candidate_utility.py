@@ -14,7 +14,7 @@ def finite_number(value: Any) -> float | None:
         return None
     try:
         result = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return result if math.isfinite(result) else None
 
@@ -101,12 +101,12 @@ def normalize_margin_bps(candidate: Mapping[str, Any]) -> float | None:
     margin = finite_number(candidate.get("margin"))
     if margin is None:
         return None
-    unit = str(candidate.get("margin_unit") or "").lower()
+    unit = str(candidate.get("margin_unit") or "").strip().lower()
     if unit == "bps":
         return margin
     if unit in {"fraction", "return_fraction"}:
         return margin * 10_000.0
-    if 0.0 <= margin <= 0.1:
+    if abs(margin) <= 0.1:
         return margin * 10_000.0
     return margin
 
@@ -145,11 +145,9 @@ def evaluate_candidate(candidate: Mapping[str, Any]) -> UtilityResult:
     ]
     finite_corrs = [abs(c) for c in corr_candidates if c is not None]
     max_corr = max(finite_corrs) if finite_corrs else None
-    prod_corr_val = finite_number(
-        candidate.get("production_correlation")
-        if candidate.get("production_correlation") is not None
-        else candidate.get("prod_correlation")
-    )
+    prod_corr_val = finite_number(candidate.get("production_correlation"))
+    if prod_corr_val is None:
+        prod_corr_val = finite_number(candidate.get("prod_correlation"))
 
     if max_corr is None:
         novelty_score = 0.30
@@ -241,7 +239,9 @@ def evaluate_candidate(candidate: Mapping[str, Any]) -> UtilityResult:
     )
     final_utility = max(0.0, gross_utility - total_penalty)
     has_blocking_corr = (max_corr is not None and abs(max_corr) >= 0.70)
-    is_failed = str(candidate.get("is_check_status") or "").upper() in {"FAIL", "FAILED", "ERROR"}
+    is_failed = (raw_is_status is False) or (
+        isinstance(raw_is_status, str) and raw_is_status.strip().upper() in {"FAIL", "FAILED", "ERROR"}
+    )
     eligible = not (duplicate_expression or already_submitted or has_blocking_corr or is_failed)
 
     if duplicate_expression or already_submitted or is_failed:

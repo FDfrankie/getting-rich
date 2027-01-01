@@ -17,9 +17,21 @@ def _safe_finite_float(raw_val: Any, default: float = 0.0) -> float:
         return float(default)
     try:
         val = float(raw_val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return float(default)
     return val if math.isfinite(val) else float(default)
+
+
+def _safe_nonneg_int(raw_val: Any, default: int = 0) -> int:
+    if raw_val is None or isinstance(raw_val, bool):
+        return max(0, int(default))
+    try:
+        val = float(raw_val)
+    except (TypeError, ValueError, OverflowError):
+        return max(0, int(default))
+    if not math.isfinite(val):
+        return max(0, int(default))
+    return max(0, int(val))
 
 
 def _norm_order_state_str(raw_state: Any) -> str:
@@ -99,7 +111,7 @@ class ReconciliationService:
                 continue
             try:
                 fv = float(v if v is not None else 0.0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 discrepancies.append(f"Non-numeric local position on {nk}: {v!r}")
                 continue
             if not math.isfinite(fv):
@@ -123,7 +135,7 @@ class ReconciliationService:
                 continue
             try:
                 num_amt = float(raw_amt if raw_amt is not None else 0.0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 discrepancies.append(f"Non-numeric remote position on {sym or 'UNKNOWN'}: {raw_amt!r}")
                 continue
             if not math.isfinite(num_amt):
@@ -341,11 +353,12 @@ class ReconciliationService:
             bal_diff = round(abs(lb - rb), 2)
             if bal_diff > 1.0:
                 discrepancies.append(f"Balance mismatch: local={lb}, remote={rb}")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             bal_diff = None
             discrepancies.append(f"Invalid balance values: local={local_balance!r}, remote={remote_balance!r}")
 
         with self._lock:
+            self._last_cancel_results = cancel_results
             self.is_reconciled = len(discrepancies) == 0
             self.last_reconciled_time = datetime.now(timezone.utc).isoformat()
             self.reconciliation_report = {
@@ -386,12 +399,21 @@ def reconcile_sqlite_ledger(
         sp = _Path(pnl_status_path)
         if sp.is_file():
             try:
-                raw_st = json.loads(sp.read_text(encoding="utf-8", errors="ignore"))
-                inc = dict(((raw_st.get("exchange") or {}).get("exchange_income")) or {})
+                raw_st = json.loads(sp.read_text(encoding="utf-8-sig", errors="ignore"))
+                if isinstance(raw_st, dict):
+                    ex_blk = raw_st.get("exchange")
+                    if isinstance(ex_blk, dict) and isinstance(ex_blk.get("exchange_income"), dict):
+                        inc = dict(ex_blk["exchange_income"])
             except Exception as exc:
                 _logger.debug("reconcile_sqlite_ledger status read warning: %s", exc)
 
-    conn = sqlite3.connect(str(target), timeout=10.0)
+    if not apply:
+        try:
+            conn = sqlite3.connect(f"{target.resolve().as_uri()}?mode=ro", uri=True, timeout=10.0)
+        except sqlite3.OperationalError:
+            conn = sqlite3.connect(str(target), timeout=10.0)
+    else:
+        conn = sqlite3.connect(str(target), timeout=10.0)
     conn.row_factory = sqlite3.Row
     try:
         tables = {
@@ -429,8 +451,8 @@ def reconcile_sqlite_ledger(
                 """
             ).fetchall()
             for r in rows:
-                ord_amt = float(r["ord_amt"] or 0.0)
-                idem_amt = float(r["idem_amt"] or 0.0)
+                ord_amt = _safe_finite_float(r["ord_amt"], 0.0)
+                idem_amt = _safe_finite_float(r["idem_amt"], 0.0)
                 ord_st = str(r["ord_status"] or "").upper()
                 idem_st = str(r["idem_state"] or "").upper()
                 is_partial_fix = ord_amt + 1e-6 < idem_amt
@@ -467,16 +489,16 @@ def reconcile_sqlite_ledger(
                 """
             ).fetchone()
             if t_row:
-                sqlite_closes = int(t_row[0] or 0)
-                sqlite_realized_pnl = round(float(t_row[1] or 0.0), 4)
-                missing_eoid_closes = int(t_row[2] or 0)
+                sqlite_closes = _safe_nonneg_int(t_row[0], 0)
+                sqlite_realized_pnl = round(_safe_finite_float(t_row[1], 0.0), 4)
+                missing_eoid_closes = _safe_nonneg_int(t_row[2], 0)
 
         sqlite_fees = 0.0
         if has_orders:
             f_row = conn.execute(
                 "SELECT COALESCE(SUM(COALESCE(fee, 0.0)), 0.0) FROM orders WHERE timestamp >= '2026-12-11 15:42:00'"
             ).fetchone()
-            sqlite_fees = round(float((f_row[0] if f_row else 0.0) or 0.0), 4)
+            sqlite_fees = round(_safe_finite_float(f_row[0] if f_row else 0.0, 0.0), 4)
 
         booked_funding = 0.0
         if "ledger_reconciliation_log" in tables:
@@ -487,7 +509,7 @@ def reconcile_sqlite_ledger(
                 WHERE action = 'BACKFILL_FUNDING'
                 """
             ).fetchone()
-            booked_funding = round(float((bf_row[0] if bf_row else 0.0) or 0.0), 4)
+            booked_funding = round(_safe_finite_float(bf_row[0] if bf_row else 0.0, 0.0), 4)
 
         ex_realized = _safe_finite_float(inc.get("realized_pnl_usdt"), 0.0)
         ex_comm = _safe_finite_float(inc.get("commission_usdt"), 0.0)
@@ -524,10 +546,21 @@ def reconcile_sqlite_ledger(
                     "UPDATE orders SET status = 'PARTIALLY_FILLED' WHERE exchange_order_id = ? AND UPPER(COALESCE(status, '')) IN ('FILLED', 'CLOSED') AND amount + 1e-6 < ?",
                     (eoid, m["idempotent_amount"]),
                 )
-                conn.execute(
-                    "UPDATE idempotent_orders SET state = 'PARTIALLY_FILLED', updated_at = ? WHERE exchange_order_id = ? AND UPPER(COALESCE(state, '')) IN ('FILLED', 'CLOSED')",
-                    (now_utc, eoid),
-                )
+                idem_cols = {
+                    str(c[1]).lower()
+                    for c in conn.execute("PRAGMA table_info(idempotent_orders)").fetchall()
+                    if c and len(c) > 1 and c[1]
+                }
+                if "updated_at" in idem_cols:
+                    conn.execute(
+                        "UPDATE idempotent_orders SET state = 'PARTIALLY_FILLED', updated_at = ? WHERE exchange_order_id = ? AND UPPER(COALESCE(state, '')) IN ('FILLED', 'CLOSED')",
+                        (now_utc, eoid),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE idempotent_orders SET state = 'PARTIALLY_FILLED' WHERE exchange_order_id = ? AND UPPER(COALESCE(state, '')) IN ('FILLED', 'CLOSED')",
+                        (eoid,),
+                    )
                 if rk in existing_keys:
                     already_applied_count += 1
                     continue
@@ -548,7 +581,7 @@ def reconcile_sqlite_ledger(
                         "funding_delta_usdt": funding_delta,
                         "exchange_funding_fee_usdt": round(ex_funding, 4),
                         "previously_booked_funding_usdt": booked_funding,
-                        "window_records": int(inc.get("records_count") or 0),
+                        "window_records": _safe_nonneg_int(inc.get("records_count"), 0),
                     }
                     conn.execute(
                         "INSERT INTO ledger_reconciliation_log (reconcile_key, action, exchange_order_id, details_json, applied_at_utc) VALUES (?, ?, ?, ?, ?)",

@@ -30,6 +30,7 @@ _PATCH_RUN_LOCK = threading.Lock()
 _PATCH_RUN_ACTIVE = False
 _OWNER_INBOX_LOCK = threading.Lock()
 _P400_LINE_REMOTE_OPS_GUARD = True
+_P680_LINE_REMOTE_OPS_BOM_RACE_AND_STAGE_GUARD = True
 
 
 def _now_tpe_str() -> str:
@@ -39,7 +40,7 @@ def _now_tpe_str() -> str:
 def _load_json(path: Path, default: Any) -> Any:
     try:
         if path.exists():
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception as _srm_exc:
         _logger.debug("Suppressed %s at line_remote_ops.py:%d: %s", type(_srm_exc).__name__, 42, _srm_exc)
     return default
@@ -60,7 +61,10 @@ def list_staging_installers(proj_root: Path, *, limit: int = 10) -> list[dict[st
     for p in staging_dir.iterdir():
         if not p.is_file() or not _VALID_PATCH_NAME_RE.match(p.name):
             continue
-        st = p.stat()
+        try:
+            st = p.stat()
+        except OSError:
+            continue
         mtime_str = datetime.fromtimestamp(st.st_mtime, tz=TAIPEI_TZ).strftime("%m-%d %H:%M")
         applied_entry = applied_map.get(p.name)
         applied_at_val = applied_entry.get("applied_at") if isinstance(applied_entry, dict) else None
@@ -215,7 +219,7 @@ def _collect_safe_stage_paths(proj_root: Path, porcelain_output: str) -> list[st
         if (
             name == ".env"
             or name.startswith(".env.")
-            or p_low.endswith((".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm", ".pyc", ".pyo", ".tmp", ".jsonl.gz", ".json.gz"))
+            or p_low.endswith((".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm", ".db-journal", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal", ".pyc", ".pyo", ".tmp", ".jsonl.gz", ".json.gz"))
             or ".tmp." in name
             or p_norm.startswith("_staging/")
             or p_norm.startswith("ai_tuned_alphas/")
@@ -330,7 +334,15 @@ def _sync_patch_registries(proj_root: Path, patch_name: str, *, ok: bool, test_s
                 m_pid = re.search(r"p(\d+)", patch_name, re.IGNORECASE)
             if m_pid:
                 pid_num = int(m_pid.group(1))
-                cur_next = int(reg.get("next_patch_id") or 0)
+                raw_next = reg.get("next_patch_id")
+                if isinstance(raw_next, bool) or raw_next is None:
+                    cur_next = 0
+                else:
+                    try:
+                        nf = float(raw_next)
+                        cur_next = int(nf) if math.isfinite(nf) else 0
+                    except (TypeError, ValueError, OverflowError):
+                        cur_next = 0
                 if pid_num + 1 >= cur_next:
                     reg["head_applied_patch"] = f"P{pid_num}"
                     reg["next_patch_id"] = pid_num + 1

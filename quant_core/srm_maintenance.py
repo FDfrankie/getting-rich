@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 _logger = logging.getLogger(__name__)
+_P670_SRM_MAINTENANCE_HARDENING = True
 
 
 def _utc_now_iso() -> str:
@@ -96,8 +97,10 @@ def run_srm_maintenance(
     wal_warn_mb: float = 32.0,
     out_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    sdir = Path(state_dir)
-    rdir = Path(runtime_dir)
+    sdir_raw = str(state_dir).strip() if state_dir is not None else ""
+    rdir_raw = str(runtime_dir).strip() if runtime_dir is not None else ""
+    sdir = Path(sdir_raw) if sdir_raw else Path(r"C:\quant_envs\state")
+    rdir = Path(rdir_raw) if rdir_raw else Path(r"C:\quant_envs\runtime")
     safe_log_warn_mb = _srm_safe_float(log_warn_mb, 50.0)
     safe_wal_warn_mb = _srm_safe_float(wal_warn_mb, 32.0)
     db_results: dict[str, dict[str, Any]] = {}
@@ -153,15 +156,25 @@ def run_srm_maintenance(
     for ldir in log_dirs:
         if not ldir.is_dir():
             continue
-        for lp in sorted(ldir.glob("*.log")):
-            lp_key = str(lp.resolve())
-            if lp_key in seen_logs:
-                continue
-            seen_logs.add(lp_key)
+        try:
+            candidates = sorted(ldir.glob("*.log"))
+        except OSError as _glob_exc:
+            _logger.debug("log glob skipped (%s): %s", ldir, _glob_exc)
+            continue
+        for lp in candidates:
             try:
+                if not lp.is_file():
+                    continue
+                lp_key = str(lp.resolve())
+                if lp_key in seen_logs:
+                    continue
+                seen_logs.add(lp_key)
                 mb = lp.stat().st_size / (1024.0 * 1024.0)
                 if mb >= safe_log_warn_mb:
-                    rel_name = str(lp.relative_to(rdir)).replace("\\", "/")
+                    try:
+                        rel_name = str(lp.relative_to(rdir)).replace("\\", "/")
+                    except ValueError:
+                        rel_name = lp.name
                     large_logs.append({"name": rel_name, "size_mb": round(mb, 2)})
             except OSError as _log_exc:
                 _logger.debug("log stat skipped (%s): %s", lp, _log_exc)
@@ -190,7 +203,7 @@ def run_srm_maintenance(
         "large_logs": large_logs,
         "alerts": alerts,
     }
-    if out_path is not None:
+    if out_path is not None and str(out_path).strip():
         from quant_core.io_utils import atomic_write_json
 
         atomic_write_json(out_path, payload, indent=2, ensure_ascii=False, fsync=False, max_retries=8)

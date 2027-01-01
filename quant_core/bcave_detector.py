@@ -6,6 +6,8 @@ _logger = logging.getLogger(__name__)
 import math
 from collections import deque
 
+_P676_BCAVE_OVERFLOW_AND_SUBNORMAL_GUARD = True
+
 
 class BCaveChangePointDetector:
     """Bounded CUSUM / Variance-Adaptive online change-point detector (2-4 bars faster than 14-bar ATR/MA)."""
@@ -27,7 +29,7 @@ class BCaveChangePointDetector:
                 tz = float(threshold_z)
                 if math.isfinite(tz):
                     self.threshold_z = max(1.0, tz)
-            except (TypeError, ValueError) as _exc_l28:
+            except (TypeError, ValueError, OverflowError) as _exc_l28:
                 _logger.debug("Suppressed %s at bcave_detector.py:28: %s", type(_exc_l28).__name__, _exc_l28)
         self.drift = 0.5
         if not isinstance(drift, bool):
@@ -35,7 +37,7 @@ class BCaveChangePointDetector:
                 dr = float(drift)
                 if math.isfinite(dr):
                     self.drift = max(0.0, dr)
-            except (TypeError, ValueError) as _exc_l36:
+            except (TypeError, ValueError, OverflowError) as _exc_l36:
                 _logger.debug("Suppressed %s at bcave_detector.py:36: %s", type(_exc_l36).__name__, _exc_l36)
         self._buf: deque[float] = deque(maxlen=self.window)
         self._cusum_pos: float = 0.0
@@ -53,7 +55,7 @@ class BCaveChangePointDetector:
             return {"alarm": False, "z": 0.0, "direction": 0, "consecutive_alarms": self.consecutive_alarms}
         try:
             v = float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return {"alarm": False, "z": 0.0, "direction": 0, "consecutive_alarms": self.consecutive_alarms}
         if not math.isfinite(v):
             return {"alarm": False, "z": 0.0, "direction": 0, "consecutive_alarms": self.consecutive_alarms}
@@ -73,7 +75,8 @@ class BCaveChangePointDetector:
             mean = s_mean * scale
             try:
                 s_var = sum((sx - s_mean) ** 2 for sx in scaled_buf) / max(1, n_buf - 1)
-                s_std = max(math.sqrt(s_var), abs(s_mean) * 1e-6, 1e-9 / scale)
+                floor_s = min(1.0, 1e-9 / scale) if scale > 1e-12 else 1e-6
+                s_std = max(math.sqrt(s_var), abs(s_mean) * 1e-6, floor_s)
                 diff_s = (v / scale) - s_mean
                 raw_z = 0.0 if abs(diff_s) <= 1e-12 else diff_s / s_std
             except OverflowError:

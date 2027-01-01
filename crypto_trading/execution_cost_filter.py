@@ -64,7 +64,7 @@ def _safe_finite_float(val: Any) -> float | None:
         return None
     try:
         f = float(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return f if math.isfinite(f) else None
 
@@ -194,6 +194,9 @@ class OrderRecord:
         if self.state == OrderState.UNKNOWN:
             self.history.append(f"UNKNOWN->UNKNOWN:timeout:{error_code}")
             return
+        if self.state in (OrderState.FILLED, OrderState.CANCELLED, OrderState.REJECTED):
+            self.history.append(f"{self.state.value}->{self.state.value}:ignored_late_timeout:{error_code}")
+            return
         self.transition(OrderState.UNKNOWN, f"timeout:{error_code}")
 
     def begin_reconciliation(self) -> None:
@@ -244,14 +247,11 @@ class CentralRateLimitBudget:
                     t = cand_t
             except (TypeError, ValueError) as _exc_l243:
                 _logger.debug("Suppressed %s at execution_cost_filter.py:243: %s", type(_exc_l243).__name__, _exc_l243)
-        w = 0
-        if not isinstance(weight, bool):
-            try:
-                wf = float(weight)
-                if math.isfinite(wf):
-                    w = max(0, int(wf))
-            except (TypeError, ValueError, OverflowError) as _exc_l251:
-                _logger.debug("Suppressed %s at execution_cost_filter.py:251: %s", type(_exc_l251).__name__, _exc_l251)
+        wf = _safe_finite_float(weight)
+        if wf is None or wf < 0.0:
+            _logger.debug("Rejected invalid rate-limit weight=%r for %s", weight, self.exchange)
+            return False, 1.0
+        w = int(math.ceil(wf)) if wf > 0.0 else 0
         with self._lock:
             self._rollover_window_locked(t)
             if t < self.banned_until:
@@ -293,13 +293,16 @@ class CentralRateLimitBudget:
                 fw = float(used_weight_header)
                 if math.isfinite(fw):
                     parsed_weight = max(0, int(fw))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 parsed_weight = None
         parsed_status = 0
         if not isinstance(status_code, bool):
             try:
-                parsed_status = int(status_code)
-            except (TypeError, ValueError):
+                if isinstance(status_code, float) and not math.isfinite(status_code):
+                    parsed_status = 0
+                else:
+                    parsed_status = int(status_code)
+            except (TypeError, ValueError, OverflowError):
                 parsed_status = 0
         with self._lock:
             self._rollover_window_locked(t)
@@ -317,8 +320,12 @@ BITUNIX_STATUS_MAP: dict[str, OrderState] = {
     "INIT": OrderState.CREATED,
     "NEW": OrderState.ACKNOWLEDGED,
     "PART_FILLED": OrderState.PARTIALLY_FILLED,
+    "PARTIALLY_FILLED": OrderState.PARTIALLY_FILLED,
     "PART_FILLED_CANCELED": OrderState.CANCELLED,
+    "PARTIALLY_CANCELED": OrderState.CANCELLED,
     "CANCELED": OrderState.CANCELLED,
+    "CANCELLED": OrderState.CANCELLED,
+    "REJECTED": OrderState.REJECTED,
     "FILLED": OrderState.FILLED,
     "EXPIRED": OrderState.EXPIRED,
 }
@@ -431,7 +438,7 @@ def evaluate_usdt_cost_barrier(
                 reason="NO_TRADE_INVALID_FEE_CAP",
             )
         if gross_val is not None and gross_val > 0.0:
-            fee_ratio = dec.cost_estimate.explicit_fee / gross_val
+            fee_ratio = abs(dec.cost_estimate.explicit_fee) / gross_val
             if fee_ratio > cap_ratio:
                 return TradeGateDecision(
                     trade_allowed=False,

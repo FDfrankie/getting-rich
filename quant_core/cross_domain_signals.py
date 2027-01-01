@@ -13,15 +13,18 @@ Unified BRAIN <-> Crypto bidirectional signal & operator bridge.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Sequence
 
 import numpy as np
 import pandas as pd
 
+_P677_CROSS_DOMAIN_OVERFLOW_AND_TYPE_GUARD = True
+
 
 def _coerce_float_series(series: pd.Series | Sequence[float] | None) -> pd.Series:
     _p386_helper_marker = "P386_CROSS_DOMAIN_SERIES_COERCE_GUARD"
-    if series is None:
+    if series is None or isinstance(series, (str, bytes, bytearray, Mapping, pd.DataFrame)):
         return pd.Series(dtype=float)
     if isinstance(series, pd.Series):
         raw = series
@@ -40,7 +43,7 @@ def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
     else:
         try:
             std_mult = float(std)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             std_mult = 4.0
     if not np.isfinite(std_mult) or std_mult < 0.0:
         std_mult = 4.0
@@ -48,9 +51,11 @@ def winsorize_series(series: pd.Series, std: float = 4.0) -> pd.Series:
     valid = s.dropna()
     mu = float(valid.mean()) if len(valid) else 0.0
     sd = float(valid.std(ddof=0)) if len(valid) else 0.0
-    if not np.isfinite(sd) or sd <= 1e-12:
-        return s.fillna(mu)
+    if not np.isfinite(mu) or not np.isfinite(sd) or sd <= 1e-12:
+        return s.fillna(mu if np.isfinite(mu) else 0.0)
     lo, hi = mu - std_mult * sd, mu + std_mult * sd
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        return s
     return s.clip(lower=lo, upper=hi)
 
 
@@ -90,7 +95,7 @@ def ts_zscore_series(series: pd.Series, window: int = 20) -> pd.Series:
     mu = s.rolling(w, min_periods=max(2, w // 2)).mean()
     sd_raw = s.rolling(w, min_periods=max(2, w // 2)).std(ddof=0)
     sd = sd_raw.where(sd_raw > 1e-12, np.nan)
-    return ((s - mu) / sd).fillna(0.0)
+    return ((s - mu) / sd).replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
 
 def hump_deadband_weights(target_weights: Sequence[float], hump: float = 0.05) -> list[float]:
@@ -101,13 +106,13 @@ def hump_deadband_weights(target_weights: Sequence[float], hump: float = 0.05) -
         try:
             h_raw = float(hump)
             threshold = max(0.0, h_raw) if np.isfinite(h_raw) else 0.05
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             threshold = 0.05
     _p338_marker = "P338_CROSS_DOMAIN_NONE_WEIGHTS_GUARD"
     out: list[float] = []
     prev = 0.0
     _p386_seq_marker = "P386_CROSS_DOMAIN_SCALAR_WEIGHTS_GUARD"
-    if target_weights is None:
+    if target_weights is None or isinstance(target_weights, (str, bytes, bytearray, Mapping)):
         seq = ()
     else:
         try:
@@ -121,7 +126,7 @@ def hump_deadband_weights(target_weights: Sequence[float], hump: float = 0.05) -
             try:
                 cand = float(raw)
                 val = cand if np.isfinite(cand) else prev
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 val = prev
         if not out:
             prev = val

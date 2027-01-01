@@ -22,23 +22,26 @@ _logger = logging.getLogger(__name__)
 
 
 _P322_NOTIFICATIONS_RESILIENCE_HARDENING = True
+_P678_ALERT_MANAGER_OVERFLOW_AND_MEMORY_GUARD = True
+
+
 def _safe_nonneg_float(val: Any, default: float) -> float:
     if isinstance(val, bool):
         return default
     try:
         f = float(val)
         return max(0.0, f) if math.isfinite(f) else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
-def _safe_pos_int(val: Any, default: int, *, minimum: int = 1) -> int:
+def _safe_pos_int(val: Any, default: int, *, minimum: int = 1, maximum: int = 100000) -> int:
     if isinstance(val, bool):
         return default
     try:
         f = float(val)
         if math.isfinite(f):
-            return max(minimum, int(f))
+            return min(maximum, max(minimum, int(f)))
     except (TypeError, ValueError, OverflowError) as _exc_l42:
         _logger.debug("Suppressed %s at alert_manager.py:42: %s", type(_exc_l42).__name__, _exc_l42)
     return default
@@ -349,6 +352,9 @@ class AlertManager:
         )
         with self._lock:
             self._last_sent[key] = ts
+            if len(self._last_sent) > 5000:
+                oldest_key = min(self._last_sent, key=self._last_sent.__getitem__)
+                self._last_sent.pop(oldest_key, None)
             self._history.append(ev)
             sink = self._sink
         if sink is not None:
@@ -390,6 +396,9 @@ class AlertManager:
                 details=_coerce_details(details),
             )
             self._last_sent[key] = ts
+            if len(self._last_sent) > 5000:
+                oldest_key = min(self._last_sent, key=self._last_sent.__getitem__)
+                self._last_sent.pop(oldest_key, None)
             self._history.append(ev)
             sink = self._sink
         if sink is not None:
@@ -429,7 +438,7 @@ def send_webhook_notification(
         try:
             t_out = float(timeout)
             safe_timeout = min(max(0.5, t_out), 30.0) if math.isfinite(t_out) else 10.0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             safe_timeout = 10.0
     try:
         with requests.Session() as sess:

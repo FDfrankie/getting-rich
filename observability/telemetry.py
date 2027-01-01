@@ -19,6 +19,7 @@ _QUARANTINED_STAGES = frozenset({"RESEARCH_ONLY", "QUARANTINED", "REJECTED", "AR
 
 _P327_OBS_GOV_HARDENED = True
 _P399_TELEMETRY_GUARD = True
+_P671_TELEMETRY_HARDENING = True
 
 
 def _safe_float(value: Any, default: float | None = 0.0) -> float | None:
@@ -143,7 +144,7 @@ def _validate_active_model_and_profile_artifacts(data_root: Path) -> dict[str, A
                 if alt_mf.exists():
                     resolved_mf = alt_mf
                     try:
-                        raw_mf = json.loads(alt_mf.read_text(encoding="utf-8"))
+                        raw_mf = json.loads(alt_mf.read_text(encoding="utf-8-sig"))
                         if isinstance(raw_mf, dict):
                             mf = normalize_manifest_fields(raw_mf)
                             stage = str(mf.get("deployment_stage") or "").strip().upper()
@@ -181,7 +182,7 @@ def _validate_active_model_and_profile_artifacts(data_root: Path) -> dict[str, A
             if mf_path.resolve() in matched_manifests:
                 continue
             try:
-                raw_mf = json.loads(mf_path.read_text(encoding="utf-8"))
+                raw_mf = json.loads(mf_path.read_text(encoding="utf-8-sig"))
                 stage = str(raw_mf.get("deployment_stage") or "").strip().upper() if isinstance(raw_mf, dict) else ""
                 if stage in _QUARANTINED_STAGES:
                     archived_manifests.append(mf_path.name)
@@ -194,7 +195,7 @@ def _validate_active_model_and_profile_artifacts(data_root: Path) -> dict[str, A
     profiles_path = data_root / "approved_crypto_profiles.json"
     if profiles_path.is_file():
         try:
-            raw_profiles = json.loads(profiles_path.read_text(encoding="utf-8"))
+            raw_profiles = json.loads(profiles_path.read_text(encoding="utf-8-sig"))
             profiles = raw_profiles.get("profiles") if isinstance(raw_profiles, dict) else None
             valid_profiles = (
                 isinstance(profiles, list)
@@ -209,7 +210,7 @@ def _validate_active_model_and_profile_artifacts(data_root: Path) -> dict[str, A
             )
             if valid_profiles:
                 approved_profiles_count = len(profiles)
-                live_order_entry_approved = bool(raw_profiles.get("live_order_entry_approved", False))
+                live_order_entry_approved = raw_profiles.get("live_order_entry_approved") is True
                 verified_artifacts.append(profiles_path.name)
             else:
                 failed_artifacts.append(profiles_path.name)
@@ -235,7 +236,7 @@ def build_seven_domain_observability(
 ) -> dict[str, Any]:
     """Build real 7-domain observability payload (brain, models, trading, taiwan, risk, execution, notifications)."""
     now_dt = datetime.now(timezone.utc)
-    data_root = Path(data_dir) if data_dir is not None else _DEFAULT_DATA_DIR
+    data_root = Path(str(data_dir).strip()) if (data_dir is not None and str(data_dir).strip()) else _DEFAULT_DATA_DIR
     try:
         queue_depth = int(state.brain_job_queue.queue_depth())
     except Exception as exc:
@@ -260,8 +261,16 @@ def build_seven_domain_observability(
     bot = getattr(state, "active_bot", None)
     rm = getattr(bot, "risk_manager", None) if bot is not None else None
     recon_svc = getattr(state, "reconciliation_service", None)
-    latest_rec = recon_svc.get_latest_result() if (recon_svc and callable(getattr(recon_svc, "get_latest_result", None))) else None
-    recon_snap = state._parse_recon_snapshot(now_dt) if hasattr(state, "_parse_recon_snapshot") else None
+    try:
+        latest_rec = recon_svc.get_latest_result() if (recon_svc and callable(getattr(recon_svc, "get_latest_result", None))) else None
+    except Exception as exc:
+        _logger.debug("reconciliation_service.get_latest_result unavailable: %s", exc)
+        latest_rec = None
+    try:
+        recon_snap = state._parse_recon_snapshot(now_dt) if callable(getattr(state, "_parse_recon_snapshot", None)) else None
+    except Exception as exc:
+        _logger.debug("_parse_recon_snapshot unavailable: %s", exc)
+        recon_snap = None
 
     unknown_orders = _safe_int(latest_rec.get("unknown_order_count", 0), 0) if isinstance(latest_rec, Mapping) else 0
     duplicate_orders = _safe_int(latest_rec.get("duplicate_order_count", 0), 0) if isinstance(latest_rec, Mapping) else 0
@@ -288,7 +297,7 @@ def build_seven_domain_observability(
     obs = build_platform_observability_report(
         brain_metrics={
             "queue_depth": queue_depth,
-            "running_workers": getattr(state.brain_job_queue, "num_workers", 1),
+            "running_workers": _safe_int(getattr(getattr(state, "brain_job_queue", None), "num_workers", 1), 1),
             "candidate_inventory": candidate_inventory,
             "submitted_count": submitted_count,
             "unknown_submission_count": unknown_submission_count,
@@ -308,12 +317,19 @@ def build_seven_domain_observability(
         },
     )
 
+    _jq = getattr(state, "brain_job_queue", None)
+    try:
+        _worker_alive = bool(_jq.worker_alive()) if (_jq is not None and callable(getattr(_jq, "worker_alive", None))) else False
+    except Exception as exc:
+        _logger.debug("brain_job_queue.worker_alive unavailable: %s", exc)
+        _worker_alive = False
+    _miner = getattr(state, "alpha_miner", None)
     obs["domains"]["brain"].update(
         {
-            "worker_alive": bool(state.brain_job_queue.worker_alive()) if hasattr(state.brain_job_queue, "worker_alive") else False,
+            "worker_alive": _worker_alive,
             "auto_submit_enabled": is_auto_submit_enabled(),
-            "total_mined": int(getattr(state.alpha_miner, "total_mined", 0)),
-            "total_accepted": int(getattr(state.alpha_miner, "total_accepted", 0)),
+            "total_mined": _safe_int(getattr(_miner, "total_mined", 0), 0),
+            "total_accepted": _safe_int(getattr(_miner, "total_accepted", 0), 0),
         }
     )
     obs["domains"]["models"].update(
@@ -378,11 +394,13 @@ def build_seven_domain_observability(
         _logger.debug("manual_controller lock lookup unavailable: %s", exc)
         manual_locked = False
 
+    _tc = getattr(state, "testnet_client", None)
+    _bc = getattr(state, "bitunix_client", None)
     obs["domains"]["execution"] = {
         "execution_mode": str(getattr(state, "execution_mode", "LOCAL_PAPER")),
-        "testnet_connected": bool(getattr(state.testnet_client, "is_connected", False)),
-        "testnet_mock_mode": bool(getattr(state.testnet_client, "mock_mode", True)),
-        "bitunix_live": bool(getattr(state.bitunix_client, "is_live", False)),
+        "testnet_connected": bool(getattr(_tc, "is_connected", False)),
+        "testnet_mock_mode": bool(getattr(_tc, "mock_mode", True)),
+        "bitunix_live": bool(getattr(_bc, "is_live", False)),
         "recent_orders_count": recent_orders_cnt,
         "manual_locked": manual_locked,
     }

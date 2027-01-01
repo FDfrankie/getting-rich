@@ -16,7 +16,7 @@ _SECRET = re.compile(
 )
 _URL_CREDS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+):([^/\s@]*)@")
 _URL_USER_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+)@")
-_BEARER_RE = re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9\-._~+/]+=*")
+_BEARER_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?\b")
 _COOKIE_HDR_RE = re.compile(r"(?i)\b((?:set-)?cookie)\s*:\s*[^\r\n]+")
 _INLINE_SECRET_RE = re.compile(
@@ -39,6 +39,7 @@ def _scrub_str(text: str) -> str:
 _P390_MARKER = "p390_audit_log_and_ml_ranker_guard"
 _P405_AUDIT_SCRUB_GUARD = True
 _P417_AUDIT_CYCLE_AND_ACTOR_GUARD = True
+_P671_AUDIT_LOG_HARDENING = True
 
 
 def scrub(value: Any, _seen: set[int] | None = None) -> Any:
@@ -81,6 +82,8 @@ class AuditLog:
         if db_path is None or not str(db_path).strip():
             raise ValueError("db_path must be non-empty")
         self.db_path = str(db_path).strip()
+        if "\x00" in self.db_path:
+            raise ValueError("db_path must not contain NUL byte")
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         _audit_ddl = """
@@ -113,11 +116,20 @@ class AuditLog:
               entity_type: str | None = None, entity_id: str | None = None) -> str:
         event_id = uuid.uuid4().hex
         now_iso = datetime.now(timezone.utc).isoformat()
-        component = str(component or "").strip() or "unknown"
-        action = str(action or "").strip() or "unknown"
-        outcome = str(outcome or "").strip() or "unknown"
+        component = _scrub_str(str(component or "").strip()) or "unknown"
+        action = _scrub_str(str(action or "").strip()) or "unknown"
+        outcome = _scrub_str(str(outcome or "").strip()) or "unknown"
+        safe_corr = _scrub_str(str(correlation_id)) if correlation_id is not None else None
+        safe_etype = _scrub_str(str(entity_type)) if entity_type is not None else None
+        safe_eid = _scrub_str(str(entity_id)) if entity_id is not None else None
         safe_details: Mapping[str, Any] = details if isinstance(details, Mapping) else ({} if details is None else {"value": details})
-        details_str = json.dumps(scrub(safe_details), sort_keys=True, ensure_ascii=False, default=str, allow_nan=False)
+        details_str = json.dumps(
+            scrub(safe_details),
+            sort_keys=True,
+            ensure_ascii=False,
+            default=lambda obj: _scrub_str(str(obj)),
+            allow_nan=False,
+        )
         from worldquant_brain.sqlite_resilience import managed_connection
         with managed_connection(self.db_path, timeout=30.0) as conn:
             conn.execute(
@@ -135,9 +147,9 @@ class AuditLog:
                     component,
                     action,
                     _scrub_str(str(actor or "")),
-                    correlation_id,
-                    entity_type,
-                    entity_id,
+                    safe_corr,
+                    safe_etype,
+                    safe_eid,
                     outcome,
                     details_str,
                     details_str,

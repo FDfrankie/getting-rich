@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 import threading
@@ -24,12 +25,19 @@ def _default_state_dir() -> Path:
     return Path.home() / ".antigravity_quant_state"
 
 
+def _epoch_to_utc_iso(ts: float) -> str:
+    safe_ts = ts if (math.isfinite(ts) and 0.0 <= ts <= 4102444800.0) else time.time()
+    try:
+        return datetime.fromtimestamp(safe_ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    except (OSError, OverflowError, ValueError):
+        return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def _sanitize_crash_json(obj: Any) -> Any:
-    import math as _cg_math
     _cg_guard = "P663_CRASH_GUARD_FINITE_AND_ATOMIC"
     _ = _cg_guard
     if isinstance(obj, float):
-        return obj if _cg_math.isfinite(obj) else None
+        return obj if math.isfinite(obj) else None
     if isinstance(obj, dict):
         return {str(k): _sanitize_crash_json(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple, set)):
@@ -60,10 +68,10 @@ def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
 
 
 def _read_json(path: Path) -> Dict[str, Any]:
-    if not path.exists():
+    if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -134,34 +142,32 @@ class SubmoduleCircuitBreaker:
         cooldown_sec: float = 1800.0,
         filename: str = "miner_circuit_breaker.json",
     ) -> None:
-        import math as _cg_math
         self.state_dir = Path(state_dir) if state_dir is not None else _default_state_dir()
-        try:
-            thr = int(trip_threshold)
-        except (TypeError, ValueError):
-            thr = 3
+        thr = self._safe_int(trip_threshold, 3)
         self.trip_threshold = max(1, thr)
-        try:
-            cd = float(cooldown_sec)
-            self.cooldown_sec = max(1.0, cd) if _cg_math.isfinite(cd) else 1800.0
-        except (TypeError, ValueError):
-            self.cooldown_sec = 1800.0
+        cd = self._safe_float(cooldown_sec, 1800.0)
+        self.cooldown_sec = max(1.0, cd) if math.isfinite(cd) else 1800.0
         self.path = self.state_dir / filename
 
     @staticmethod
     def _safe_float(val: Any, default: float = 0.0) -> float:
-        import math as _cg_math
+        if val is None or isinstance(val, bool):
+            return default
         try:
             f = float(val)
-            return f if _cg_math.isfinite(f) else default
-        except (TypeError, ValueError):
+            return f if math.isfinite(f) else default
+        except (TypeError, ValueError, OverflowError):
             return default
 
     @staticmethod
     def _safe_int(val: Any, default: int = 0) -> int:
+        if val is None or isinstance(val, bool):
+            return default
         try:
+            if isinstance(val, float) and not math.isfinite(val):
+                return default
             return int(val)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return default
 
     def _load(self) -> Dict[str, Any]:
@@ -192,15 +198,18 @@ class SubmoduleCircuitBreaker:
             entry["consecutive_failures"] = count
             entry["total_failures"] = total
             entry["last_failure_epoch"] = round(ts, 3)
-            entry["last_failure_utc"] = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+            entry["last_failure_utc"] = _epoch_to_utc_iso(ts)
             entry["last_error_type"] = type(exc).__name__ if exc is not None else entry.get("last_error_type", "")
             entry["last_reason"] = (reason or (str(exc) if exc is not None else ""))[:400]
             if count >= self.trip_threshold:
-                open_until = ts + self.cooldown_sec
+                prev_open_until = self._safe_float(entry.get("open_until_epoch"), 0.0)
+                was_currently_open = entry.get("status") == "OPEN" and ts < prev_open_until
+                open_until = max(prev_open_until, ts + self.cooldown_sec)
                 entry["status"] = "OPEN"
                 entry["open_until_epoch"] = round(open_until, 3)
-                entry["open_until_utc"] = datetime.fromtimestamp(open_until, tz=timezone.utc).isoformat().replace("+00:00", "Z")
-                entry["trip_count"] = max(0, self._safe_int(entry.get("trip_count"), 0)) + 1
+                entry["open_until_utc"] = _epoch_to_utc_iso(open_until)
+                if not was_currently_open:
+                    entry["trip_count"] = max(0, self._safe_int(entry.get("trip_count"), 0)) + 1
             else:
                 entry["status"] = "CLOSED"
             data["submodules"][submodule] = entry
@@ -218,14 +227,15 @@ class SubmoduleCircuitBreaker:
             entry["open_until_epoch"] = 0.0
             entry["open_until_utc"] = ""
             entry["last_success_epoch"] = round(ts, 3)
-            entry["last_success_utc"] = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+            entry["last_success_utc"] = _epoch_to_utc_iso(ts)
             data["submodules"][submodule] = entry
             self._save(data)
             return entry
 
     def is_open(self, submodule: str, now_ts: Optional[float] = None) -> bool:
         ts = self._safe_float(now_ts, time.time()) if now_ts is not None else time.time()
-        data = self._load()
+        with _GUARD_LOCK:
+            data = self._load()
         entry = data["submodules"].get(submodule)
         if not isinstance(entry, dict):
             return False
@@ -236,7 +246,8 @@ class SubmoduleCircuitBreaker:
 
     def status(self, now_ts: Optional[float] = None) -> Dict[str, Any]:
         ts = self._safe_float(now_ts, time.time()) if now_ts is not None else time.time()
-        data = self._load()
+        with _GUARD_LOCK:
+            data = self._load()
         result: Dict[str, Any] = {}
         for name, entry in data["submodules"].items():
             if not isinstance(entry, dict):

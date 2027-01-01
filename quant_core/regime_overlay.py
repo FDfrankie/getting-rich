@@ -3,12 +3,14 @@ from __future__ import annotations
 import logging
 _logger = logging.getLogger(__name__)
 
+from collections.abc import Mapping
 import math
 
 import numpy as np
 import pandas as pd
 
 FrameOrSeries = pd.Series | pd.DataFrame
+_P675_REGIME_OVERLAY_OVERFLOW_AND_MTF_GUARD = True
 
 
 def _safe_pos_int(val: object, default: int, *, minimum: int = 1) -> int:
@@ -30,7 +32,7 @@ def _safe_nonneg_float(val: object, default: float) -> float:
         fv = float(val)
         if math.isfinite(fv) and fv >= 0.0:
             return fv
-    except (TypeError, ValueError) as _exc_l31:
+    except (TypeError, ValueError, OverflowError) as _exc_l31:
         _logger.debug("Suppressed %s at regime_overlay.py:31: %s", type(_exc_l31).__name__, _exc_l31)
     return default
 
@@ -52,7 +54,7 @@ def _coerce_numeric_frame_or_series(obj: FrameOrSeries) -> FrameOrSeries:
     _p402_coerce_marker = "P402_REGIME_OVERLAY_ARRAY_COERCE_GUARD"
     if isinstance(obj, pd.Series):
         raw_obj = obj
-    elif isinstance(obj, (str, bytes)):
+    elif isinstance(obj, (str, bytes, bytearray, Mapping)):
         return pd.Series(dtype=float)
     else:
         try:
@@ -69,7 +71,7 @@ def ts_decay_linear(x: FrameOrSeries, window: int = 5) -> FrameOrSeries:
     """Strictly causal linear-weighted moving average matching BRAIN ts_decay_linear."""
     _p342_marker = "P342_REGIME_OVERLAY_NUMERIC_DUP_EMPTY_GUARD"
     x = _coerce_numeric_frame_or_series(x)
-    w = _safe_pos_int(window, 5, minimum=1)
+    w = min(100000, _safe_pos_int(window, 5, minimum=1))
     weights = np.arange(1, w + 1, dtype=float)
     weights /= weights.sum()
     def _decay_valid(s: np.ndarray) -> float:
@@ -127,6 +129,13 @@ def causal_mtf_align(
     _p402_mtf_marker = "P402_REGIME_OVERLAY_MTF_NULL_DUP_COL_GUARD"
     if ltf_index is None or htf_features is None or not isinstance(htf_features, pd.DataFrame):
         return pd.DataFrame(index=ltf_index if isinstance(ltf_index, pd.Index) else pd.Index([]))
+    if not isinstance(ltf_index, pd.Index):
+        if isinstance(ltf_index, (str, bytes, bytearray, Mapping)):
+            return pd.DataFrame(index=pd.Index([]))
+        try:
+            ltf_index = pd.Index(ltf_index)
+        except TypeError:
+            return pd.DataFrame(index=pd.Index([]))
     ordered = htf_features
     if hasattr(ordered.index, "notna"):
         ordered = ordered[ordered.index.notna()]

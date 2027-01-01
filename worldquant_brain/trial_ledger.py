@@ -40,6 +40,7 @@ class UnifiedTrialLedger:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 10000")
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
@@ -69,6 +70,11 @@ class UnifiedTrialLedger:
         input_snapshot_hash = str(input_snapshot_hash or "").strip()
         evaluator_version = str(evaluator_version or "v1").strip() or "v1"
         evidence_level = str(evidence_level or "UNKNOWN").strip() or "UNKNOWN"
+        parent_trial_id = (str(parent_trial_id).strip() or None) if parent_trial_id is not None else None
+        root_trial_id = (str(root_trial_id).strip() or None) if root_trial_id is not None else None
+        hypothesis_id = (str(hypothesis_id).strip() or None) if hypothesis_id is not None else None
+        if not domain or not stage or not input_snapshot_hash:
+            raise ValueError("domain, stage, and input_snapshot_hash must be non-empty")
         now = datetime.now(timezone.utc).isoformat()
         with contextlib.closing(self._connect()) as conn, conn:
             row = conn.execute(
@@ -125,6 +131,8 @@ class UnifiedTrialLedger:
         trial_id = str(trial_id or "").strip()
         event_type = str(event_type or "").strip()
         idempotency_key = str(idempotency_key or "").strip()
+        if not trial_id or not event_type or not idempotency_key:
+            raise ValueError("trial_id, event_type, and idempotency_key must be non-empty")
         evidence_level = str(evidence_level or "LOCAL_REPLICATION").strip() or "LOCAL_REPLICATION"
         payload_clean = _sanitize_json_value(payload) if isinstance(payload, Mapping) else {}
         payload_json = json.dumps(payload_clean, sort_keys=True, allow_nan=False)
@@ -132,9 +140,10 @@ class UnifiedTrialLedger:
         with contextlib.closing(self._connect()) as conn, conn:
             cur = conn.execute(
                 """
-                INSERT OR IGNORE INTO unified_trial_events (
+                INSERT INTO unified_trial_events (
                     event_id, trial_id, event_type, idempotency_key, payload_json, evidence_level, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trial_id, idempotency_key) DO NOTHING
                 """,
                 (str(uuid.uuid4()), trial_id, event_type, idempotency_key, payload_json, evidence_level, now),
             )
@@ -149,6 +158,11 @@ class UnifiedTrialLedger:
         consumed_by_generator: bool = False,
     ) -> None:
         """Log test-period reveal and mark trial contaminated if generator consumed test results."""
+        trial_id = str(trial_id or "").strip()
+        consumer_name = str(consumer_name or "").strip()
+        purpose = str(purpose or "").strip()
+        if not trial_id or not consumer_name:
+            raise ValueError("trial_id and consumer_name must be non-empty")
         now = datetime.now(timezone.utc).isoformat()
         with contextlib.closing(self._connect()) as conn, conn:
             conn.execute(
@@ -171,9 +185,12 @@ class UnifiedTrialLedger:
             )
 
     def is_promotion_blocked_by_contamination(self, trial_id: str) -> bool:
+        clean_tid = str(trial_id or "").strip()
+        if not clean_tid:
+            return False
         with contextlib.closing(self._connect()) as conn:
             row = conn.execute(
                 "SELECT modified_after_test FROM unified_trials WHERE trial_id = ?",
-                (trial_id,),
+                (clean_tid,),
             ).fetchone()
             return bool(row and row["modified_after_test"])

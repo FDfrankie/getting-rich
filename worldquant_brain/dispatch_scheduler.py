@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -20,7 +21,7 @@ def _safe_nonneg_int(raw_val: Any, default: int = 0) -> int:
         return max(0, int(default))
     try:
         fv = float(raw_val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return max(0, int(default))
     if not math.isfinite(fv):
         return max(0, int(default))
@@ -53,7 +54,8 @@ def compute_scope_dispatch_weights(
 
     weights: dict[str, tuple[float, str]] = {}
     display_scopes: dict[str, str] = {}
-    for scope, gap in (osmosis_gaps or {}).items():
+    osm_map = osmosis_gaps if isinstance(osmosis_gaps, Mapping) else {}
+    for scope, gap in osm_map.items():
         g = _safe_nonneg_int(gap, 0)
         if g <= 0:
             continue
@@ -68,7 +70,9 @@ def compute_scope_dispatch_weights(
         if prev_entry is None or w > prev_entry[0]:
             weights[ck] = (w, f"OSMOSIS_GAP={g}(d={days_left:.1f})")
 
-    for scope, deficit in (pyramid_deficits or {}).items():
+    pyr_map = pyramid_deficits if isinstance(pyramid_deficits, Mapping) else {}
+    dedup_pyr: dict[str, int] = {}
+    for scope, deficit in pyr_map.items():
         d = _safe_nonneg_int(deficit, 0)
         if d <= 0:
             continue
@@ -77,6 +81,10 @@ def compute_scope_dispatch_weights(
         if not ck:
             continue
         display_scopes.setdefault(ck, raw_sk)
+        if d > dedup_pyr.get(ck, 0):
+            dedup_pyr[ck] = d
+
+    for ck, d in dedup_pyr.items():
         cur_w, cur_r = weights.get(ck, (0.0, ""))
         add_w = round(min(1.5, 0.25 + 0.08 * d), 4)
         reason = f"{cur_r}+PYRAMID_DEFICIT={d}" if cur_r else f"PYRAMID_DEFICIT={d}"
@@ -87,10 +95,11 @@ def compute_scope_dispatch_weights(
         sk = display_scopes.get(ck, ck)
         parts = ck.split("_D") if "_D" in ck else ck.split("|D")
         reg = parts[0] if parts else ck
-        try:
-            dly = int(parts[1]) if len(parts) > 1 else 1
-        except ValueError:
-            dly = 1
+        dly = 1
+        if len(parts) > 1:
+            m_dly = re.match(r"^(\d+)", parts[1].strip())
+            if m_dly:
+                dly = int(m_dly.group(1))
         out.append(DispatchPriority(scope=sk, region=reg, delay=dly, weight=w, reason=r))
     return out
 
@@ -106,6 +115,7 @@ def extract_osmosis_gaps(plan_payload: Mapping[str, Any] | None) -> dict[str, in
         if not isinstance(blk, Mapping):
             continue
         g = _safe_nonneg_int(blk.get("gap_ic_clean"), 0)
-        if g > 0:
-            gaps[str(sk).upper()] = g
+        norm_sk = str(sk or "").strip().upper()
+        if g > 0 and norm_sk:
+            gaps[norm_sk] = max(gaps.get(norm_sk, 0), g)
     return gaps

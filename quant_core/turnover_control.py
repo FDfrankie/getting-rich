@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 
 import numpy as np
 import pandas as pd
 
 FrameOrSeries = pd.Series | pd.DataFrame
+_P674_TURNOVER_CONTROL_OVERFLOW_AND_INF_GUARD = True
 
 
 def hump_deadband(
@@ -20,7 +22,7 @@ def hump_deadband(
     else:
         try:
             h_raw = float(hump)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             h_raw = 0.05
     h = max(0.0, h_raw) if math.isfinite(h_raw) else 0.05
     _p383_hump_marker = "P383_TURNOVER_HUMP_NULL_AND_DUP_COL_GUARD"
@@ -36,7 +38,7 @@ def hump_deadband(
         _p402_hump_marker = "P402_TURNOVER_HUMP_ARRAY_GUARD"
         if isinstance(target_weights, pd.Series):
             raw_tw = target_weights
-        elif isinstance(target_weights, (str, bytes)):
+        elif isinstance(target_weights, (str, bytes, bytearray, Mapping)):
             return pd.Series(dtype=float)
         else:
             try:
@@ -79,7 +81,7 @@ def trade_when_mask(
     else:
         if isinstance(signal, pd.Series):
             raw_sig = signal
-        elif isinstance(signal, (str, bytes)):
+        elif isinstance(signal, (str, bytes, bytearray, Mapping)):
             return pd.Series(dtype=float)
         else:
             try:
@@ -99,7 +101,7 @@ def trade_when_mask(
     def _to_bool_mask(obj: FrameOrSeries) -> FrameOrSeries:
         _p402_bool_marker = "P402_TURNOVER_BOOL_ARRAY_GUARD"
         if not isinstance(obj, (pd.Series, pd.DataFrame)):
-            if isinstance(obj, (str, bytes)):
+            if isinstance(obj, (str, bytes, bytearray, Mapping)):
                 obj = pd.Series(dtype=bool)
             else:
                 try:
@@ -110,9 +112,9 @@ def trade_when_mask(
             res = obj.astype("boolean").fillna(False).astype(bool)
         except (TypeError, ValueError, AttributeError):
             if isinstance(obj, pd.DataFrame):
-                num = obj.apply(pd.to_numeric, errors="coerce").fillna(0.0)
+                num = obj.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0)
             else:
-                num = pd.to_numeric(obj, errors="coerce").fillna(0.0)
+                num = pd.to_numeric(obj, errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0)
             res = num != 0.0
         if not res.index.is_unique:
             res = res[~res.index.duplicated(keep="last")]
@@ -157,7 +159,7 @@ def turnover_kink_penalty(turnover: float, *, low_kink: float = 0.125, high_kink
         tv_raw = float(turnover)
         lk_raw = float(low_kink)
         hk_raw = float(high_kink)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 1.0
     if not (math.isfinite(tv_raw) and math.isfinite(lk_raw) and math.isfinite(hk_raw)):
         return 1.0
@@ -169,8 +171,10 @@ def turnover_kink_penalty(turnover: float, *, low_kink: float = 0.125, high_kink
     if tv <= lk:
         return 0.0
     if tv <= hk:
-        return 0.85 * ((tv - lk) / max(1e-9, hk - lk))
-    return 0.85 + 2.20 * ((tv - hk) / 0.40)
+        pen = 0.85 * ((tv - lk) / max(1e-9, hk - lk))
+        return pen if math.isfinite(pen) else 0.85
+    pen = 0.85 + 2.20 * ((tv - hk) / 0.40)
+    return pen if math.isfinite(pen) else 1e6
 
 
 def emit_brain_cusum_trade_when(alpha_expr: str, *, z_window: int = 20, z_thresh: float = 2.0) -> str:
@@ -191,7 +195,7 @@ def emit_brain_cusum_trade_when(alpha_expr: str, *, z_window: int = 20, z_thresh
     else:
         try:
             thresh_raw = float(z_thresh)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             thresh_raw = 2.0
     thresh = max(0.0, thresh_raw) if math.isfinite(thresh_raw) else 2.0
     return f"trade_when(abs(ts_zscore(returns, {win})) > {thresh:.2f}, {expr}, -1)"

@@ -9,6 +9,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
+from urllib.parse import quote as _url_quote
 
 from quant_core.io_utils import atomic_write_json
 
@@ -16,6 +17,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_DB = Path(r"C:\quant_envs\state\system_state.db")
 _DEFAULT_REPORT = _REPO_ROOT / "data_persistence" / "crypto_tca_report.json"
 _P653_TCA_HARDENING = True
+_P673_TCA_CHURN_AND_SQLITE_GUARD = True
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -24,7 +26,7 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
     try:
         f = float(val)
         return f if math.isfinite(f) else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -34,7 +36,7 @@ def _safe_int(val: Any, default: int, *, min_val: int = 1) -> int:
     try:
         f = float(val)
         out = int(f) if math.isfinite(f) else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         out = default
     return max(min_val, out)
 
@@ -47,8 +49,9 @@ def _parse_ts_sec(raw: Any) -> float | None:
         dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return float(dt.timestamp())
-    except ValueError:
+        ts = float(dt.timestamp())
+        return ts if math.isfinite(ts) else None
+    except (ValueError, OverflowError, OSError):
         return None
 
 
@@ -82,37 +85,41 @@ def analyze_crypto_tca(
     safe_taker_bps = max(0.0, _safe_float(taker_baseline_bps, 5.0))
     safe_churn_window = max(0.0, _safe_float(rapid_churn_window_sec, 600.0))
 
-    with closing(sqlite3.connect(f"file:{target_db.as_posix()}?mode=ro", uri=True, timeout=5.0)) as conn:
-        conn.execute("PRAGMA busy_timeout=5000")
-        tables = {
-            str(r[0])
-            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-            if r and r[0]
-        }
-        order_rows = (
-            conn.execute(
-                """
-                SELECT id, symbol, side, order_type, status, price, amount, cost, fee, reason, timestamp
-                FROM orders
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (safe_lookback,),
-            ).fetchall()
-            if "orders" in tables
-            else []
-        )
-        trade_rows = (
-            conn.execute(
-                """
-                SELECT id, symbol, action, side, price, amount, pnl, pnl_pct, reason, timestamp
-                FROM trade_logs
-                ORDER BY id ASC
-                """
-            ).fetchall()
-            if "trade_logs" in tables
-            else []
-        )
+    db_uri = f"file:{_url_quote(target_db.resolve().as_posix(), safe='/: '.strip())}?mode=ro"
+    try:
+        with closing(sqlite3.connect(db_uri, uri=True, timeout=5.0)) as conn:
+            conn.execute("PRAGMA busy_timeout=5000")
+            tables = {
+                str(r[0])
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                if r and r[0]
+            }
+            order_rows = (
+                conn.execute(
+                    """
+                    SELECT id, symbol, side, order_type, status, price, amount, cost, fee, reason, timestamp
+                    FROM orders
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (safe_lookback,),
+                ).fetchall()
+                if "orders" in tables
+                else []
+            )
+            trade_rows = (
+                conn.execute(
+                    """
+                    SELECT id, symbol, action, side, price, amount, pnl, pnl_pct, reason, timestamp
+                    FROM trade_logs
+                    ORDER BY id ASC
+                    """
+                ).fetchall()
+                if "trade_logs" in tables
+                else []
+            )
+    except sqlite3.Error as exc:
+        return {"ok": False, "error": f"sqlite_error:{type(exc).__name__}"}
 
     for _oid, _sym, _side, otype, status, _px, _amt, cost, fee, _rsn, ts in order_rows:
         st_u = str(status or "").upper()
@@ -126,7 +133,7 @@ def analyze_crypto_tca(
             partial_fills += 1
         if "FILLED" not in st_u or c_val <= 0.0:
             continue
-        is_post_p557 = str(ts or "") >= maker_cohort_since
+        is_post_p557 = str(ts or "").strip() >= maker_cohort_since
         if ot_u == "LIMIT":
             maker_fills += 1
             maker_notional += c_val
@@ -165,11 +172,15 @@ def analyze_crypto_tca(
             if pnl_v > 0.0:
                 st["wins"] += 1
             st["pnl"] += pnl_v
-            prev_open = open_events.get(sym_s)
+            prev_open = open_events.pop(sym_s, None) if act_u == "CLOSE" else open_events.get(sym_s)
             if prev_open is not None and ts_sec is not None:
                 held_sec = ts_sec - prev_open[0]
                 if 0.0 <= held_sec <= safe_churn_window:
-                    est_rt_fee = (prev_open[1] * prev_open[2] + px_v * amt_v) * (2.0 / 10000.0)
+                    open_notional = abs(prev_open[1] * prev_open[2])
+                    close_notional = abs(px_v * amt_v)
+                    est_rt_fee = (open_notional + close_notional) * (2.0 / 10000.0)
+                    if not math.isfinite(est_rt_fee):
+                        est_rt_fee = 0.0
                     rapid_churn_pnl += pnl_v
                     rapid_churn_est_fee += est_rt_fee
                     st["rapid_churn"] += 1

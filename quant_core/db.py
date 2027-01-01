@@ -21,6 +21,12 @@ _UNSET = object()
 
 
 _P395_DB_GUARD = True
+_P667_DB_HARDENING = True
+
+
+def _capped_backoff(safe_delay: float, attempt: int) -> float:
+    exp_shift = min(max(0, int(attempt)), 10)
+    return min(5.0, safe_delay * (2 ** exp_shift) + random.uniform(0.0, 0.03))
 
 
 def _safe_timeout_seconds(timeout: Any, *, default: float = 15.0) -> float:
@@ -112,7 +118,7 @@ def configure_sqlite_connection(
         "PRAGMA temp_store = MEMORY",
     ]
     if not readonly:
-        mode = (journal_mode or os.getenv("SQLITE_JOURNAL_MODE", "")).strip().upper()
+        mode = str(journal_mode if journal_mode is not None else os.getenv("SQLITE_JOURNAL_MODE", "")).strip().upper()
         if not mode:
             mode = "DELETE" if is_cloud else "WAL"
         if db_path != ":memory:" and mode in {"DELETE", "WAL", "TRUNCATE", "PERSIST", "MEMORY", "OFF"}:
@@ -151,6 +157,8 @@ def open_managed_connection(
     uri = False
     if readonly and target != ":memory:":
         if target.startswith("file:"):
+            if "mode=ro" not in target.lower():
+                target = f"{target}&mode=ro" if "?" in target else f"{target}?mode=ro"
             uri = True
         else:
             from urllib.parse import quote
@@ -202,8 +210,14 @@ def open_managed_connection(
                     _logger.debug("quant_core.db failed-open close skipped: %s", close_exc)
             if not is_transient_sqlite_error(exc) or attempt >= attempts - 1:
                 raise
-            sleep_s = safe_delay * (2 ** attempt) + random.uniform(0.0, 0.03)
-            time.sleep(sleep_s)
+            time.sleep(_capped_backoff(safe_delay, attempt))
+        except BaseException:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception as close_exc:
+                    _logger.debug("quant_core.db non-operational close skipped: %s", close_exc)
+            raise
     if last_exc is not None:
         raise last_exc
     raise RuntimeError("open_managed_connection failed without exception")
@@ -238,7 +252,7 @@ def managed_connection(
     safe_attempts = _safe_retry_count(max_retries, default=5)
     safe_delay = _safe_base_delay(base_delay, default=0.08)
     try:
-        if not readonly:
+        if not readonly and not conn.in_transaction:
             _begin_sql = "BEGIN IMMEDIATE" if immediate_write else "BEGIN"
             for _attempt in range(safe_attempts):
                 try:
@@ -250,7 +264,7 @@ def managed_connection(
                         raise
                     if _attempt >= safe_attempts - 1:
                         raise
-                    time.sleep(safe_delay * (2 ** _attempt) + random.uniform(0.0, 0.03))
+                    time.sleep(_capped_backoff(safe_delay, _attempt))
         yield conn
         if not readonly and conn.in_transaction:
             for _c_attempt in range(safe_attempts):
@@ -263,7 +277,7 @@ def managed_connection(
                         raise
                     if _c_attempt >= safe_attempts - 1:
                         raise
-                    time.sleep(safe_delay * (2 ** _c_attempt) + random.uniform(0.0, 0.03))
+                    time.sleep(_capped_backoff(safe_delay, _c_attempt))
     except Exception:
         if not readonly and conn.in_transaction:
             try:
@@ -306,8 +320,7 @@ def execute_with_retry(
             last_exc = exc
             if not is_transient_sqlite_error(exc) or attempt >= attempts - 1:
                 raise
-            sleep_s = safe_delay * (2 ** attempt) + random.uniform(0.0, 0.03)
-            time.sleep(sleep_s)
+            time.sleep(_capped_backoff(safe_delay, attempt))
     if last_exc is not None:
         raise last_exc
     raise RuntimeError("execute_with_retry exhausted without result")

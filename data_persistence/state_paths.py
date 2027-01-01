@@ -37,7 +37,7 @@ def _replace_with_retry(src_path: Path, dst_path: Path, *, attempts: int = 5, ba
         except PermissionError:
             if attempt >= safe_attempts - 1:
                 raise
-            time.sleep(safe_delay * (2 ** attempt))
+            time.sleep(min(5.0, safe_delay * (2 ** min(attempt, 10))))
 
 
 def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) -> None:
@@ -61,14 +61,12 @@ def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) 
             try:
                 src_conn.execute(f"PRAGMA busy_timeout = {int(safe_timeout * 1000)}")
             except sqlite3.OperationalError as _bt_exc:
-                import logging
-                logging.getLogger(__name__).debug("backup busy_timeout pragma skipped: %s", _bt_exc)
+                _logger.debug("backup busy_timeout pragma skipped: %s", _bt_exc)
             with closing(sqlite3.connect(str(tmp_path), timeout=safe_timeout)) as dst_conn:
                 try:
                     dst_conn.execute("PRAGMA journal_mode = DELETE")
                 except sqlite3.OperationalError as _jm_exc:
-                    import logging
-                    logging.getLogger(__name__).debug("backup journal_mode pragma skipped: %s", _jm_exc)
+                    _logger.debug("backup journal_mode pragma skipped: %s", _jm_exc)
                 src_conn.backup(dst_conn, pages=256, sleep=0.05)
         _replace_with_retry(tmp_path, dst_db)
     finally:
@@ -82,11 +80,27 @@ def _atomic_sqlite_backup(src_db: Path, dst_db: Path, *, timeout: float = 10.0) 
 _P394_STATE_PATHS_GUARD = True
 _P408_STATE_PATHS_ENV_KEY_GUARD = True
 _P415_STATE_PATHS_OVERFLOW_GUARD = True
+_P669_STATE_PATHS_HARDENING = True
+
+
+def _clean_env_path(raw_value: str) -> str:
+    s = raw_value.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        s = s[1:-1].strip()
+    if not s or "\x00" in s:
+        return ""
+    return s
+
+
+def _default_local_state_dir() -> Path:
+    if os.name == "nt":
+        return Path(r"C:\quant_envs\state")
+    return Path.home() / ".quant_envs" / "state"
 
 
 def resolve_local_state_dir() -> Path:
-    raw = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
-    target = Path(raw) if raw else Path(r"C:\quant_envs\state")
+    raw = _clean_env_path(os.getenv("QUANT_LOCAL_STATE_DIR", ""))
+    target = Path(raw) if raw else _default_local_state_dir()
     target.mkdir(parents=True, exist_ok=True)
     return target
 
@@ -95,9 +109,12 @@ def is_cloud_synced_path(path: str | Path | None) -> bool:
     if path is None:
         return False
     raw = str(path).strip()
-    if not raw:
+    if not raw or "\x00" in raw:
         return False
-    s = os.path.abspath(raw).lower()
+    try:
+        s = os.path.abspath(raw).lower()
+    except (OSError, ValueError):
+        return False
     return any(tok in s for tok in ("google drive", "my drive", "我的雲端硬碟", "googledrive", "gdrive", "onedrive", "dropbox"))
 
 
@@ -110,17 +127,19 @@ def resolve_sqlite_path(
 ) -> str:
     """Return env override if set; otherwise use non-synced local dir on Windows cloud-synced repos."""
     env_key = str(env_var).strip() if isinstance(env_var, str) else ""
-    override = os.getenv(env_key, "").strip() if env_key else ""
+    if "\x00" in env_key:
+        env_key = ""
+    override = _clean_env_path(os.getenv(env_key, "")) if env_key else ""
     if not override and env_key == "BRAIN_DB_PATH":
-        override = os.getenv("ALPHA_VAULT_DB_PATH", "").strip()
+        override = _clean_env_path(os.getenv("ALPHA_VAULT_DB_PATH", ""))
     elif not override and env_key == "ALPHA_VAULT_DB_PATH":
-        override = os.getenv("BRAIN_DB_PATH", "").strip()
+        override = _clean_env_path(os.getenv("BRAIN_DB_PATH", ""))
     if override:
         return override
 
     legacy = Path(str(legacy_path).strip()) if isinstance(legacy_path, str) else Path(legacy_path)
     _P323_AUTH_STATE_HARDENED = True
-    state_dir_env = os.getenv("QUANT_LOCAL_STATE_DIR", "").strip()
+    state_dir_env = _clean_env_path(os.getenv("QUANT_LOCAL_STATE_DIR", ""))
     local_dir_str = str(local_state_dir).strip() if local_state_dir is not None else ""
     if local_dir_str:
         target_dir = Path(local_dir_str)

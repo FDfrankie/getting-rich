@@ -22,14 +22,54 @@ DEFAULT_COMMAND_ROUTES: tuple[CommandRoute, ...] = (
 )
 
 
+_P668_LINE_ROUTER_HARDENING = True
+
+
+def _normalize_command_text(text: object) -> str:
+    if not isinstance(text, str):
+        return ""
+    norm = text.strip().replace("？", "?").lower()
+    if norm.startswith(("/", "／")):
+        norm = norm[1:].strip()
+    return norm
+
+
+def _is_ascii_word(token: str) -> bool:
+    return bool(token) and token.isascii() and all(ch.isalnum() or ch == "_" for ch in token)
+
+
+def _matches_prefix(norm: str, trigger: str) -> bool:
+    if not trigger or not norm.startswith(trigger):
+        return False
+    if len(norm) == len(trigger):
+        return True
+    if _is_ascii_word(trigger):
+        next_ch = norm[len(trigger)]
+        return not (next_ch.isascii() and (next_ch.isalnum() or next_ch == "_"))
+    return True
+
+
 def classify_command(text: str, routes: tuple[CommandRoute, ...] = DEFAULT_COMMAND_ROUTES) -> str | None:
-    norm = str(text or "").strip().lower()
-    if not norm:
+    norm = _normalize_command_text(text)
+    if not norm or not routes:
         return None
+    normalized_routes: list[tuple[CommandRoute, tuple[str, ...]]] = []
     for route in routes:
-        if norm in route.triggers:
+        triggers = tuple(
+            t.strip().replace("？", "?").lower()
+            for t in (route.triggers or ())
+            if isinstance(t, str) and t.strip()
+        )
+        if triggers:
+            normalized_routes.append((route, triggers))
+    for route, triggers in normalized_routes:
+        if norm in triggers:
             return route.handler_key
-    for route in routes:
-        if any(norm.startswith(t) for t in route.triggers):
-            return route.handler_key
-    return None
+    best_handler: str | None = None
+    best_len = -1
+    for route, triggers in normalized_routes:
+        for trig in triggers:
+            if _matches_prefix(norm, trig) and len(trig) > best_len:
+                best_len = len(trig)
+                best_handler = route.handler_key
+    return best_handler

@@ -16,6 +16,7 @@ _logger = logging.getLogger(__name__)
 
 
 _P655_IO_UTILS_RETRY_AND_PATH_GUARD = True
+_P678_IO_UTILS_PATH_AND_CLEANUP_GUARD = True
 
 
 def _safe_retries(val: Any, default: int) -> int:
@@ -43,9 +44,12 @@ def _safe_delay(val: Any, default: float, *, max_delay: float = 1.5) -> float:
 
 
 def _require_path(path: Path | str, label: str) -> Path:
-    if path is None or (isinstance(path, str) and not path.strip()):
+    if not isinstance(path, (str, os.PathLike)):
         raise ValueError(f"{label} must be a non-empty Path or str")
-    return Path(path)
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{label} must be a non-empty Path or str")
+    return Path(raw)
 
 
 def _is_transient_win_lock_error(exc: BaseException) -> bool:
@@ -109,8 +113,7 @@ def atomic_write_bytes(
 ) -> Path:
     """Atomically write raw bytes to ``path`` using a unique temp file and Windows retry."""
     _p385_io_marker = "P385_IO_UTILS_NULL_PATH_AND_PAYLOAD_GUARD"
-    if path is None or (isinstance(path, str) and not path.strip()):
-        raise ValueError("path must be a non-empty Path or str")
+    target = _require_path(path, "path")
     if data is None:
         raw_bytes = b""
     elif isinstance(data, str):
@@ -119,17 +122,9 @@ def atomic_write_bytes(
         raw_bytes = bytes(data)
     else:
         raise TypeError(f"data must be bytes-like or str, got {type(data).__name__}")
-    target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
-    retries = 5
-    if not isinstance(max_retries, bool):
-        try:
-            rf = float(max_retries)
-            if rf == rf and rf not in (float("inf"), float("-inf")):
-                retries = max(1, min(50, int(rf)))
-        except (TypeError, ValueError, OverflowError):
-            retries = 5
+    retries = _safe_retries(max_retries, 5)
     try:
         with tmp.open("wb") as fh:
             fh.write(raw_bytes)
@@ -138,11 +133,11 @@ def atomic_write_bytes(
                 os.fsync(fh.fileno())
         atomic_replace_with_retry(tmp, target, max_retries=retries)
     finally:
-        if tmp.exists():
-            try:
+        try:
+            if tmp.exists():
                 tmp.unlink()
-            except OSError as exc:
-                _logger.debug("Temp file cleanup skipped for %s: %s", tmp, exc)
+        except OSError as exc:
+            _logger.debug("Temp file cleanup skipped for %s: %s", tmp, exc)
     return target
 
 
@@ -157,8 +152,9 @@ def atomic_write_text(
 ) -> Path:
     """Atomically write text to ``path`` with normalized LF endings."""
     safe_text = "" if text is None else str(text)
+    safe_enc = encoding.strip() if isinstance(encoding, str) and encoding.strip() else "utf-8"
     payload = safe_text.replace("\r\n", "\n").replace("\r", "\n") if normalize_lf else safe_text
-    return atomic_write_bytes(path, payload.encode(encoding), fsync=fsync, max_retries=max_retries)
+    return atomic_write_bytes(path, payload.encode(safe_enc), fsync=fsync, max_retries=max_retries)
 
 
 def atomic_write_json(

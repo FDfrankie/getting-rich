@@ -1,8 +1,11 @@
 """Stepwise Cauchy Combination Multiple Testing (JFEC 2025) for BRAIN Alpha & Crypto Grid FWER Control."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import math
 from typing import Sequence
+
+_P676_MULTIPLE_TESTING_OVERFLOW_AND_DOMAIN_GUARD = True
 
 
 def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float] | None = None) -> float:
@@ -10,13 +13,13 @@ def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float]
     _p337_marker = "P337_MULTIPLE_TESTING_SERIES_WEIGHTS_GUARD"
     _p384_marker = "P384_MULTIPLE_TESTING_NULL_ITERABLE_GUARD"
     _p411_marker = "P411_MULTIPLE_TESTING_STR_AND_WEIGHT_OVERFLOW_GUARD"
-    if pvalues is None or isinstance(pvalues, (str, bytes, bytearray)):
+    if pvalues is None or isinstance(pvalues, (str, bytes, bytearray, Mapping)):
         return 1.0
     try:
         pvals_list = list(pvalues)
     except TypeError:
         return 1.0
-    if weights is None or isinstance(weights, (str, bytes, bytearray)):
+    if weights is None or isinstance(weights, (str, bytes, bytearray, Mapping)):
         weights_list = None
     else:
         try:
@@ -30,9 +33,9 @@ def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float]
             continue
         try:
             pf = float(p)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
-        if not math.isfinite(pf):
+        if not math.isfinite(pf) or pf < -1e-12 or pf > 1.0 + 1e-12:
             continue
         p_clamped = min(max(pf, 1e-15), 1.0 - 1e-3)
         wf = 1.0
@@ -44,7 +47,7 @@ def cauchy_combination_pvalue(pvalues: Sequence[float], weights: Sequence[float]
                 try:
                     w_raw = float(w_item)
                     wf = max(0.0, w_raw) if math.isfinite(w_raw) else 0.0
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     wf = 0.0
         pairs.append((p_clamped, wf))
     if not pairs:
@@ -70,14 +73,14 @@ def stepwise_cauchy_fwer(pvalues: Sequence[float], *, alpha: float = 0.05) -> li
         return []
     try:
         alpha_f = float(alpha)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return []
     if not math.isfinite(alpha_f) or alpha_f <= 0.0:
         return []
     alpha_f = min(alpha_f, 1.0)
     _p384_step_marker = "P384_STEPWISE_CAUCHY_NULL_ITERABLE_GUARD"
     _p411_step_marker = "P411_STEPWISE_CAUCHY_STR_GUARD"
-    if pvalues is None or isinstance(pvalues, (str, bytes, bytearray)):
+    if pvalues is None or isinstance(pvalues, (str, bytes, bytearray, Mapping)):
         return []
     try:
         pvals_list = list(pvalues)
@@ -89,9 +92,9 @@ def stepwise_cauchy_fwer(pvalues: Sequence[float], *, alpha: float = 0.05) -> li
             continue
         try:
             pf = float(p)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
-        if math.isfinite(pf):
+        if math.isfinite(pf) and -1e-12 <= pf <= 1.0 + 1e-12:
             indexed.append((i, min(max(pf, 1e-15), 1.0 - 1e-3)))
     indexed.sort(key=lambda kv: kv[1])
     n_idx = len(indexed)

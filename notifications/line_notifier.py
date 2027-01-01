@@ -21,6 +21,7 @@ _logger = logging.getLogger(__name__)
 import json
 import math
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -35,6 +36,8 @@ DEFAULT_BRAIN_LOGIN_URL = "https://platform.worldquantbrain.com/"
 _P399_LINE_NOTIFIER_GUARD = True
 _P425_LINE_NOTICE_DEDUP_AND_BOOL_GUARD = True
 _P664_LINE_NOTIFIER_HARDENING = True
+_P679_LINE_NOTIFIER_MONTH_AND_CLEANUP_GUARD = True
+_LEADING_TS_RE = re.compile(r"^\s*\[?\d{2,4}[-/:\s\d+T]+\]?\s*")
 
 
 def _has_control_chars(val: str) -> bool:
@@ -93,7 +96,7 @@ def _parse_iso_utc(raw: str | None) -> datetime | None:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc)
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -349,15 +352,14 @@ def record_pending_line_notice(
                 and "proactive_4h_ttl_pre_expiry" not in str(x.get("text") or "").lower()
             ]
         trimmed = clean[:1200]
-        import re as _re_dedup
-        _norm_new = _re_dedup.sub(r"^\s*\[?\d{2,4}[-/:\s\d+T]+\]?\s*", "", trimmed).strip()
+        _norm_new = _LEADING_TS_RE.sub("", trimmed).strip()
         for _prev in items[-10:]:
             if not isinstance(_prev, dict):
                 continue
             _prev_txt = str(_prev.get("text") or "")
             if _prev_txt == trimmed:
                 return
-            _norm_prev = _re_dedup.sub(r"^\s*\[?\d{2,4}[-/:\s\d+T]+\]?\s*", "", _prev_txt).strip()
+            _norm_prev = _LEADING_TS_RE.sub("", _prev_txt).strip()
             if _norm_new and _norm_prev == _norm_new:
                 return
         eff_cat = "biometrics_required" if is_bio_notice else str(category or "async")
@@ -392,6 +394,10 @@ def get_line_push_health_banner(state_dir: Path | None) -> str:
             return ""
         code = _safe_nonneg_int(rec.get("status_code"), 0)
         if _parse_bool_flag(rec.get("quota_exhausted"), False) or code == 429:
+            updated_tpe = str(rec.get("updated_at_taipei") or "").strip()
+            cur_month = datetime.now(TAIPEI_TZ).strftime("%Y-%m")
+            if updated_tpe and not updated_tpe.startswith(cur_month):
+                return ""
             return "⚠️ LINE 主動推播額度已達本月上限 (HTTP 429)，背景結果將改由免費回覆自動帶出（可傳「查結果」即時領取）。"
         if code:
             return f"⚠️ LINE 主動推播近期失敗 (HTTP {code})，背景結果已暫存，將由免費回覆自動帶出。"
@@ -430,11 +436,11 @@ def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
                     raise
                 time.sleep(0.05 * (2 ** attempt))
     finally:
-        if tmp.exists():
-            try:
+        try:
+            if tmp.exists():
                 tmp.unlink()
-            except OSError as _exc_l388:
-                _logger.debug("Suppressed %s at line_notifier.py:388: %s", type(_exc_l388).__name__, _exc_l388)
+        except OSError as _exc_l388:
+            _logger.debug("Suppressed %s at line_notifier.py:388: %s", type(_exc_l388).__name__, _exc_l388)
 
 
 def resolve_local_state_dir() -> Path:
@@ -476,15 +482,7 @@ def check_and_remind_brain_biometrics(
     if not isinstance(monthly_counts, dict):
         monthly_counts = {}
     _P322_NOTIFICATIONS_RESILIENCE_HARDENING = True
-    _raw_used = monthly_counts.get(month_key, 0)
-    used_this_month = 0
-    if not isinstance(_raw_used, bool):
-        try:
-            _uf = float(_raw_used or 0)
-            if math.isfinite(_uf):
-                used_this_month = max(0, int(_uf))
-        except (TypeError, ValueError, OverflowError):
-            used_this_month = 0
+    used_this_month = _safe_nonneg_int(monthly_counts.get(month_key, 0), 0)
     quota_cap = _safe_int_env("LINE_MONTHLY_QUOTA_CAP", 190, minimum=1)
 
     if (not force) and used_this_month >= quota_cap:
@@ -503,8 +501,7 @@ def check_and_remind_brain_biometrics(
         }
 
     auth = _load_json_safe(auth_path)
-    _raw_bio = auth.get("biometrics_required", False)
-    bio_req = _raw_bio if isinstance(_raw_bio, bool) else str(_raw_bio or "").strip().lower() in ("1", "true", "yes")
+    bio_req = _parse_bool_flag(auth.get("biometrics_required", False), False)
     _raw_url = str(
         auth.get("persona_url")
         or auth.get("biometrics_url")
@@ -534,12 +531,7 @@ def check_and_remind_brain_biometrics(
         or _parse_iso_utc(auth.get("last_auth_utc"))
     )
 
-    _raw_reminded = rem_state.get("reminded_for_current_expiry", False)
-    already_reminded = (
-        _raw_reminded
-        if isinstance(_raw_reminded, bool)
-        else str(_raw_reminded or "").strip().lower() in ("1", "true", "yes")
-    )
+    already_reminded = _parse_bool_flag(rem_state.get("reminded_for_current_expiry", False), False)
     if (
         not already_reminded
         and "reminded_for_current_expiry" not in rem_state

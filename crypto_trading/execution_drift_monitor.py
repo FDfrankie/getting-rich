@@ -16,9 +16,31 @@ def _safe_finite_float(raw_val: Any, default: float = 0.0) -> float:
         return float(default)
     try:
         val = float(raw_val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return float(default)
     return val if math.isfinite(val) else float(default)
+
+
+def _safe_nonneg_int(raw_val: Any, default: int = 0) -> int:
+    if raw_val is None or isinstance(raw_val, bool):
+        return max(0, int(default))
+    try:
+        val = float(raw_val)
+    except (TypeError, ValueError, OverflowError):
+        return max(0, int(default))
+    if not math.isfinite(val):
+        return max(0, int(default))
+    return max(0, int(val))
+
+
+def _sanitize_json_value(val: Any) -> Any:
+    if isinstance(val, float):
+        return val if math.isfinite(val) else None
+    if isinstance(val, dict):
+        return {str(k): _sanitize_json_value(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        return [_sanitize_json_value(v) for v in val]
+    return val
 
 
 def _utc_now_iso() -> str:
@@ -37,21 +59,27 @@ def simulate_maker_fill_sensitivity(
     fill_probs: Sequence[float] = (0.20, 0.40, 0.60, 0.80, 1.00),
     missed_edge_fraction: float = 0.15,
 ) -> Dict[str, Any]:
-    n_events = max(0, int(turnover_events))
-    notional = max(0.0, float(notional_per_event))
-    eq = max(1.0, float(base_equity))
+    n_events = _safe_nonneg_int(turnover_events, 0)
+    notional = max(0.0, _safe_finite_float(notional_per_event, 1000.0))
+    gross_pnl = _safe_finite_float(gross_pnl_usdt, 0.0)
+    eq = max(1.0, _safe_finite_float(base_equity, 5000.0))
+    mk_fee_bps = max(0.0, _safe_finite_float(maker_fee_bps, 2.0))
+    tk_fee_bps = max(0.0, _safe_finite_float(taker_fee_bps, 5.0))
+    tk_slip_bps = max(0.0, _safe_finite_float(slippage_taker_bps, 2.0))
+    adv_bps = max(0.0, _safe_finite_float(adverse_selection_bps, 1.0))
+    missed_frac = min(1.0, max(0.0, _safe_finite_float(missed_edge_fraction, 0.15)))
     rows: List[Dict[str, Any]] = []
     for raw_p in fill_probs:
-        p = min(1.0, max(0.0, float(raw_p)))
+        p = min(1.0, max(0.0, _safe_finite_float(raw_p, 0.0)))
         maker_legs = n_events * p
         taker_legs = n_events * (1.0 - p)
-        maker_fee = maker_legs * notional * (maker_fee_bps / 10000.0)
-        taker_fee = taker_legs * notional * (taker_fee_bps / 10000.0)
-        taker_slip = taker_legs * notional * (slippage_taker_bps / 10000.0)
-        adverse_cost = maker_legs * notional * (adverse_selection_bps / 10000.0)
+        maker_fee = maker_legs * notional * (mk_fee_bps / 10000.0)
+        taker_fee = taker_legs * notional * (tk_fee_bps / 10000.0)
+        taker_slip = taker_legs * notional * (tk_slip_bps / 10000.0)
+        adverse_cost = maker_legs * notional * (adv_bps / 10000.0)
         total_cost = maker_fee + taker_fee + taker_slip + adverse_cost
-        missed_drag = max(0.0, gross_pnl_usdt) * missed_edge_fraction * (1.0 - p) * 0.5
-        net_pnl = gross_pnl_usdt - total_cost - missed_drag
+        missed_drag = max(0.0, gross_pnl) * missed_frac * (1.0 - p) * 0.5
+        net_pnl = gross_pnl - total_cost - missed_drag
         net_ret_pct = (net_pnl / eq) * 100.0
         eff_bps = (total_cost / (n_events * notional) * 10000.0) if (n_events > 0 and notional > 0) else 0.0
         rows.append({
@@ -69,9 +97,9 @@ def simulate_maker_fill_sensitivity(
     best = max(rows, key=lambda r: r["net_pnl_usdt"]) if rows else None
     all_taker = next((r for r in rows if r["maker_fill_prob"] == 0.0), None)
     if all_taker is None:
-        all_taker_cost = n_events * notional * ((taker_fee_bps + slippage_taker_bps) / 10000.0)
-        all_taker_bps = taker_fee_bps + slippage_taker_bps
-        all_taker_net = gross_pnl_usdt - all_taker_cost
+        all_taker_cost = n_events * notional * ((tk_fee_bps + tk_slip_bps) / 10000.0)
+        all_taker_bps = (tk_fee_bps + tk_slip_bps) if (n_events > 0 and notional > 0.0) else 0.0
+        all_taker_net = gross_pnl - all_taker_cost
     else:
         all_taker_cost = all_taker["total_exec_cost_usdt"]
         all_taker_bps = all_taker["effective_cost_bps"]
@@ -79,7 +107,7 @@ def simulate_maker_fill_sensitivity(
     return {
         "turnover_events": n_events,
         "notional_per_event": round(notional, 2),
-        "gross_pnl_usdt": round(gross_pnl_usdt, 4),
+        "gross_pnl_usdt": round(gross_pnl, 4),
         "base_equity": round(eq, 2),
         "all_taker_baseline": {
             "total_exec_cost_usdt": round(all_taker_cost, 4),
@@ -100,8 +128,10 @@ def compute_implementation_shortfall(
     since_utc: str | None = None,
     symbols: Sequence[str] | None = None,
 ) -> Dict[str, Any]:
+    slippage_alert_bps = max(0.0, _safe_finite_float(slippage_alert_bps, 10.0))
+    fee_ratio_alert = max(0.0, _safe_finite_float(fee_ratio_alert, 0.35))
     dp = Path(db_path)
-    if not dp.exists():
+    if not dp.is_file():
         return {"ok": False, "error": f"db_not_found:{dp}", "matched_orders": 0}
     try:
         conn = sqlite3.connect(f"{dp.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
@@ -239,13 +269,26 @@ def compute_implementation_shortfall(
                 if c and len(c) > 1 and c[1]
             }
             clauses = ["pnl IS NOT NULL"]
+            t_params: list[Any] = []
             if "action" in t_cols:
                 clauses.append("UPPER(COALESCE(action, '')) LIKE 'CLOSE%'")
             if "reason" in t_cols:
                 clauses.append("LOWER(COALESCE(reason, '')) != 'unit_test'")
             if "exchange_order_id" in t_cols:
                 clauses.append("UPPER(COALESCE(exchange_order_id, '')) NOT LIKE 'PAPER_%'")
-            t_rows = conn.execute(f"SELECT pnl FROM trade_logs WHERE {' AND '.join(clauses)}").fetchall()
+            if since_utc and "timestamp" in t_cols:
+                clauses.append("timestamp >= ?")
+                t_params.append(str(since_utc).strip())
+            if symbols and "symbol" in t_cols:
+                _t_syms = sorted({str(s).strip().upper().replace("/", "") for s in symbols if str(s).strip()})
+                if _t_syms:
+                    _t_ph = ",".join("?" for _ in _t_syms)
+                    clauses.append(f"UPPER(REPLACE(COALESCE(symbol, ''), '/', '')) IN ({_t_ph})")
+                    t_params.extend(_t_syms)
+            t_rows = conn.execute(
+                f"SELECT pnl FROM trade_logs WHERE {' AND '.join(clauses)}",
+                t_params,
+            ).fetchall()
             gross_abs = sum(abs(_safe_finite_float(r["pnl"], 0.0)) for r in t_rows if _safe_finite_float(r["pnl"], 0.0) != 0.0)
         fee_to_gross = (total_fee / gross_abs) if gross_abs > 0 else None
         if fee_to_gross is not None and fee_to_gross > fee_ratio_alert:
@@ -354,8 +397,17 @@ def atomic_write_drift_report(out_path: Path | str, payload: Dict[str, Any]) -> 
     p = Path(out_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(p.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    os.replace(tmp, p)
+    clean_payload = _sanitize_json_value(payload)
+    try:
+        text = json.dumps(clean_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+        tmp.write_text(text, encoding="utf-8", newline="\n")
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def refresh_execution_drift_report(

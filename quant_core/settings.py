@@ -28,12 +28,42 @@ _FALSE_TOKENS = frozenset({"0", "false", "no", "off"})
 
 
 _P395_SETTINGS_GUARD = True
+_P668_SETTINGS_HARDENING = True
+
+
+def _strip_outer_quotes(value: str) -> str:
+    s = value.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        return s[1:-1].strip()
+    return s
+
+
+def _safe_int_default(default: object) -> int:
+    if isinstance(default, bool) or default is None:
+        return 0
+    try:
+        return int(default)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _safe_float_default(default: object) -> float:
+    if isinstance(default, bool) or default is None:
+        return 0.0
+    try:
+        val = float(default)
+        return val if math.isfinite(val) else 0.0
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _normalize_env_name(name: object) -> str:
     if not isinstance(name, str):
         return ""
-    return name.strip()
+    cleaned = name.strip()
+    if not cleaned or "\x00" in cleaned:
+        return ""
+    return cleaned
 
 
 def get_env(name: str, default: str = "") -> str:
@@ -53,9 +83,11 @@ def get_bool_env(name: str, default: bool = False) -> bool:
     if not key:
         return bool(default)
     raw = os.getenv(key)
-    if raw is None or not str(raw).strip():
+    if raw is None:
         return bool(default)
-    token = str(raw).strip().lower()
+    token = _strip_outer_quotes(str(raw)).lower()
+    if not token:
+        return bool(default)
     if token in _TRUE_TOKENS:
         return True
     if token in _FALSE_TOKENS:
@@ -64,30 +96,38 @@ def get_bool_env(name: str, default: bool = False) -> bool:
 
 
 def get_int_env(name: str, default: int = 0) -> int:
+    fallback = _safe_int_default(default)
     key = _normalize_env_name(name)
     if not key:
-        return int(default)
+        return fallback
     raw = os.getenv(key)
-    if raw is None or not str(raw).strip():
-        return int(default)
+    if raw is None:
+        return fallback
+    token = _strip_outer_quotes(str(raw))
+    if not token:
+        return fallback
     try:
-        return int(str(raw).strip())
-    except ValueError:
-        return int(default)
+        return int(token)
+    except (TypeError, ValueError):
+        return fallback
 
 
 def get_float_env(name: str, default: float = 0.0) -> float:
+    fallback = _safe_float_default(default)
     key = _normalize_env_name(name)
     if not key:
-        return float(default)
+        return fallback
     raw = os.getenv(key)
-    if raw is None or not str(raw).strip():
-        return float(default)
+    if raw is None:
+        return fallback
+    token = _strip_outer_quotes(str(raw))
+    if not token:
+        return fallback
     try:
-        val = float(str(raw).strip())
-        return val if math.isfinite(val) else float(default)
-    except ValueError:
-        return float(default)
+        val = float(token)
+        return val if math.isfinite(val) else fallback
+    except (TypeError, ValueError):
+        return fallback
 
 
 def is_auto_submit_enabled() -> bool:

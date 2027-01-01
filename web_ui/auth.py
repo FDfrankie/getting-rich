@@ -24,16 +24,20 @@ class AuthManager:
     _ROLE_HIERARCHY = {Role.VIEWER: 1, Role.OPERATOR: 2, Role.ADMIN: 3}
 
     @staticmethod
-    def _safe_int(val: Any, default: int, minimum: int) -> int:
+    def _safe_int(val: Any, default: int, minimum: int, maximum: int | None = None) -> int:
+        def _clamp(v: int) -> int:
+            out = max(minimum, v)
+            return min(maximum, out) if maximum is not None else out
+
         if isinstance(val, bool):
-            return max(minimum, default)
+            return _clamp(default)
         try:
             fval = float(val)
             if not math.isfinite(fval):
-                return max(minimum, default)
-            return max(minimum, int(fval))
+                return _clamp(default)
+            return _clamp(int(fval))
         except (TypeError, ValueError, OverflowError):
-            return max(minimum, default)
+            return _clamp(default)
 
     _P323_AUTH_STATE_HARDENED = True
 
@@ -56,17 +60,19 @@ class AuthManager:
         clean_secret = secret_key.strip() if isinstance(secret_key, str) else ""
         self.secret_key = clean_secret or secrets.token_hex(32)
         self._lock = threading.Lock()
-        self._max_sessions = self._safe_int(max_sessions, default=1000, minimum=10)
+        self._max_sessions = self._safe_int(max_sessions, default=1000, minimum=10, maximum=100_000)
         self.sessions: dict[str, dict[str, Any]] = {}
 
     def create_session(self, username: str, role: str = Role.VIEWER, ttl: int = 86400) -> str:
         clean_user = username.strip() if isinstance(username, str) else ""
         if not clean_user:
             raise ValueError("username must be a non-empty string")
+        if len(clean_user) > 256:
+            raise ValueError("username exceeds maximum length of 256 characters")
         role_u = str(role or "").strip().upper()
         if role_u not in self._VALID_ROLES:
             raise ValueError(f"Unsupported role: {role!r}")
-        safe_ttl = self._safe_int(ttl, default=86400, minimum=1)
+        safe_ttl = self._safe_int(ttl, default=86400, minimum=1, maximum=2_592_000)
         now_epoch = time.time()
         now_mono = time.monotonic()
         session_id = secrets.token_urlsafe(32)
@@ -111,16 +117,22 @@ class AuthManager:
             return False
         if not isinstance(csrf_token, str) or not csrf_token:
             return False
-        session = self.get_session(session_id)
-        if not session:
-            return False
-        expected = session.get("csrf_token")
-        if not expected or not isinstance(expected, str):
-            return False
-        _p401_csrf_guard = "P401_CSRF_ASCII_GUARD"
-        if not expected.isascii() or not csrf_token.isascii():
-            return False
-        return hmac.compare_digest(expected, csrf_token)
+        now_epoch = time.time()
+        now_mono = time.monotonic()
+        with self._lock:
+            session = self.sessions.get(session_id)
+            if not session:
+                return False
+            if self._is_expired(session, now_epoch, now_mono):
+                self.sessions.pop(session_id, None)
+                return False
+            expected = session.get("csrf_token")
+            if not expected or not isinstance(expected, str):
+                return False
+            _p401_csrf_guard = "P401_CSRF_ASCII_GUARD"
+            if not expected.isascii() or not csrf_token.isascii():
+                return False
+            return hmac.compare_digest(expected, csrf_token)
 
     def check_permission(self, session_id: str | None, required_role: str) -> bool:
         req_u = str(required_role or "").strip().upper()

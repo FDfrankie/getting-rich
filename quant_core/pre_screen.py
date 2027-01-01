@@ -1,8 +1,27 @@
 """Offline pre-screening gates: Triple-Barrier (CKB-005) and Regime-Split Sharpe."""
 from __future__ import annotations
 
+from collections.abc import Mapping
+import math
+
 import numpy as np
 import pandas as pd
+
+_P675_PRE_SCREEN_OVERFLOW_AND_MAPPING_GUARD = True
+
+
+def _safe_num(val: object, default: float, *, positive: bool = False) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        fv = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(fv):
+        return default
+    if positive and fv <= 0.0:
+        return default
+    return fv
 
 
 def triple_barrier_outcomes(
@@ -21,7 +40,7 @@ def triple_barrier_outcomes(
     if not isinstance(close, pd.Series) or not isinstance(vol, pd.Series):
         return pd.Series(dtype=int)
     _p411_tb_marker = "P411_PRE_SCREEN_EVENTS_INDEX_GUARD"
-    if isinstance(events, (str, bytes, bytearray)):
+    if isinstance(events, (str, bytes, bytearray, Mapping)):
         return pd.Series(dtype=int)
     try:
         events = events if isinstance(events, pd.Index) else pd.Index(events)
@@ -35,16 +54,8 @@ def triple_barrier_outcomes(
         close = close.sort_index()
     if not vol.index.is_unique:
         vol = vol[~vol.index.duplicated(keep="last")]
-    pt_m = (
-        float(pt_mult)
-        if (not isinstance(pt_mult, bool) and isinstance(pt_mult, (int, float)) and np.isfinite(pt_mult) and pt_mult > 0.0)
-        else 2.0
-    )
-    sl_m = (
-        float(sl_mult)
-        if (not isinstance(sl_mult, bool) and isinstance(sl_mult, (int, float)) and np.isfinite(sl_mult) and sl_mult > 0.0)
-        else 1.0
-    )
+    pt_m = _safe_num(pt_mult, 2.0, positive=True)
+    sl_m = _safe_num(sl_mult, 1.0, positive=True)
     horizon = 20
     if not isinstance(max_horizon, bool):
         try:
@@ -67,16 +78,19 @@ def triple_barrier_outcomes(
             continue
         _p411_bound_marker = "P411_PRE_SCREEN_FINITE_BARRIER_GUARD"
         up = entry * (1.0 + pt_m * vols[pos])
-        dn = entry * (1.0 - sl_m * vols[pos])
+        dn = max(0.0, entry * (1.0 - sl_m * vols[pos]))
         if not (np.isfinite(up) and np.isfinite(dn)):
             continue
         end = min(len(prices) - 1, pos + horizon)
         hit = 0
         for j in range(pos + 1, end + 1):
-            if prices[j] >= up:
+            pj = prices[j]
+            if not np.isfinite(pj) or pj <= 0.0:
+                continue
+            if pj >= up:
                 hit = 1
                 break
-            if prices[j] <= dn:
+            if pj <= dn:
                 hit = -1
                 break
         labels[ts] = hit
@@ -91,16 +105,8 @@ def regime_split_sharpe_gate(
     ann_factor: float = 252.0,
 ) -> dict[str, float | bool]:
     """Reject alphas that only profit in one volatility regime."""
-    ann_f = (
-        float(ann_factor)
-        if (not isinstance(ann_factor, bool) and isinstance(ann_factor, (int, float)) and np.isfinite(ann_factor) and ann_factor > 0.0)
-        else 252.0
-    )
-    min_sr = (
-        float(min_regime_sharpe)
-        if (not isinstance(min_regime_sharpe, bool) and isinstance(min_regime_sharpe, (int, float)) and np.isfinite(min_regime_sharpe))
-        else 0.50
-    )
+    ann_f = _safe_num(ann_factor, 252.0, positive=True)
+    min_sr = _safe_num(min_regime_sharpe, 0.50, positive=False)
     _p337_marker = "P337_PRE_SCREEN_DUP_INDEX_GUARD"
     _p384_rs_marker = "P384_PRE_SCREEN_REGIME_SPLIT_NULL_GUARD"
     if not isinstance(strategy_returns, pd.Series) or not isinstance(market_vol, pd.Series):
@@ -113,14 +119,17 @@ def regime_split_sharpe_gate(
     v_s = pd.to_numeric(market_vol, errors="coerce").rename("v")
     if not v_s.index.is_unique:
         v_s = v_s[~v_s.index.duplicated(keep="last")]
-    aligned = (
-        pd.concat(
-            [r_s, v_s],
-            axis=1,
+    try:
+        aligned = (
+            pd.concat(
+                [r_s, v_s],
+                axis=1,
+            )
+            .replace([np.inf, -np.inf], np.nan)
+            .dropna()
         )
-        .replace([np.inf, -np.inf], np.nan)
-        .dropna()
-    )
+    except TypeError:
+        return {"passed": False, "low_vol_sharpe": 0.0, "high_vol_sharpe": 0.0}
     if len(aligned) < 40:
         return {"passed": False, "low_vol_sharpe": 0.0, "high_vol_sharpe": 0.0}
     med_v = aligned["v"].median()

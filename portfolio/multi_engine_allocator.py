@@ -29,6 +29,7 @@ class MultiEnginePortfolioStats:
 
 _P397_MULTI_ENGINE_ALLOCATOR_GUARD = True
 _P433_ALLOCATOR_NET_CARRY_AND_WEIGHT_CAP = True
+_P673_MULTI_ENGINE_WATERFILL_AND_OVERFLOW_GUARD = True
 
 
 def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame, *, max_single_weight: float | None = None) -> dict[str, float]:
@@ -77,7 +78,7 @@ def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame, *, max_single_weig
     if max_single_weight is not None and not isinstance(max_single_weight, bool):
         try:
             cap_w = float(max_single_weight)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             cap_w = 1.0
         if math.isfinite(cap_w) and (1.0 / len(cols)) <= cap_w < 1.0:
             active_cap = cap_w
@@ -88,7 +89,7 @@ def compute_inverse_vol_hrp_weights(returns_df: pd.DataFrame, *, max_single_weig
                     break
                 excess = float(np.sum(w_arr[over] - cap_w))
                 w_arr[over] = cap_w
-                under = ~over
+                under = w_arr < cap_w - 1e-12
                 under_cnt = int(np.sum(under))
                 if under_cnt <= 0:
                     break
@@ -144,7 +145,7 @@ def optimize_multi_engine_portfolio(
         try:
             _short_lev = float(max_gross_leverage)
             _short_lev = min(1.0, max(0.0, _short_lev)) if math.isfinite(_short_lev) else 0.0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             _short_lev = 0.0
     if df.empty or len(df) < 20:
         return MultiEnginePortfolioStats({}, round(_short_lev, 3), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
@@ -165,7 +166,7 @@ def optimize_multi_engine_portfolio(
             return default
         try:
             f = float(val)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return default
         if not math.isfinite(f) or (f < 0.0 if allow_zero else f <= 0.0):
             return default
@@ -271,7 +272,7 @@ def evaluate_idle_margin_funding_carry(
         min_apr = float(min_apr_pct)
         fee_bps = float(roundtrip_fee_bps)
         hold_days = float(expected_hold_days)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return empty_res
     if not (
         math.isfinite(fr)
@@ -287,7 +288,7 @@ def evaluate_idle_margin_funding_carry(
     apr_pct = fr * 3.0 * 365.0 * 100.0
     fee_drag_apr_pct = (fee_bps / 10000.0) * (365.0 / hold_days) * 100.0
     net_apr_pct = apr_pct - fee_drag_apr_pct
-    if not (math.isfinite(apr_pct) and math.isfinite(net_apr_pct)):
+    if not (math.isfinite(apr_pct) and math.isfinite(fee_drag_apr_pct) and math.isfinite(net_apr_pct)):
         return empty_res
     return {
         "funding_rate_8h": round(fr, 6),

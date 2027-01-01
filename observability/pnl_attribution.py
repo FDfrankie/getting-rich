@@ -13,7 +13,12 @@ import pandas as pd
 _logger = logging.getLogger(__name__)
 
 
+_P670_PNL_ATTRIBUTION_HARDENING = True
+
+
 def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
     try:
         f = float(val)
         return f if math.isfinite(f) else default
@@ -79,16 +84,11 @@ def _load_symbol_btc_betas(market_cache_dir: Path | None, symbols: set[str]) -> 
         if sym == "BTCUSDT":
             betas[sym] = 1.0
             continue
-        cand = market_cache_dir / f"{sym}_1d_1500.csv"
-        if not cand.is_file():
-            continue
         try:
-            df = pd.read_csv(cand)
-            ts_col = "OpenTime" if "OpenTime" in df.columns else ("open_time" if "open_time" in df.columns else df.columns[0])
-            c_col = "Close" if "Close" in df.columns else ("close" if "close" in df.columns else df.columns[4])
-            idx = pd.to_datetime(pd.to_numeric(df[ts_col], errors="coerce"), unit="ms", utc=True, errors="coerce").dt.normalize()
-            close = pd.to_numeric(df[c_col], errors="coerce")
-            sr = pd.Series(close.to_numpy(dtype=float), index=idx).dropna().pct_change().dropna()
+            sym_closes = _load_symbol_daily_closes(market_cache_dir, sym)
+            if sym_closes.empty:
+                continue
+            sr = sym_closes.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan).dropna()
             aligned = pd.concat([sr.rename("s"), btc_r.rename("b")], axis=1, sort=False).dropna().tail(90)
             if len(aligned) >= 20:
                 cov_sb = float(aligned["s"].cov(aligned["b"]))
@@ -416,21 +416,34 @@ def compute_five_factor_pnl_attribution(
     cutoff_utc: datetime | str | None = None,
     now_utc: datetime | None = None,
 ) -> dict[str, Any]:
-    dp = Path(db_path)
-    if not dp.exists():
+    if db_path is None or not str(db_path).strip():
         return {"ok": False, "reason": "db_missing"}
-    now_dt = now_utc or datetime.now(timezone.utc)
+    dp = Path(str(db_path).strip())
+    if not dp.is_file():
+        return {"ok": False, "reason": "db_missing"}
+    if isinstance(now_utc, datetime):
+        now_dt = now_utc.astimezone(timezone.utc) if now_utc.tzinfo else now_utc.replace(tzinfo=timezone.utc)
+    else:
+        now_dt = datetime.now(timezone.utc)
     if isinstance(cutoff_utc, str):
         eff_cutoff = _parse_utc(cutoff_utc) or datetime(2026, 12, 11, 15, 42, 0, tzinfo=timezone.utc)
     elif isinstance(cutoff_utc, datetime):
-        eff_cutoff = cutoff_utc if cutoff_utc.tzinfo else cutoff_utc.replace(tzinfo=timezone.utc)
+        eff_cutoff = cutoff_utc.astimezone(timezone.utc) if cutoff_utc.tzinfo else cutoff_utc.replace(tzinfo=timezone.utc)
     else:
         eff_cutoff = datetime(2026, 12, 11, 15, 42, 0, tzinfo=timezone.utc)
     mc = Path(market_cache_dir) if market_cache_dir is not None else (Path(__file__).resolve().parents[1] / "data_persistence" / "market_cache")
+    from urllib.parse import quote
+    norm_posix = dp.resolve().as_posix()
+    prefix = "file:///" if (len(norm_posix) >= 2 and norm_posix[1] == ":") else "file:"
+    ro_uri = f"{prefix}{quote(norm_posix, safe='/:_')}?mode=ro"
     try:
-        conn = sqlite3.connect(f"file:{dp.as_posix()}?mode=ro", uri=True, timeout=5.0)
+        conn = sqlite3.connect(ro_uri, uri=True, timeout=5.0)
     except sqlite3.OperationalError:
         conn = sqlite3.connect(str(dp), timeout=5.0)
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.OperationalError as _bt_exc:
+        _logger.debug("pnl_attribution busy_timeout skipped: %s", _bt_exc)
     conn.row_factory = sqlite3.Row
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}

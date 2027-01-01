@@ -13,16 +13,20 @@ from typing import Any
 _logger = logging.getLogger(__name__)
 
 
-def _safe_pos_int(val: Any, default: int, minimum: int) -> int:
+_P680_SSE_HUB_RACE_AND_BOUND_GUARD = True
+
+
+def _safe_pos_int(val: Any, default: int, minimum: int, *, maximum: int = 10000) -> int:
+    hi = max(minimum, maximum)
     if isinstance(val, bool):
-        return max(minimum, default)
+        return min(hi, max(minimum, default))
     try:
         fv = float(val)
         if math.isfinite(fv):
-            return max(minimum, int(fv))
+            return min(hi, max(minimum, int(fv)))
     except (TypeError, ValueError, OverflowError) as _exc_l23:
         _logger.debug("Suppressed %s at sse_hub.py:23: %s", type(_exc_l23).__name__, _exc_l23)
-    return max(minimum, default)
+    return min(hi, max(minimum, default))
 
 
 def _sanitize_for_json(obj: Any, _seen: set[int] | None = None) -> Any:
@@ -54,8 +58,8 @@ def _sanitize_for_json(obj: Any, _seen: set[int] | None = None) -> Any:
 
 class SSEHub:
     def __init__(self, *, ring_size: int = 100, max_clients: int = 32) -> None:
-        self.ring_size = _safe_pos_int(ring_size, 100, 10)
-        self.max_clients = _safe_pos_int(max_clients, 32, 1)
+        self.ring_size = _safe_pos_int(ring_size, 100, 10, maximum=10000)
+        self.max_clients = _safe_pos_int(max_clients, 32, 1, maximum=1000)
         self._lock = threading.Lock()
         self._ring: deque[tuple[int, str]] = deque(maxlen=self.ring_size)
         self._clients: list[queue.Queue[str]] = []
@@ -77,6 +81,9 @@ class SSEHub:
                 except queue.Full:
                     try:
                         q.get_nowait()
+                    except queue.Empty:
+                        pass
+                    try:
                         q.put_nowait(msg)
                     except Exception:
                         dead.append(q)
@@ -104,6 +111,9 @@ class SSEHub:
                 except queue.Full:
                     try:
                         evicted.get_nowait()
+                    except queue.Empty:
+                        pass
+                    try:
                         evicted.put_nowait(None)
                     except Exception as _evict_q_exc:
                         _logger.debug("SSEHub evicted client queue flush skipped: %s", _evict_q_exc)

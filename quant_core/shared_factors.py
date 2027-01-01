@@ -1,13 +1,17 @@
 """Cross-domain causal shared factors for both Crypto (1D Series) and BRAIN Alpha (2D DataFrame)."""
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import numpy as np
 import pandas as pd
+
+_P677_SHARED_FACTORS_BETA_INF_AND_TYPE_GUARD = True
 
 
 def _to_numeric_clean(obj: pd.Series | pd.DataFrame | None) -> pd.Series | pd.DataFrame:
     _p386_clean_marker = "P386_SHARED_FACTORS_NULL_AND_DUP_COL_GUARD"
-    if obj is None:
+    if obj is None or isinstance(obj, (str, bytes, bytearray, Mapping)):
         return pd.Series(dtype=float)
     if isinstance(obj, pd.DataFrame):
         cleaned = obj.apply(pd.to_numeric, errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
@@ -109,14 +113,18 @@ def benchmark_beta_residual(
     if not bench_returns.index.is_unique:
         bench_returns = bench_returns[~bench_returns.index.duplicated(keep="last")]
     min_p = max(6, w // 3)
-    var_b = bench_returns.rolling(w, min_periods=min_p).var().replace(0.0, np.nan)
-    if isinstance(asset_returns, pd.DataFrame):
+    var_raw = bench_returns.rolling(w, min_periods=min_p).var()
+    var_b = var_raw.where(var_raw > 1e-12, np.nan)
+    try:
+        if isinstance(asset_returns, pd.DataFrame):
+            cov = asset_returns.rolling(w, min_periods=min_p).cov(bench_returns)
+            beta = cov.div(var_b, axis=0).replace([np.inf, -np.inf], np.nan).fillna(0.0)
+            return (asset_returns - beta.mul(bench_returns, axis=0)).replace([np.inf, -np.inf], np.nan).fillna(0.0)
         cov = asset_returns.rolling(w, min_periods=min_p).cov(bench_returns)
-        beta = cov.div(var_b, axis=0).fillna(0.0)
-        return (asset_returns - beta.mul(bench_returns, axis=0)).fillna(0.0)
-    cov = asset_returns.rolling(w, min_periods=min_p).cov(bench_returns)
-    beta = (cov / var_b).fillna(0.0)
-    return (asset_returns - beta * bench_returns).fillna(0.0)
+        beta = (cov / var_b).replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        return (asset_returns - beta * bench_returns).replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    except TypeError:
+        return asset_returns.fillna(0.0) * 0.0
 
 
 btc_beta_residual = benchmark_beta_residual
